@@ -677,6 +677,10 @@ describe('提交', () => {
     expect(refusalFromDb({ message, hint: 'recipients_required', code: '22023' }))
       .toMatchObject({ status: 400, code: 'recipients_required', message })
   })
+
+  it.each(['account_restricted', 'content_rejected', 'group_unavailable', 'friendship_unavailable'])('a content rule refuses with %s: 403 by that name, never a retried 500', hint => {
+    expect(refusalFromDb({ message: hint, hint, code: '42501' })).toMatchObject({ status: 403, code: hint })
+  })
 })
 
 // A message is its text and its files' index. A declared commit sends the message before any byte is read;
