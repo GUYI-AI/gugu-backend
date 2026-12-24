@@ -14,6 +14,8 @@ END $order$;
 DROP TRIGGER messages_set_forwarded_ai_mark ON chat.messages;
 DROP TRIGGER messages_keep_forwarded_ai_mark ON chat.messages;
 DROP FUNCTION chat.set_forwarded_ai_mark();
+DROP TRIGGER workspace_items_made_by_agent ON chat.workspace_items;
+DROP FUNCTION chat.mark_copy_an_agent_changed();
 DO $copies$
 DECLARE r record; definition text;
 BEGIN

@@ -1,24 +1,45 @@
 -- What an agent made keeps saying so when it travels (China edition "AI generated" labelling): a forward of an agent's
 -- message, and a message carrying a file an agent made. Other sends are untouched: who wrote them is already told by the
--- sender and sent_by_agent. Only the server decides the value. Nothing is backfilled: a forward looks back along the
--- chain it comes from, and a file's maker is its created_by.
+-- sender and sent_by_agent. Only the server decides the value. Messages already sent are not rewritten: a forward looks
+-- back along the chain it comes from. An agent made a file when it created it or changed its content
+-- (created_by, last_agent_editor).
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE chat.messages ADD COLUMN IF NOT EXISTS ai_generated boolean DEFAULT false NOT NULL;
-COMMENT ON COLUMN chat.messages.ai_generated IS 'A forward of something an agent wrote (directly or through earlier forwards), or a message carrying a file an agent made. Set by the server when the message is written and never changed.';
+COMMENT ON COLUMN chat.messages.ai_generated IS 'A forward of something an agent wrote (directly or through earlier forwards), or a message carrying a file an agent made or changed. Set by the server when the message is written and never changed.';
 
 -- A copy of a file is created_by whoever copied it, so a copy records what its source was.
 ALTER TABLE chat.workspace_items ADD COLUMN IF NOT EXISTS made_by_agent boolean;
-COMMENT ON COLUMN chat.workspace_items.made_by_agent IS 'For a copy: whether an agent made what it was copied from. NULL: the maker (created_by) says.';
+COMMENT ON COLUMN chat.workspace_items.made_by_agent IS 'For a copy: whether an agent made or changed what it was copied from, or has changed the copy since. NULL (not a copy): created_by and last_agent_editor say.';
 
 CREATE OR REPLACE FUNCTION chat.file_made_by_agent(p_item uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO ''
     AS $$
-    SELECT COALESCE(w.made_by_agent, u.type = 'agent', false)
+    SELECT COALESCE(w.made_by_agent, u.type = 'agent' OR w.last_agent_editor IS NOT NULL, false)
       FROM chat.workspace_items w LEFT JOIN identity.users u ON u.id = w.created_by
      WHERE w.id = p_item
 $$;
 REVOKE ALL ON FUNCTION chat.file_made_by_agent(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- A copy's last_agent_editor is set by the copying itself when an agent copies, so a copy goes by what it recorded, and
+-- turns when an agent changes its content. Fires after trg_workspace_items_updated_at (by name), which moves updated_at
+-- exactly when the content changes; WHEN keeps every other update from calling the function.
+CREATE OR REPLACE FUNCTION chat.mark_copy_an_agent_changed() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM identity.users u WHERE u.id = NEW.updated_by AND u.type = 'agent') THEN
+        NEW.made_by_agent := true;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION chat.mark_copy_an_agent_changed() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER workspace_items_made_by_agent BEFORE UPDATE ON chat.workspace_items FOR EACH ROW
+    WHEN (OLD.made_by_agent IS FALSE AND NEW.updated_at IS DISTINCT FROM OLD.updated_at)
+    EXECUTE FUNCTION chat.mark_copy_an_agent_changed();
 
 -- A copy taken from a message's own bytes (a whisper's file) has no source item: the message says.
 CREATE OR REPLACE FUNCTION chat.file_copy_keeps_maker(p_copy uuid, p_source_item uuid, p_source_message text) RETURNS void

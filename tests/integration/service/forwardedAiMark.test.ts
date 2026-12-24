@@ -177,6 +177,18 @@ async function copy(item: string, by: string): Promise<string> {
   await asOwner()
   return rows[0]!.id
 }
+/** Replaces a file's content as `by` does: new bytes uploaded on the owner's device, put over the item. */
+async function rewrite(item: string, by: string): Promise<void> {
+  const key = `staging/${person}/${randomUUID()}`
+  await database.query('SET LOCAL role TO service_role')
+  await database.query('SELECT * FROM chat.file_blob_register($1,$2,$3,$4,$5,$6,$7)',
+    [person, key, createHash('sha256').update(key).digest('hex'), 4321, 'image/png', 640, 480])
+  await asOwner()
+  const { rows } = await database.query<{ at: string }>('SELECT updated_at::text AS at FROM chat.workspace_items WHERE id = $1', [item])
+  await asUser(person)
+  await database.query('SELECT * FROM chat.file_replace_as($1,$2,$3,NULL,$4)', [key, item, by, rows[0]!.at])
+  await asOwner()
+}
 /** A file in the group's folder that `by` made: bytes uploaded on the owner's device, placed as `by`. */
 async function folderFile(by: string): Promise<string> {
   const message = await fileFrom(by)
@@ -238,6 +250,31 @@ describe('a file an agent made stays marked', () => {
     expect((await share(shared.file_item_id, elsewhere, other)).ai_generated).toBe(false)
     // an agent's copy of it is still the person's file
     expect((await share(await copy(item, agent), group)).ai_generated).toBe(false)
+    await rewrite(item, person) // a person changing it changes nothing
+    expect((await share(item, group)).ai_generated).toBe(false)
+  })
+
+  it('marks a person’s file once an agent has changed it, and keeps it when a person changes it again', async () => {
+    const item = await folderFile(person)
+    await rewrite(item, agent)
+    const sent = await share(item, group)
+    expect(sent.ai_generated).toBe(true)
+    const elsewhere = await secondGroup()
+    expect((await forwardFile(sent.id, elsewhere, other)).ai_generated).toBe(true)
+    await rewrite(item, person)
+    expect((await share(item, group)).ai_generated).toBe(true)
+    expect((await share(await copy(item, person), group)).ai_generated).toBe(true)
+  })
+
+  it('marks a copy an agent changes, not the file it was copied from', async () => {
+    const item = await folderFile(person)
+    const mine = await copy(item, person)
+    const agents = await copy(item, agent)
+    await rewrite(agents, person)
+    expect((await share(agents, group)).ai_generated).toBe(false)
+    await rewrite(mine, agent)
+    expect((await share(mine, group)).ai_generated).toBe(true)
+    expect((await share(item, group)).ai_generated).toBe(false)
   })
 })
 
