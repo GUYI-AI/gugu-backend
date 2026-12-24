@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest'
+import { parse, stringify } from 'yaml'
+import { filesGateway } from '../../../scripts/setup-files.mjs'
+
+const policies = { 'envoy.filters.http.basic_auth': { disabled: true } }
+const existing = { name: 'functions-v1-all', match: { prefix: '/functions/v1/' }, route: { cluster: 'functions' },
+  typed_per_filter_config: policies }
+const clusters = { resources: [{ name: 'functions' }] }
+function listener(routes: unknown[]) {
+  const manager = { upgrade_configs: [{ upgrade_type: 'websocket' }],
+    route_config: { virtual_hosts: [{ name: 'supabase_host', routes }] } }
+  return stringify({ resources: [{ name: 'supabase', filter_chains: [{ filters: [{
+    name: 'envoy.filters.network.http_connection_manager', typed_config: manager,
+  }] }] }] })
+}
+
+describe('Linux setup document service', () => {
+  it('strips both file prefixes and leaves unrelated routes and clusters intact', () => {
+    const others = [existing, { match: { prefix: '/' }, route: { cluster: 'dashboard' } }]
+    const [lds, cds] = filesGateway(listener(others), stringify(clusters)).map((text: string) => parse(text))
+    const routes = lds.resources[0].filter_chains[0].filters[0].typed_config.route_config.virtual_hosts[0].routes
+    expect(routes.slice(2)).toEqual(others)
+    expect(routes.slice(0, 2).map((r: { match: unknown }) => r.match)).toEqual([{ path: '/files' }, { prefix: '/files/' }])
+    for (const r of routes.slice(0, 2)) {
+      expect(r.route).toEqual({ cluster: 'gugu-files', prefix_rewrite: '/', timeout: '0s' })
+      expect(r.typed_per_filter_config).toEqual(policies)
+    }
+    expect(cds.resources[0]).toEqual(clusters.resources[0])
+    expect(cds.resources[1].load_assignment.endpoints[0].lb_endpoints[0].endpoint.address.socket_address)
+      .toEqual({ address: 'gugu-files', port_value: 18320 })
+  })
+
+  it('refuses to take over an existing route or install on an unknown template', () => {
+    for (const match of [{ path: '/files' }, { prefix: '/files/' }]) {
+      expect(() => filesGateway(listener([existing, { match }]), stringify(clusters))).toThrow(/already routes/)
+    }
+    expect(() => filesGateway(listener([]), stringify(clusters))).toThrow(/functions route/)
+  })
+})

@@ -1,0 +1,58 @@
+project_id = "gugu-community"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "identity", "chat", "moments", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 17
+
+[db.seed]
+enabled = false
+
+[auth]
+enabled = true
+site_url = "http://localhost:5173"
+additional_redirect_urls = []
+enable_signup = true
+
+[storage]
+enabled = true
+file_size_limit = "25MiB"
+
+[realtime]
+enabled = true
+
+[functions.server-login]
+verify_jwt = false
+
+# PostgREST verifies the user token and the handler checks the live principal. GC accepts only the server credential.
+[functions.attachments]
+verify_jwt = false
+
+# Incoming systems present the webhook credential in the URL. The private
+# posting RPC resolves it through the Edge service account.
+[functions.group-webhook]
+verify_jwt = false
+
+# Group bots (Telegram's Bot API shape) present their own token in the URL. The private
+# entry point resolves it through the Edge service account.
+[functions.bot-api]
+verify_jwt = false
+
+# An agent's face for the GitHub App's PR stamp: public, one identity row per request (_shared/agent-face-core.ts).
+[functions.face]
+verify_jwt = false
+
+# Self-service account deletion. The handler verifies live user sessions; result receipts have narrower
+# authorization after deletion. No browser receives the server credential.
+[functions.account-deletion]
+verify_jwt = false
+
+[functions.server-info]
+verify_jwt = false

@@ -1,0 +1,16 @@
+{
+  "package": "@resvg/resvg-wasm",
+  "version": "2.6.2",
+  "license": "MPL-2.0",
+  "project": "https://github.com/thx/resvg-js",
+  "files": [
+    "index.mjs",
+    "index.d.ts"
+  ],
+  "embedded": {
+    "index_bg.wasm": {
+      "module": "wasm.ts",
+      "sha256": "22bf6e9f9a100d972da0411a69c5ba504367fc1fa87b3b64e3f35e53926d2d70"
+    }
+  }
+}

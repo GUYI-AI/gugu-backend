@@ -1,0 +1,62 @@
+name: Self-hosted runner offline check
+on:
+  schedule:
+    # Off the hour and half hour: GitHub delays or drops scheduled runs at high-load times.
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/runner-offline.yml]
+permissions:
+  contents: read
+jobs:
+  # CI jobs wait on the self-hosted label (see ci.yml), and a queued job's timeout-minutes does not
+  # start until a runner takes it, so runs on an offline runner would stay queued for a day. Every
+  # 30 minutes this job looks once at the label's jobs and ends; nothing waits inside a run.
+  # A job running on the label means the runner is online, however long the queue. The runner is
+  # offline when a job has waited on the label for 10 minutes and no job ran on it in those
+  # 10 minutes: an online runner with nothing to do takes a queued job within seconds. The previous
+  # check is read from the jobs' own times, so it needs no state between checks. GITHUB_TOKEN cannot
+  # read a runner's online status (that needs repository administration).
+  # A plain cancel leaves a job queued for a self-hosted runner in place, so runs are force-cancelled.
+  # It runs on a hosted runner: on the label it checks it would wait for the very runner that is offline.
+  offline:
+    name: Cancel runs waiting on an offline runner
+    # Only where ci.yml takes the self-hosted label: GUYI-AI/gugu-backend, not a fork, not an outside pull request.
+    if: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@v8
+        env:
+          LABEL: gugu-supabase-ci
+        with:
+          # The Actions API answers 502 now and then; retry instead of ending the check on one.
+          retries: 3
+          script: |
+            const { LABEL } = process.env
+            const window = 10 * 60 * 1000
+            const since = Date.now() - window
+            // A job that finished in the window belongs to a run updated in it.
+            const { data } = await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: 'ci.yml', per_page: 100 })
+            const jobs = []
+            for (const run of data.workflow_runs.filter((run) => run.status !== 'completed' || Date.parse(run.updated_at) >= since)) {
+              const attempt = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
+                { ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100 })
+              jobs.push(...attempt.filter((job) => job.labels.includes(LABEL)).map((job) => ({ ...job, run })))
+            }
+            const running = jobs.find((job) => job.status === 'in_progress')
+            if (running) return core.info(`${running.runner_name} is running ${running.name} of run ${running.run.id}: the runner is online.`)
+            const waiting = jobs.filter((job) => job.status === 'queued')
+            if (!waiting.length) return core.info(`No job waits on ${LABEL}.`)
+            // A queued job's started_at is when it was queued; only a job a runner took has run.
+            const ran = jobs.filter((job) => job.runner_name).flatMap((job) => [job.started_at, job.completed_at]).filter(Boolean).map(Date.parse)
+            const lastRan = ran.length ? Math.max(...ran) : 0
+            const firstQueued = Math.min(...waiting.map((job) => Date.parse(job.created_at)))
+            if (firstQueued > since || lastRan >= since) {
+              return core.info(`${waiting.length} jobs wait on ${LABEL}, the first since ${new Date(firstQueued).toISOString()}; a job last ran on it at ${lastRan ? new Date(lastRan).toISOString() : 'none in sight'}. Looking again in 30 minutes.`)
+            }
+            const runs = [...new Map(waiting.map((job) => [job.run.id, job.run])).values()]
+            core.setFailed(`Jobs have waited on ${LABEL} since ${new Date(firstQueued).toISOString()} and no job ran on it in the last 10 minutes: the runner is offline. Cancelling runs ${runs.map((run) => run.id).join(', ')}.`)
+            for (const run of runs) await github.request('POST /repos/{owner}/{repo}/actions/runs/{run_id}/force-cancel', { ...context.repo, run_id: run.id })

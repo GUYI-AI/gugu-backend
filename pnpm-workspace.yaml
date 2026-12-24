@@ -1,0 +1,6 @@
+packages:
+  - services/*
+  - packages/*
+# vitest 4 (the newest major this repo runs) accepts any vite 8 and the lockfile kept 8.3.4, which has GHSA-p4f5-76q4-ffq7.
+overrides:
+  vite: ^8.3.7

@@ -1,0 +1,111 @@
+# Run the community backend on Linux
+
+Use a dedicated Linux host with the local Docker Engine, [Docker Compose with override support](https://docs.docker.com/reference/compose-file/merge/) (tested with v2.40.3), Git, OpenSSL, Node 24 and pnpm 10.28.2. Run the commands below from the Gugu backend checkout. The stack directory holds the database, files and secrets. Keep it outside both source checkouts and accessible only to its owner.
+
+Already have a stack? Skip template preparation. See [Upgrade and verify](#upgrade-and-verify).
+
+## First installation
+
+Check that the current user can reach the local Docker engine and that the tools above are available. Install the backend dependencies.
+
+```sh
+docker version
+docker compose version
+git --version
+openssl version
+node --version
+pnpm --version
+pnpm install --frozen-lockfile
+```
+
+Prepare the upstream [Supabase Docker bundle](https://supabase.com/docs/guides/self-hosting/docker) once. The commands use the same Postgres 17 release as our Linux installation check. The subshell sets permissions only while checking out public files. This matters when your normal umask is 077. Copying a private checkout with `cp -a` would leave the database unable to read its initialization scripts.
+
+```sh
+(
+  set -eu
+  umask 022
+  GIT_TERMINAL_PROMPT=0 git clone --depth 1 --filter=blob:none --no-checkout \
+    --branch self-hosted/v0.8.6 https://github.com/supabase/supabase.git ../supabase-source
+  test "$(git -C ../supabase-source rev-parse HEAD)" = d65dacdb74d173f73839c98c09d74ddcc88a6502 || {
+    echo 'Unexpected Supabase release. Check the upstream commit before continuing.' >&2
+    exit 1
+  }
+  GIT_TERMINAL_PROMPT=0 git -C ../supabase-source restore --source=HEAD --worktree -- docker
+  mkdir -m 700 ../gugu-stack
+  cp -a ../supabase-source/docker/. ../gugu-stack/
+  chmod 0700 ../gugu-stack
+)
+```
+
+Stop if a step fails. Use new paths for this step. For offline preparation, copy the same release’s `docker/` contents including `.env.example` with the original permissions into a new directory. After copying, run `chmod 0700 ../gugu-stack` on the stack directory itself because `cp -a` also copies the source directory mode. Keep the individual public file modes intact. Docker still needs the images and the package registry.
+
+Setup names each service pulling an image. `Completed pulls: 1/2` means one of the two pulls reported by Compose in the current startup step has finished. Setup updates the display every 15 seconds while waiting. Cached images that Compose skips do not count.
+
+If Docker Hub is slow in mainland China, add a trusted mirror’s HTTPS URL to the `registry-mirrors` list in `/etc/docker/daemon.json` and [reload Docker](https://docs.docker.com/docker-hub/image-library/mirror/#configure-the-docker-daemon). The mirror covers Docker Hub only. The stack also needs access to `ghcr.io` and `public.ecr.aws`.
+
+**Backend only** — no client checkout is required.
+
+```sh
+pnpm run setup:linux --stack-dir ../gugu-stack
+```
+
+**Backend and client configuration** — if the [Gugu client source](https://github.com/GUYI-AI/gugu) is checked out at `../gugu`, use this command instead. It writes public connection settings to `../gugu/.envs/local.env`. It does not build or start the client.
+
+```sh
+pnpm run setup:linux --stack-dir ../gugu-stack --client-dir ../gugu
+```
+
+The defaults are `127.0.0.1:8000` for the API and `127.0.0.1:8025` for the test inbox. To choose different free ports, append `--api-port 18000 --inbox-port 18025` on the first run. Later runs read the stack’s `.env`. The database gets a Docker-assigned loopback port. Studio, Meta and the connection pooler are disabled by default.
+
+Setup generates private settings, runs the application migrations as `postgres` and checks the API. Only the separate [Auth audit index preparation](auth-audit-retention.md) uses the platform owner's script. Back up the configuration, database and Storage together.
+
+## Check the installation
+
+Run `docker compose ps --all` in the stack directory. Setup reports the local API and where to receive a login code. Its last lines give the server address to enter in the Gugu client and the public key, which only people building their own client need. The test inbox can read **every sign-in code**. Keep it on a private, single-user machine. For a client on another machine, use a private tunnel to the same loopback port or configure [external access](#connect-from-other-devices).
+
+Follow the [client setup instructions](https://github.com/GUYI-AI/gugu/blob/dev/docs/guides/self-hosting.md#start-the-client). Sign in using the six-digit code. Send text and a small file to another test user and verify the downloaded bytes. [Initial transfer limits](file-transfer-budgets.md#deployment-settings) apply immediately. A successful install verifies the local API. It does not send mail or verify external connections.
+
+### Check sign-in without a desktop client
+
+On an isolated test stack, use the backend checkout’s `@supabase/supabase-js` with the printed API URL and only the public `ANON_KEY` read locally from the stack configuration. See the login calls in the [installation test](../tests/ci/linux-install.mjs). Read the example only. Running the test requires a disposable stack and changes its data.
+
+1. Request a code with [signInWithOtp](https://supabase.com/docs/reference/javascript/auth-signinwithotp) for a new test address. This creates a user.
+2. Read the six-digit code for that address in the private test inbox. With external SMTP, check the actual mailbox instead.
+3. Call [verifyOtp](https://supabase.com/docs/reference/javascript/auth-verifyotp) with the same email, the code and type `email`. Confirm the session with `auth.getUser()` and compare the returned user ID, then call `auth.signOut()`. Keep the code, keys and session out of logs. A local inbox check does not test external delivery.
+
+## Interrupted setup
+
+- **Port busy.** Before `.env` exists, pass a different port on the command line. After it exists, omit the port flags to keep its values. To change them, update `API_GW_HTTP_PORT`, `GUGU_INBOX_PORT` and the matching URLs there.
+- **Service failed.** In the stack directory, check the named service with `docker compose ps --all`. Inspect its logs locally. Do not paste raw Docker output, keys or login codes. After correcting the error, rerun setup on the same directory.
+- **Missing or unreadable template.** Restore only the indicated public file and its mode from the matching release. Never recursively change permissions or copy the template over live data.
+- **Key generation stopped.** Normal failure discards the staged settings. If setup reports `.gugu-init` or an original Compose backup, first confirm no installer is running. Keep existing `.env` and data in place. Move the private staging directory and any backup to a private location outside the stack. If publication failed before `.env` was created, restore the saved Compose file as `docker-compose.yml` before retrying. If `.env` exists, keep the matching Compose file and verify the pair before retrying. Never use a staged file as `.env`.
+- **Missing `.env`.** Setup can generate keys only when `volumes/db/data` is absent or confirmed empty and no other installation markers are present. A partial restore or a directory the installer cannot inspect also stops initialization. Restore the original `.env` for an existing database. Keep its permissions and data intact. For a new installation use a separate stack directory.
+- **"This installation stopped before it completed the first public release."** That installation cannot be continued by a newer source. It never finished, so it holds no usable data: reset the database (a new, empty stack), then run setup again.
+
+## Connect from other devices
+
+Configure an [HTTPS reverse proxy](https://supabase.com/docs/guides/self-hosting/self-hosted-proxy-https) with WebSocket support to forward the public API to the loopback API port. Keep the other ports private. In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Keep Supabase's email rate limits appropriate for your provider.
+
+Rerun the installation command and rebuild the client with the updated public configuration. Only the public URL and public anonymous key are needed for API access. Keep server credentials on the host. The website, relay and server package site are separate optional client settings.
+
+## Collaborative documents
+
+Linux setup builds the bundled document service with Docker. The first build needs network access to the pinned Node image and the package registry. It uses the same origin as the Supabase API. Forward WebSocket upgrades for `/files` and keep `/files/` available for HTTP reads. Both routes reach the container through Envoy. Its admin port stays internal. The original Envoy templates stay in place.
+
+Setup creates a limited login called `gugu_files_app` under the existing `gugu_files` role. Back up the private `volumes/gugu-files/private` directory with the stack. Its database connection file is reused, and the service key set is refreshed from the Edge configuration during setup. Rerun setup after a key rotation. Do not commit the stack directory, copy its contents into the client, or print its configuration.
+
+Check `docker compose ps gugu-files` and confirm that `capabilities()` includes `collab_files`. An anonymous WebSocket request to `/files` should return 401. A regular HTTP authorization header alone does not establish a document session. To check editing, open the same Markdown file from two signed-in clients, type on both and reopen it. For a custom setup, see [document service configuration](files-service.md). Supabase Cloud setup does not install a Docker service.
+
+## Upgrade and verify
+
+For a local Docker installation, schedule downtime and take a [cold backup](https://www.postgresql.org/docs/17/backup-file.html) before upgrading.
+
+1. From the original stack directory, run [`docker compose stop`](https://docs.docker.com/reference/cli/docker/compose/stop/) and check `docker compose ps --all`. Confirm the database and all writers have stopped cleanly.
+2. Back up the entire stack directory including hidden files, `.env`, `volumes/db/data`, `volumes/storage` and `volumes/gugu-files/private`. Include the Compose project’s `db-config` volume. Keep ownership and permissions intact and store the backup privately outside the stack.
+3. Verify the backup in isolation. If backup or verification fails, stop the upgrade and use `docker compose start` to resume the previous installation.
+
+Return to the backend checkout. Update the source, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command checks the migration ledger, applies missing releases and refreshes the deployed Edge Functions. Setup manages the six Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
+
+Check service health with `docker compose ps` in the stack directory. A repeat installation with no new releases should report zero applied. Sign in and confirm the previous messages and file downloads still work. If setup stops, fix the reported error and rerun it. Preserve the database, keys and release ledger. Upgrading Supabase itself is a separate [upstream operation](https://supabase.com/docs/guides/self-hosting/updating).
+
+The repository's Linux upgrade check installs an earlier release, signs in two test users, sends a message and a file, changes one transfer limit, upgrades and reruns setup. It checks the original reader session, message text, file bytes, custom settings, service role, capability list and document WebSocket after each run. The check uses `--source-dir` to select a trusted checkout for the initial installation. This option executes the selected checkout’s installer code and deploys its functions.

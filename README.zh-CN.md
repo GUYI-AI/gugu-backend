@@ -1,0 +1,64 @@
+# Gugu 基础后端
+
+[English](README.md) | 简体中文
+
+[咕咕](https://github.com/GUYI-AI/gugu) 的社区后端：身份、消息、同步、设备通信、权限和基础文件能力，运行在你自己的 Supabase 项目上。官方云托管、套餐、模型网关和支付由官方另行运营，不在开源范围内，社区安装也不需要它们。
+
+本仓按 [GNU Affero General Public License v3.0](LICENSE) 发布；客户端也会用到的 [`packages/files-core`](packages/files-core) 单独按 [Apache License 2.0](packages/files-core/LICENSE) 发布。署名声明见 [NOTICE](NOTICE)。
+
+## 在自己的 Linux 服务器上安装
+
+首次安装先按 [Linux 指南](docs/self-hosting-linux.md) 准备独立的 Supabase Docker 模板目录。安装和升级都运行 `pnpm run setup:linux --stack-dir /path/to/stack`。如果同一台机器上还有客户端源码，可加 `--client-dir /path/to/gugu` 写入客户端连接配置。升级请使用原目录，保留原有配置和数据。
+
+国内拉取 Docker Hub 镜像慢时，可在 `/etc/docker/daemon.json` 的 `registry-mirrors` 列表中加入可信的 HTTPS 镜像源地址，按 [Docker 指南](https://docs.docker.com/docker-hub/image-library/mirror/#configure-the-docker-daemon) 重载配置。此设置仅适用于 Docker Hub，仍需能访问 `ghcr.io` 和 `public.ecr.aws`。
+
+## 在自己的 Supabase Cloud 中安装
+
+从零开始的完整步骤（英文）：[docs/self-hosting.md](docs/self-hosting.md)；SMTP 配置：[docs/self-hosting-smtp.md](docs/self-hosting-smtp.md)；免费版限制与排错：[docs/self-hosting-free-plan.md](docs/self-hosting-free-plan.md)。
+
+需要 Node 24、pnpm 10.28.2、自己的 Supabase 账号，以及一个全新的专用 Postgres 17 项目。
+
+```sh
+pnpm install --frozen-lockfile
+# 在本机设置 SUPABASE_PROJECT_REF 和 SUPABASE_ACCESS_TOKEN；不要发到聊天或提交 Git。
+pnpm run setup --client-dir /path/to/gugu
+```
+
+工具会检查项目为空，在一个事务里安装基线，再按顺序安装后续 release；然后配置 API schema、部署 `server-login`、`attachments`、`group-webhook`、`bot-api`、`account-deletion` 和 `face`、设置附件回收任务，最后写入客户端 `.envs/local.env`。客户端获得公共 URL 和 anon key，保留原有网站、中转和下载站设置；`public.capabilities()` 不提供官方托管和官方模型，客户端就不显示它们。模型在客户端配置你自己的 Claude 账号或 API。
+
+重复运行只接受版本和摘要一致的安装；遇到不认识的 schema 或摘要不同的安装会拒绝，不删除数据，也不改写安装账本。SMTP 与项目管理由安装者负责；客户端靠邮件验证码登录，因此需要配置自己的 SMTP。
+
+## 基线、增量与权限
+
+- `supabase/migrations/20261021000000_foundation.sql` 是基线：包含 RLS、Auth 触发器、Realtime 授权、Storage 策略和维护任务，内容是首个公开版本装完后的样子，只用于新项目。装完过首个公开版本的安装，由 setup 转到这份基线，结构和数据都不变。
+- 之后的每个 `supabase/migrations/<版本>_<名字>.sql` 是一个 release，按顺序安装并记入 `gugu_install.releases`。除 `scripts/foundation.mjs` 里登记了新旧摘要的审核改写外，已发布的文件不再修改，改动一律发新文件。
+- 新建的 API 函数默认禁止客户端执行，由 release 显式授权。
+- 替换函数（`CREATE OR REPLACE`，也包括执行改过的 `pg_get_functiondef` 的补丁）会触发事件触发器 `gg_revoke_public_execute_on_functions`，收回 `PUBLIC`、`anon`、`authenticated` 的 EXECUTE。release 或回滚替换的函数如果要给这些角色调用，必须先记下授权（`aclexplode(proacl)`），替换完再还回去，做法见 `20261219130000_attachment_reply_inherits_recipients.sql`。`service_role` 的授权不受影响。
+- 登录前后均可调用 `public.capabilities()` 查看已安装的最新社区迁移时间戳和启用的功能，例如 `{"release":"20261215190000","capabilities":[]}`。功能名只控制入口显示，每个操作仍由数据库鉴权。
+- [挂接点清单](extension-surface.json) 列出私有 `hooks` schema 下的函数。扩展可以替换函数体，保留签名、属性和权限。社区迁移只用 `CREATE FUNCTION` 新增挂接点。若接口不兼容，用 `_v2` 等新名字并保留原函数。
+- `identity.machine_limits_for(uuid)` 调用 `hooks.machine_limits(uuid)`，默认读取安装级配置。设备所有权、群成员、消息与文件权限都由数据库判定。
+- `hooks.storage_object_is_referenced(text, text)` 用于账号擦除和文件回收时判断对象是否仍被引用。默认返回 false，社区规则之外不保留任何对象。内部消息呼叫和已读位置视图不向 API 角色开放。
+
+## 文件服务
+
+附件上传、提交与签名下载使用你自己的 Supabase Storage。两种安装方式均为新库配置单文件 25 MiB、存储 1 GiB、每月下载 4 GiB 的初始限额。重新安装时保留已有设置，详见[文件传输限额](docs/file-transfer-budgets.md)。
+
+Linux 的 `setup:linux` 已经构建并启动协同编辑服务 `gugu-files`，同一台机器上无需再启动一份。用 Supabase Cloud 时，如需协同编辑，请[另行部署文档服务](docs/files-service.md)。没有该服务时，支持只读模式的客户端仍可打开 Markdown。
+
+## 本地验证
+
+在一台有 Docker 的开发机上运行：
+
+```sh
+pnpm test:db:start
+export GUGU_INSTALL_TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres?sslmode=disable'
+export GUGU_INTEGRATION_DATABASE_URL="$GUGU_INSTALL_TEST_DATABASE_URL"
+pnpm test:installation
+pnpm test
+pnpm test:integration
+pnpm test:db:stop
+```
+
+`GUGU_TEST_DB_PORT` 可指定未占用端口。脚本只管理本 checkout 标记的测试项目，数据库只绑定回环地址；stop 会删除这个一次性测试库的卷。安装测试必须使用空库。
+
+客户端仓的 `supabase-contract` 测试项目会连接这个测试库，验证客户端与后端的契约。

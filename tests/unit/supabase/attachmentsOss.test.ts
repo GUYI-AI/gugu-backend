@@ -1,0 +1,1128 @@
+// 附件进群文件夹 ③:attachments 函数的签名与逻辑(supabase/functions/_shared/{md5,oss,blob-sniff,attachments-core}.ts)。
+// 签名对官方文档的样例;其余是这份代码在 OSS / CDN 实测里跑通的那些,
+// 用假的 OSS 与库判逻辑:先复制再登记、撞上正在回收重来、暂存没了交给库认登记、签名链接、回收。
+import { createHash } from 'node:crypto'
+import { describe, expect, it, vi } from 'vitest'
+import { md5Hex } from '../../../supabase/functions/_shared/md5'
+import {
+  cdnAuthKey,
+  cdnSignedUrl,
+  IMMUTABLE,
+  MAX_ATTACHMENT_BYTES,
+  type OssConfig,
+  ossSign,
+  postObjectForm,
+  sha256Hex,
+} from '../../../supabase/functions/_shared/oss'
+import { objectHeaders, sniff } from '../../../supabase/functions/_shared/blob-sniff'
+import {
+  type AttachmentsDeps,
+  handleCommit,
+  handleFinish,
+  handlePending,
+  handleForward,
+  handlePlace,
+  handleShare,
+  handleGc,
+  handleUpload,
+  objectStorage,
+  handleUrls,
+  Refusal,
+  refusalFromDb,
+  SESSION_ATTACHMENTS_RETIRED,
+} from '../../../supabase/functions/_shared/attachments-core'
+import { handleDocumentImport } from '../../../supabase/functions/_shared/document-import-core'
+import { fileRef, handleFileDownload } from '../../../supabase/functions/_shared/file-transfer-core'
+import { ObjectStorageError } from '../../../supabase/functions/_shared/object-storage'
+import { inspectSource } from '../../../services/files/src/inspect.mjs'
+
+const OSS: OssConfig = {
+  region: 'cn-wulanchabu', bucket: 'gugu-files-test', endpointInternal: 'oss-cn-wulanchabu-internal.aliyuncs.com',
+  endpointPublic: 'oss-cn-wulanchabu.aliyuncs.com', accessKeyId: 'LTAI-test', accessKeySecret: 'secret-test',
+}
+const CDN = { domain: 'files.example.test', authKey: 'cdn-key-test', authTtlSeconds:1800 }
+const USER = '11111111-1111-4111-8111-111111111111'
+const STAGING = `staging/${USER}/22222222-2222-4222-8222-222222222222`
+
+describe('签名', () => {
+  it('MD5 对 RFC 1321 的样例(CDN 鉴权 A 用)', () => {
+    expect(md5Hex('')).toBe('d41d8cd98f00b204e9800998ecf8427e')
+    expect(md5Hex('abc')).toBe('900150983cd24fb0d6963f7d28e17f72')
+    expect(md5Hex('message digest')).toBe('f96b697d7cb7938d525a2f31aaf161d0')
+    expect(md5Hex('12345678901234567890123456789012345678901234567890123456789012345678901234567890')).toBe('57edf4a22be3c955ac49da2e2107b67a')
+    // 对照:随便一段长一点的字节,与 Node 自带的一样。
+    const bytes = new Uint8Array(1000).map((_, i) => (i * 37) & 0xff)
+    expect(md5Hex(bytes)).toBe(createHash('md5').update(bytes).digest('hex'))
+  })
+
+  it('CDN 鉴权 A 对阿里云文档的样例;签名链接只签路径,有效期 1800 s', () => {
+    expect(cdnAuthKey('/video/standard/test.mp4', 'aliyuncdnexp1234', { ts: 1444435200, rand: '0', uid: '0' }))
+      .toBe('1444435200-0-0-23bf85053008f5c0e791667a313e28ce')
+    const sha = 'ab'.repeat(32)
+    const now = new Date('2026-10-16T12:00:00Z')
+    const signed = cdnSignedUrl(CDN, `ab/${sha}`, { now, rand: 'r0' })
+    const ts = Math.floor(now.getTime() / 1000)
+    expect(signed.url).toBe(`https://${CDN.domain}/ab/${sha}?auth_key=${ts}-r0-0-${md5Hex(`/ab/${sha}-${ts}-r0-0-${CDN.authKey}`)}`)
+    expect(signed.expiresAt).toBe('2026-10-16T12:30:00.000Z')
+  })
+
+  it('OSS V4:规范请求对阿里云文档的样例(签名钥匙那一步文档用的是示意值,实测请求全过)', async () => {
+    const signed = await ossSign({ ...OSS, bucket: 'examplebucket', region: 'cn-hangzhou', accessKeyId: 'LTAI-doc', accessKeySecret: 'yourAccessKeySecret' }, {
+      method: 'PUT', key: 'exampleobject', date: new Date('2025-04-11T06:41:24Z'), additional: ['content-disposition', 'content-length'],
+      headers: { 'Content-Disposition': 'attachment', 'Content-Length': '3', 'Content-MD5': 'ICy5YqxZB1uWSwcVLSNLcA==', 'Content-Type': 'text/plain' },
+    })
+    expect(await sha256Hex(signed.canonical)).toBe('c46d96390bdbc2d739ac9363293ae9d710b14e48081fcb22cd8ad54b63136eca')
+    expect(signed.headers.Authorization).toMatch(/^OSS4-HMAC-SHA256 Credential=LTAI-doc\/20250411\/cn-hangzhou\/oss\/aliyun_v4_request,AdditionalHeaders=content-disposition;content-length,Signature=[0-9a-f]{64}$/)
+    expect(signed.headers['x-oss-date']).toBe('20250411T064124Z')
+  })
+
+  it('PostObject 表单:key 定死、大小 1 字节到 25 MiB、15 分钟,签名在 policy 上', async () => {
+    const date = new Date('2026-10-16T12:00:00Z')
+    const form = await postObjectForm(OSS, { key: STAGING, date })
+    expect(form.url).toBe('https://gugu-files-test.oss-cn-wulanchabu.aliyuncs.com/')
+    expect(form.expiresAt).toBe('2026-10-16T12:15:00.000Z')
+    const policy = JSON.parse(atob(form.fields.policy!)) as { expiration: string; conditions: unknown[] }
+    expect(policy.conditions).toEqual([
+      { bucket: 'gugu-files-test' },
+      { 'x-oss-signature-version': 'OSS4-HMAC-SHA256' },
+      { 'x-oss-credential': 'LTAI-test/20261016/cn-wulanchabu/oss/aliyun_v4_request' },
+      { 'x-oss-date': '20261016T120000Z' },
+      ['content-length-range', 1, MAX_ATTACHMENT_BYTES],
+      ['eq', '$key', STAGING],
+      { 'x-oss-forbid-overwrite': 'true' },
+    ])
+    // 暂存对象传上去以后同一张表单不能再换掉它(复核 L11 要改 1;OSS 实测重传回 409 FileAlreadyExists)。
+    expect(form.fields).toMatchObject({ key: STAGING, 'x-oss-signature-version': 'OSS4-HMAC-SHA256', 'x-oss-date': '20261016T120000Z', 'x-oss-forbid-overwrite': 'true' })
+    expect(form.fields['x-oss-signature']).toMatch(/^[0-9a-f]{64}$/)
+    // 换一把钥匙,签名就变(签名真的依赖钥匙)。
+    expect((await postObjectForm({ ...OSS, accessKeySecret: 'other' }, { key: STAGING, date })).fields['x-oss-signature']).not.toBe(form.fields['x-oss-signature'])
+  })
+})
+
+describe('字节是什么(看文件头)', () => {
+  it('PNG / JPEG / GIF / WebP 给类型和宽高;别的是 octet-stream;对象上图片不带 Content-Disposition,别的当附件下载', () => {
+    const png = new Uint8Array(33)
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
+    new DataView(png.buffer).setUint32(16, 1600)
+    new DataView(png.buffer).setUint32(20, 1200)
+    expect(sniff(png)).toEqual({ contentType: 'image/png', image: true, width: 1600, height: 1200 })
+    // JPEG:SOI、一个 APP0、SOF0(高 480、宽 640)
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, 0x01, 0xe0, 0x02, 0x80, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    expect(sniff(jpeg)).toEqual({ contentType: 'image/jpeg', image: true, width: 640, height: 480 })
+    // A camera JPEG names its orientation in EXIF (APP1, IFD0 tag 0x0112); 5–8 are shown turned a quarter, so the size is
+    // the shown one. Both TIFF byte orders.
+    const exif = (orientation: number, le: boolean) => {
+      const u16 = (v: number) => (le ? [v & 0xff, v >> 8] : [v >> 8, v & 0xff])
+      const tiff = [...(le ? [0x49, 0x49, 0x2a, 0] : [0x4d, 0x4d, 0, 0x2a]), ...(le ? [8, 0, 0, 0] : [0, 0, 0, 8]),
+        ...u16(1), ...u16(0x0112), ...u16(3), ...(le ? [1, 0, 0, 0] : [0, 0, 0, 1]), ...u16(orientation), 0, 0, 0, 0, 0, 0]
+      const payload = [...new TextEncoder().encode('Exif'), 0, 0, ...tiff]
+      return new Uint8Array([0xff, 0xd8, 0xff, 0xe1, ...u16be(payload.length + 2), ...payload, ...jpeg.subarray(2)])
+    }
+    const u16be = (v: number) => [v >> 8, v & 0xff]
+    for (const le of [true, false]) for (let o = 1; o <= 8; o++) {
+      expect(sniff(exif(o, le))).toEqual({ contentType: 'image/jpeg', image: true, ...(o >= 5 ? { width: 480, height: 640 } : { width: 640, height: 480 }) })
+    }
+    // A real JPEG (Pillow) of 37×11 pixels with EXIF orientation 6 followed by an XMP packet, also APP1: only the EXIF one
+    // names the orientation. Cut right after its frame header.
+    const exifThenXmp = Uint8Array.from(atob('/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/4QDsaHR0cDovL25zLmFkb2JlLmNvbS94YXAvMS4wLwA8eDp4bXBtZXRhIHhtbG5zOng9ImFkb2JlOm5zOm1ldGEvIj48cmRmOlJERiB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMiPjxyZGY6RGVzY3JpcHRpb24geG1sbnM6dGlmZj0iaHR0cDovL25zLmFkb2JlLmNvbS90aWZmLzEuMC8iIHRpZmY6T3JpZW50YXRpb249IjYiLz48L3JkZjpSREY+PC94OnhtcG1ldGE+/9sAQwAIBgYHBgUIBwcHCQkICgwUDQwLCwwZEhMPFB0aHx4dGhwcICQuJyAiLCMcHCg3KSwwMTQ0NB8nOT04MjwuMzQy/9sAQwEJCQkMCwwYDQ0YMiEcITIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy/8AAEQgACwAlAwEiAAIRAQMRAQ=='), (c) => c.charCodeAt(0))
+    expect(sniff(exifThenXmp)).toEqual({ contentType: 'image/jpeg', image: true, width: 11, height: 37 })
+    const gif = new Uint8Array([...new TextEncoder().encode('GIF89a'), 0x20, 0x00, 0x10, 0x00, 0, 0])
+    expect(sniff(gif)).toEqual({ contentType: 'image/gif', image: true, width: 32, height: 16 })
+    const webp = new Uint8Array(30)
+    webp.set(new TextEncoder().encode('RIFF'), 0)
+    webp.set(new TextEncoder().encode('WEBPVP8X'), 8)
+    webp.set([559 & 0xff, 559 >> 8, 0, 419 & 0xff, 419 >> 8, 0], 24)
+    expect(sniff(webp)).toEqual({ contentType: 'image/webp', image: true, width: 560, height: 420 })
+    expect(sniff(new TextEncoder().encode('<html><script>alert(1)</script>'))).toEqual({ contentType: 'application/octet-stream', image: false, width: null, height: null })
+    expect(objectHeaders(sniff(png), IMMUTABLE)).toEqual({ 'Content-Type': 'image/png', 'Cache-Control': IMMUTABLE })
+    expect(objectHeaders(sniff(new Uint8Array([1, 2, 3])), IMMUTABLE)).toEqual({ 'Content-Type': 'application/octet-stream', 'Cache-Control': IMMUTABLE, 'Content-Disposition': 'attachment' })
+  })
+
+  it('SVG:去掉 BOM、空白、XML 声明、注释、DOCTYPE 之后是 <svg ⇒ image/svg+xml、宽高按根标签(gugu#5495);对象上带真实类型、当附件下载;没有缩略图', () => {
+    const svg = (text: string) => sniff(new TextEncoder().encode(text))
+    const SVG = { contentType: 'image/svg+xml', image: true, width: null, height: null }
+    expect(svg('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>')).toEqual({ ...SVG, width: 4, height: 2 })
+    expect(svg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"/>')).toEqual({ ...SVG, width: 400, height: 200 })
+    expect(svg('\uFEFF\n  <?xml version="1.0" encoding="UTF-8"?>\n<!-- made by hand -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd">\n<SVG>')).toEqual(SVG)
+    // 对照:不是 SVG 元素的一律不认 —— <svgfoo>、正文里提到 <svg、HTML 里嵌一个 <svg>
+    expect(svg('<svgfoo/>').image).toBe(false)
+    expect(svg('see <svg> below').image).toBe(false)
+    expect(svg('<html><body><svg></svg><script>alert(1)</script></body></html>').image).toBe(false)
+    expect(objectHeaders(svg('<svg/>'), IMMUTABLE)).toEqual({ 'Content-Type': 'image/svg+xml', 'Cache-Control': IMMUTABLE, 'Content-Disposition': 'attachment' })
+  })
+})
+
+// ── 逻辑:假的 OSS 与库 ──────────────────────────────────────────────────────────
+type Call = { method: string; url: string; headers: Record<string, string> }
+/** 假 OSS 的桶:暂存对象(带 ETag)和已经复制过去的正式对象。 */
+type Bucket = { staging: { bytes: Uint8Array; etag: string } | null; finals: Map<string, Uint8Array> }
+function fakes(opts: {
+  object?: Uint8Array | null
+  registerErrors?: { hint: string; message: string }[]
+  registerCreated?: boolean
+  claimed?: unknown[]
+  /** 提交 GET 完暂存之后、复制之前。 */
+  afterGet?: (bucket: Bucket) => void
+  /** 登记成功之后。 */
+  afterRegister?: (bucket: Bucket) => void
+  /** file_blob_settle's answer for a declared attachment's bytes ('ready' unless told). */
+  settle?: 'ready' | 'failed'
+  /** 按引用发、转发的是文本文件:它此刻的正文(文件服务答的);库先要正文(needs_text),再带着正文做一份新文件。 */
+  document?: { text: string }
+} = {}) {
+  const bucket: Bucket = { staging: opts.object ? { bytes: opts.object, etag: '"E1"' } : null, finals: new Map() }
+  const keyOf = (url: string) => new URL(url).pathname.slice(1)
+  const calls: Call[] = []
+  const order: string[] = []
+  const rpcs: { as: 'user' | 'service'; fn: string; args: Record<string, unknown> }[] = []
+  const logs: string[] = []
+  const events: Record<string, unknown>[] = []
+  const removed: string[] = []
+  const registerErrors = [...(opts.registerErrors ?? [])]
+  const controls: {as:'user'|'service';fn:string;args:Record<string,unknown>}[]=[]
+  const documentReads: [string, string | null][] = []
+  /** The database's ask for a text document's current text (attachment_snapshot_text_needed, DETAIL the document). */
+  const needsText = (item: unknown) => ({ data: null, error: { message: '周报 is a text document: its copy needs its current text', hint: 'attachment_snapshot_text_needed', details: String(item), code: 'P0001' } })
+  const deps: AttachmentsDeps = {
+    textFiles: { maxBytes: 1024 * 1024, classify: () => ({ kind: 'file', why: 'binary fixture' }) },
+    oss: OSS,
+    cdn: CDN,
+    // The file service's own inspection over this fake OSS; its HTTP refusals map as fileServiceInspector maps them.
+    inspector: async (source, limit, retain) => {
+      try {
+        const r = await inspectSource({ source, limit, retain }, { fetch: deps.fetch as typeof fetch })
+        return { bytes: new Uint8Array(r.prefix), sizeBytes: r.sizeBytes, sha256: r.sha256, etag: r.etag }
+      } catch (error) {
+        const status = (error as { status?: number }).status
+        if (status === 404 || status === 413) throw new ObjectStorageError(status, status === 413 ? 'too_large' : null, String(error), status === 413 ? limit : undefined)
+        throw error
+      }
+    },
+    fetch: async (url, init) => {
+      order.push('object:' + (init?.method ?? 'GET'))
+      const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>))
+      calls.push({ method: init?.method ?? 'GET', url, headers })
+      if ((init?.method ?? 'GET') === 'GET' && new URL(url).searchParams.has('versioning')) return new Response('<VersioningConfiguration/>',{status:200})
+      if ((init?.method ?? 'GET') === 'GET' && url.includes('/staging/')) {
+        const staged = bucket.staging
+        if (!staged) return new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 })
+        opts.afterGet?.(bucket)
+        // OSS gzip transfer starts at 1 KiB and omits ETag/Content-Length; fetch decodes the bytes.
+        const compressed = staged.bytes.length >= 1024 && new Headers(headers).get('Accept-Encoding') !== 'identity'
+        return new Response(staged.bytes as unknown as BodyInit, { status: 200, headers: compressed
+          ? { 'content-encoding': 'gzip' }
+          : { 'content-length': String(staged.bytes.length), etag: staged.etag } })
+      }
+      if (init?.method === 'PUT' && headers['x-oss-copy-source'] === undefined) {
+        // PutObject:把字节放进暂存(转发老式附件时,边缘函数自己放)。
+        bucket.staging = { bytes: new Uint8Array(init.body as Uint8Array), etag: '"P1"' }
+        return new Response(null, { status: 200 })
+      }
+      if (init?.method === 'PUT') {
+        // CopyObject 照 OSS:带 if-match 而源对象的 ETag 不是它 ⇒ 412;不带就照抄当时的源对象(目标已有也覆盖)。
+        if (!bucket.staging) return new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 })
+        const ifMatch = headers['x-oss-copy-source-if-match']
+        if (ifMatch !== undefined && ifMatch !== bucket.staging.etag) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 })
+        bucket.finals.set(keyOf(url), bucket.staging.bytes)
+        return new Response('<CopyObjectResult/>', { status: 200 })
+      }
+      if (init?.method === 'HEAD') return new Response(null, { status: bucket.finals.has(keyOf(url)) ? 200 : 404 })
+      if (init?.method === 'DELETE') {
+        if (url.includes('/staging/')) bucket.staging = null
+        return new Response(null, { status: 204 })
+      }
+      if (url.startsWith('https://cdn.aliyuncs.com/')) return new Response(JSON.stringify({ RefreshTaskId: 't1' }), { status: 200 })
+      return new Response('unexpected', { status: 500 })
+    },
+    userRpc: async function userRpc(fn, args): ReturnType<AttachmentsDeps['userRpc']> {
+      if (fn === 'attachment_send') {
+        // chat.attachment_send writes each file with the function it names, in one transaction: the fake runs each one
+        // (a document's text is keyed by its item; the forwarded document here is doc-1).
+        const texts = args.p_texts as Record<string, string>, rows: unknown[] = []
+        for (const { op, ...entry } of args.p_files as Record<string, unknown>[]) {
+          const text = op === 'share' ? texts[entry.p_item_id as string] : op === 'forward' ? texts['doc-1'] : undefined
+          const { data, error } = await userRpc(`attachment_${op}`, { ...entry, ...(text !== undefined ? { p_text: text } : {}) })
+          if (error) return { data: null, error }
+          rows.push(...data as unknown[])
+        }
+        return { data: rows, error: null }
+      }
+      order.push('user:' + fn)
+      if (fn === 'workspace_get_as') return { data: [opts.document
+        ? { id: args.p_item_id, chat_id: 'c1', kind: 'document', filename: '周报', content_type: 'text/markdown', inline_text: opts.document.text + '(库里)' }
+        : { id: args.p_item_id, chat_id: 'c1', kind: 'file', filename: 'a.png', content_type: 'image/png' }], error: null }
+      if (fn==='file_managed_upload_prepare') { controls.push({as:'user',fn,args});return {data:{max_bytes:MAX_ATTACHMENT_BYTES,permit_seconds:900},error:null} }
+      if (fn==='file_managed_upload_scope') { controls.push({as:'user',fn,args});return {data:null,error:null} }
+      if (fn==='file_managed_upload_as') {
+        controls.push({as:'user',fn,args})
+        if (typeof args.p_bytes!=='number'||args.p_bytes<=0) return {data:null,error:{message:'size required',hint:'file_transfer_invalid'}}
+        return {data:{staging_key:'staging/'+USER+'/'+args.p_id,max_bytes:args.p_bytes,signed_at:'2026-10-16T12:00:00Z',expires_at:'2026-10-16T12:15:00Z'},error:null}
+      }
+      if (fn==='file_transfer_download_as') {
+        controls.push({as:'user',fn,args})
+        const ref=args.p_ref as {item_id?:string;message_id?:string;attachment_id?:string}
+        const old=ref.item_id?.startsWith('5555')
+        return {data:{
+          status:'ready',source:'managed-object',item_id:ref.item_id??null,version:ref.message_id?null:1,
+          message_id:ref.message_id??null,current_version:ref.message_id?null:1,chat_id:'c',
+          file_name:old?'b.pptx':ref.message_id?'w.pdf':'a.png',bucket_id:old?'workspace':'oss',
+          object_name:old?'c/u/x-b.pptx':ref.message_id?'cd/'+'cd'.repeat(32):'ab/'+'ab'.repeat(32),
+          sha256:'ab'.repeat(32),size_bytes:old?5:ref.message_id?7:10,
+          content_type:old?'application/x':ref.message_id?'application/pdf':'image/png',width:old?null:640,height:old?null:480,
+          download_id:args.p_id,signed_at:'2026-10-16T12:00:00Z',expires_at:'2026-10-16T12:01:00.000Z',
+        },error:null}
+      }
+      rpcs.push({ as: 'user', fn, args })
+      if (fn === 'attachment_commit') return { data: [{ id: args.p_message_id, file_version: 1 }], error: null }
+      if (fn === 'attachment_declare') return { data: 'pending-blob', error: null }
+      if (fn === 'send_friend_file_as_owner') return { data: { chat_id: 'dm-1', message_id: 'm-o', sender_user_id: USER, sent_by_agent: true }, error: null }
+      if (fn === 'attachment_forward') {
+        if (opts.document && args.p_text === undefined) return needsText('doc-1')
+        return { data: [{ id: args.p_message_id, forwarded_from_message_id: args.p_source_message_id, file_version: 1 }], error: null }
+      }
+      if (fn === 'attachment_share') {
+        // 20261203000000: a text document sent into another chat (or as a read-only copy) is a new document of its text.
+        if (opts.document && args.p_text === undefined) return needsText(args.p_item_id)
+        return { data: [{ id: args.p_message_id, file_item_id: args.p_item_id, file_version: 1 }], error: null }
+      }
+      if (fn === 'file_storage_mark_as') return { data: 1, error: null }
+      if (fn === 'file_place_as') return { data: [{ id: 'i9', version: 1, path: args.p_file_name }], error: null }
+      if (fn === 'file_replace_as') return { data: [{ id: args.p_item_id, version: 1 }], error: null }
+      if (fn === 'file_urls_as') {
+        return { data: [
+          { item_id: 'i1', version: 1, message_id: null, current_version: 1, chat_id: 'c', file_name: 'a.png', bucket_id: 'oss', object_name: 'ab/' + 'ab'.repeat(32), sha256: 'ab'.repeat(32), size_bytes: '10', content_type: 'image/png', width: 640, height: 480 },
+          { item_id: 'i2', version: 1, message_id: null, current_version: 1, chat_id: 'c', file_name: 'b.pptx', bucket_id: 'workspace', object_name: 'c/u/x-b.pptx', sha256: null, size_bytes: '5', content_type: 'application/x', width: null, height: null },
+          { item_id: null, version: null, message_id: 'm1', current_version: null, chat_id: 'c', file_name: 'w.pdf', bucket_id: 'oss', object_name: 'cd/' + 'cd'.repeat(32), sha256: 'cd'.repeat(32), size_bytes: '7', content_type: 'application/pdf', width: null, height: null },
+        ], error: null }
+      }
+      return { data: null, error: { message: `no fake for ${fn}` } }
+    },
+    serviceRpc: async (fn, args) => {
+      order.push('service:' + fn)
+      if (fn === 'file_blob_gc_run_begin') return { data: { acquired: true, token: '11111111-1111-4111-8111-111111111111', batch_limit: 50, concurrency: 1 }, error: null }
+      if (fn === 'file_blob_gc_run_renew' || fn === 'file_blob_gc_run_end') return { data: true, error: null }
+      if (fn==='file_managed_upload_for') {controls.push({as:'service',fn,args});return {data:{max_bytes:MAX_ATTACHMENT_BYTES},error:null}}
+      if (fn==='file_managed_upload_registered'||fn==='file_managed_upload_closed'||fn==='file_transfer_expire'||fn==='file_managed_upload_parts_claim'||fn==='file_upload_cleanup_claim') {controls.push({as:'service',fn,args});return {data:null,error:null}}
+      if (fn==='file_transfer_settings') {controls.push({as:'service',fn,args});return {data:{},error:null}}
+      rpcs.push({ as: 'service', fn, args })
+      if (fn === 'file_blob_register') {
+        const next = registerErrors.shift()
+        if (next) return { data: null, error: next }
+        opts.afterRegister?.(bucket)
+        return { data: [{ blob_id: 'b1', created: opts.registerCreated ?? true }], error: null }
+      }
+      if (fn === 'file_blob_settle') return { data: opts.settle === 'failed' ? { status: 'failed' } : { status: 'ready', blob_id: 'b1', created: true }, error: null }
+      if (fn === 'file_blob_gc_run_claim') return { data: opts.claimed ?? [], error: null }
+      if (fn === 'file_blob_gc_finish' || fn === 'file_blob_gc_fail') return { data: null, error: null }
+      return { data: null, error: { message: `no fake for ${fn}` } }
+    },
+    storageSignedUrl: async (bucket, object, seconds) => `https://db.example/storage/v1/object/sign/${bucket}/${object}?expires=${seconds}`,
+    storageRemove: async (bucket, object) => void removed.push(`${bucket}/${object}`),
+    now: () => new Date('2026-10-16T12:00:00Z'),
+    uuid: () => '22222222-2222-4222-8222-222222222222',
+    log: (stage, extra) => { logs.push(stage); events.push({ stage, ...extra }) },
+    retryDelayMs: 0,
+    documentText: async (item, asAgent) => { documentReads.push([item, asAgent]); return opts.document!.text },
+  }
+  return { deps, calls, rpcs, controls, logs, events, removed, bucket, order, documentReads }
+}
+/** The quota/actor guard must precede every byte read. Registration settles the reservation; the staging copy stays
+ *  until GC removes it after the permit expires, so commit never deletes or closes it. */
+function expectManagedCommit(f: ReturnType<typeof fakes>, publication: string, start = 0) {
+  if (start) expect(f.order.slice(0, start)).toEqual(['user:file_managed_upload_prepare','object:GET','user:file_managed_upload_as'])
+  // New content for a file is read as that file (its name and type), so the file is looked up first.
+  const opening = ['user:file_managed_upload_scope', ...(publication === 'file_replace_as' ? ['user:workspace_get_as'] : []),
+    'service:file_managed_upload_for', 'object:GET']
+  expect(f.order.slice(start, start + opening.length)).toEqual(opening)
+  const registered = f.order.indexOf('service:file_managed_upload_registered')
+  expect(registered).toBeGreaterThan(f.order.indexOf('service:file_blob_register'))
+  expect(f.order.indexOf('user:' + publication)).toBeGreaterThan(registered)
+  expect(f.controls.some(r => r.fn === 'file_managed_upload_closed')).toBe(false)
+  expect(f.calls.some(c => c.method === 'DELETE' && c.url.includes('/staging/'))).toBe(false)
+  expect(f.bucket.staging).not.toBeNull()
+}
+const pngBytes = () => {
+  const b = new Uint8Array(64)
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
+  new DataView(b.buffer).setUint32(16, 800)
+  new DataView(b.buffer).setUint32(20, 600)
+  return b
+}
+const commitBody = (extra: Record<string, unknown> = {}) => ({ staging_key: STAGING, message_id: 'm1', chat_id: 'c1', sender_user_id: USER, file_name: 'shot.png', ...extra })
+
+describe('managed authorization before bytes or signatures', () => {
+  it('asks a client that declares no size to update, before reserving or signing',async()=>{
+    const f=fakes()
+    await expect(handleUpload(f.deps,USER,{})).rejects.toMatchObject({status:426,code:'client_outdated',message:expect.stringMatching(/^Update Gugu to send files/)})
+    expect(f.controls).toEqual([])
+    expect(f.calls).toEqual([])
+  })
+  it.each([
+    [400, null, 502, 'failed'], [403, null, 502, 'failed'], [409, null, 502, 'failed'],
+    [409, 'upload_used', 409, 'upload_used'],
+  ] as const)('reports signer failure %s %s at the upload boundary', async (status, code, outwardStatus, outwardCode) => {
+    const f = fakes()
+    f.deps.objects = objectStorage(f.deps)
+    f.deps.objects.uploadBounds = async (bytes, seconds) => ({ maxBytes: bytes, expiresSeconds: seconds })
+    f.deps.objects.upload = async () => { throw new ObjectStorageError(status, code, 'signing failed') }
+    await expect(handleUpload(f.deps, USER, { size_bytes: 5 })).rejects.toMatchObject({ status: outwardStatus, code: outwardCode })
+  })
+  it('keeps a failed bucket read retryable through the upload handler, then signs on recovery', async () => {
+    const f = fakes()
+    const { supabaseObjectStorage } = await import('../../../supabase/functions/_shared/attachment-object-storage')
+    const original = f.deps.userRpc
+    f.deps.userRpc = async (fn, args) => fn === 'file_managed_upload_prepare'
+      ? { data: { max_bytes: MAX_ATTACHMENT_BYTES, permit_seconds: 7200 }, error: null } : original(fn, args)
+    let reads = 0
+    f.deps.objects = supabaseObjectStorage({
+      url: 'https://db.example', serviceKey: 'fixture', bucket: 'attachments', bucketReads: new Map(),
+      fetch: async url => {
+        const path = new URL(url).pathname
+        if (path === '/storage/v1/bucket/attachments') return ++reads === 1
+          ? new Response('down', { status: 503 }) : Response.json({ file_size_limit: 100 })
+        return Response.json({ url: path.slice('/storage/v1'.length) + '?token=fixture' })
+      },
+      signDownload: async () => '',
+    })
+    const ask = () => handleUpload(f.deps, USER, { size_bytes: 5 })
+    await expect(ask()).rejects.toMatchObject({ status: 503, code: 'unavailable' })
+    expect(f.controls).toEqual([])
+    await expect(ask()).resolves.toMatchObject({ method: 'PUT', max_bytes: 100 })
+    expect(reads).toBe(2)
+    await expect(handleUpload(f.deps, USER, { size_bytes: 101 })).rejects.toMatchObject({ status: 503, code: 'not_configured' })
+  })
+  it('identifies a missing transfer setting by the database hint on the upload response', async () => {
+    const f = fakes()
+    f.deps.userRpc = async () => ({ data: null, error: { hint: 'file_transfer_not_configured', message: 'Missing transfer parameter' } })
+    await expect(handleUpload(f.deps, USER, { size_bytes: 5 })).rejects.toMatchObject({
+      status: 503, code: 'not_configured', details: 'file_transfer_not_configured',
+    })
+    expect(f.calls).toEqual([])
+  })
+  it.each([[null, 'unavailable'], ['not_configured', 'not_configured']] as const)(
+    'keeps the storage refusal %s distinct on commit, download and import', async (code, expected) => {
+      const { deps } = fakes()
+      const reject = async () => { throw new ObjectStorageError(503, code, 'storage refused') }
+      deps.objects = { ...objectStorage(deps), inspect: reject, head: reject, sign: reject }
+      const rpc = deps.serviceRpc
+      deps.serviceRpc = async (name, args) => {
+        if (name === 'file_managed_upload_for') return { data: { max_bytes: 100, object_key: 'object' }, error: null }
+        if (name === 'workspace_document_import_candidates') return { data: [{ id: 'doc', bucket_id: 'oss', object_name: 'doc' }], error: null }
+        return rpc(name, args)
+      }
+      const refusal = { status: 503, code: expected }
+      await expect(handleCommit(deps, USER, commitBody())).rejects.toMatchObject(refusal)
+      await expect(handleCommit(deps, USER, commitBody({ staging_key: STAGING.replace('staging/', 'direct/') }))).rejects.toMatchObject(refusal)
+      await expect(handleFileDownload(deps, USER, { ref: { message_id: 'm1' }, request_id: USER })).rejects.toMatchObject(refusal)
+      await expect(handleDocumentImport(deps, {})).rejects.toMatchObject(refusal)
+    })
+  it('refuses a provider lifetime mismatch before issuing an upload reservation or URL',async()=>{
+    const f=fakes()
+    const store=await import('../../../supabase/functions/_shared/attachment-object-storage')
+    let signed=false
+    f.deps.objects=store.supabaseObjectStorage({url:'https://db.example',serviceKey:'fixture',bucket:'attachments',
+      fetch:async(url)=>{ signed ||= url.includes('/object/upload/sign/'); return Response.json({file_size_limit:MAX_ATTACHMENT_BYTES}) },
+      signDownload:async()=>'',
+    })
+    await expect(handleUpload(f.deps,USER,{size_bytes:5})).rejects.toMatchObject({status:503,code:'not_configured'})
+    expect(signed).toBe(false)
+    expect(f.controls.map(r=>r.fn)).toEqual(['file_managed_upload_prepare'])
+  })
+  it('refuses a finite provider ceiling above the deployment quota before reserving or signing',async()=>{
+    const f=fakes(),store=await import('../../../supabase/functions/_shared/attachment-object-storage')
+    const original=f.deps.userRpc
+    f.deps.userRpc=async(fn,args)=>fn==='file_managed_upload_prepare'
+      ?{data:{max_bytes:MAX_ATTACHMENT_BYTES,permit_seconds:7200},error:null}:original(fn,args)
+    let signed=false
+    f.deps.objects=store.supabaseObjectStorage({url:'https://db.example',serviceKey:'fixture',bucket:'attachments',
+      fetch:async(url)=>{ signed ||= url.includes('/object/upload/sign/'); return Response.json({file_size_limit:MAX_ATTACHMENT_BYTES+1}) },
+      signDownload:async()=>'',
+    })
+    await expect(handleUpload(f.deps,USER,{size_bytes:5})).rejects.toMatchObject({status:503,code:'not_configured'})
+    expect(signed).toBe(false)
+    expect(f.controls).toEqual([])
+  })
+  it.each(['upload','commit','place','urls'])('stops %s when its control-plane authorization is denied', async route => {
+    const f=fakes({object:pngBytes()})
+    f.deps.userRpc=async()=>({data:null,error:{message:'denied by policy',hint:'file_transfer_denied'}})
+    const run=route==='upload'?()=>handleUpload(f.deps,USER,{size_bytes:64}):
+      route==='commit'?()=>handleCommit(f.deps,USER,commitBody()):
+      route==='place'?()=>handlePlace(f.deps,USER,{staging_key:STAGING,chat_id:'c1',file_name:'x.png'}):
+      ()=>handleUrls(f.deps,USER,{refs:[{message_id:'m1'}]})
+    await expect(run()).rejects.toMatchObject({status:403,code:'denied'})
+    expect(f.calls).toEqual([])
+    expect(f.rpcs).toEqual([])
+    expect(f.bucket.finals.size).toBe(0)
+  })
+})
+
+describe('临时 / 保留(keep)', () => {
+  const placeBody = (extra: Record<string, unknown> = {}) => ({ staging_key: STAGING, chat_id: 'c1', file_name: 'deck.pptx', ...extra })
+  it('marks the copy that just joined the chat, as the uploader marks it later; not given, nothing is marked', async () => {
+    const sent = fakes({ object: pngBytes() })
+    await handleCommit(sent.deps, USER, commitBody({ keep: 'temporary' }))
+    expect(sent.rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['service file_blob_register', 'user attachment_commit', 'user file_storage_mark_as'])
+    expect(sent.rpcs[2]!.args).toEqual({ p_refs: [{ message_id: 'm1' }], p_action: 'temporary', p_as: USER })
+    const placed = fakes({ object: pngBytes() })
+    await handlePlace(placed.deps, USER, placeBody({ keep: 'permanent', as_user_id: 'agent-1' }))
+    expect(placed.rpcs.at(-1)).toEqual({ as: 'user', fn: 'file_storage_mark_as', args: { p_refs: [{ item_id: 'i9' }], p_action: 'permanent', p_as: 'agent-1' } })
+    const plain = fakes({ object: pngBytes() })
+    await handleCommit(plain.deps, USER, commitBody())
+    expect(plain.rpcs.some((r) => r.fn === 'file_storage_mark_as')).toBe(false)
+  })
+  it('refuses an unknown class before anything is stored or sent', async () => {
+    const bad = fakes({ object: pngBytes() })
+    await expect(handleCommit(bad.deps, USER, commitBody({ keep: 'forever' }))).rejects.toMatchObject({ status: 400, code: 'invalid' })
+    await expect(handlePlace(bad.deps, USER, placeBody({ keep: 'later' }))).rejects.toMatchObject({ status: 400, code: 'invalid' })
+    expect(bad.rpcs).toEqual([])
+  })
+})
+
+describe('comments beside the caption (annotations)', () => {
+  const annotations = [{ number: 1, target: 'docs/index.html', comment: 'Make it red', promptText: 'Comment:\nMake it red' }]
+  it('hands the comments to attachment_commit only when the client sent them', async () => {
+    const sent = fakes({ object: pngBytes() })
+    await handleCommit(sent.deps, USER, commitBody({ caption: 'Apply each comment', annotations }))
+    const commit = sent.rpcs.find((r) => r.fn === 'attachment_commit')!
+    expect(commit.args).toMatchObject({ p_caption: 'Apply each comment', p_annotations: annotations })
+    const plain = fakes({ object: pngBytes() })
+    await handleCommit(plain.deps, USER, commitBody())
+    expect(plain.rpcs.find((r) => r.fn === 'attachment_commit')!.args).not.toHaveProperty('p_annotations')
+  })
+  it('refuses comments that are not a list before anything is stored or sent', async () => {
+    const bad = fakes({ object: pngBytes() })
+    await expect(handleCommit(bad.deps, USER, commitBody({ annotations: { number: 1 } }))).rejects.toMatchObject({ status: 400, code: 'invalid' })
+    expect(bad.rpcs).toEqual([])
+  })
+})
+
+describe('提交', () => {
+  it.each([17, 1023, 1024, 30 * 1024, 150 * 1024, 5 * 1024 * 1024])('原始表示的 %i 字节保留 ETag，按原字节哈希并锁定复制源', async (size) => {
+    const bytes = new Uint8Array(size).fill(97)
+    const f = fakes({ object: bytes })
+    const { deps, calls, rpcs } = f
+    await expect(handleCommit(deps, USER, commitBody({ file_name: 'probe.txt', content_type: 'text/plain' }))).resolves.toEqual({ id: 'm1', file_version: 1 })
+    expectManagedCommit(f, 'attachment_commit')
+    expect(calls[1]!.headers['x-oss-copy-source-if-match']).toBe('"E1"')
+    expect(rpcs[0]!.args).toMatchObject({ p_sha256: createHash('sha256').update(bytes).digest('hex'), p_size_bytes: size })
+  })
+
+  it('读暂存(内网)→ 自己算 sha256 → 复制到 u/<上传者>/<sha256>(图片类型、一年 immutable)→ 登记、预留已结清(暂存留给过期后的 gc)→ 以调用者身份发消息', async () => {
+    const bytes = pngBytes()
+    const f = fakes({ object: bytes })
+    const { deps, calls, rpcs } = f
+    const message = await handleCommit(deps, USER, commitBody({ content_type: 'text/html' }))
+    expectManagedCommit(f, 'attachment_commit')
+    expect(message).toEqual({ id: 'm1', file_version: 1 })
+    const sha = createHash('sha256').update(bytes).digest('hex')
+    expect(calls.slice(3)).toEqual([])
+    expect(calls.slice(0, 3).map((c) => `${c.method} ${c.url.replace(/\?.*$/, '')}`)).toEqual([
+      `GET https://gugu-files-test.oss-cn-wulanchabu-internal.aliyuncs.com/${STAGING}`,
+      `PUT https://gugu-files-test.oss-cn-wulanchabu.aliyuncs.com/u/${USER}/${sha}`,
+      `HEAD https://gugu-files-test.oss-cn-wulanchabu.aliyuncs.com/u/${USER}/${sha}`,
+    ])
+    expect(calls[1]!.headers).toMatchObject({
+      'x-oss-copy-source': `/gugu-files-test/${STAGING}`, 'x-oss-copy-source-if-match': '"E1"', 'x-oss-metadata-directive': 'REPLACE', 'Content-Type': 'image/png', 'Cache-Control': IMMUTABLE,
+    })
+    expect(calls[1]!.headers['Content-Disposition']).toBeUndefined()
+    expect(rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['service file_blob_register', 'user attachment_commit'])
+    expect(rpcs[0]!.args).toEqual({ p_uploader: USER, p_staging_key: STAGING, p_sha256: sha, p_size_bytes: 64, p_content_type: 'image/png', p_width: 800, p_height: 600 })
+    expect(rpcs[1]!.args).toMatchObject({ p_staging_key: STAGING, p_message_id: 'm1', p_chat_id: 'c1', p_sender_user_id: USER, p_file_name: 'shot.png', p_to_user_ids: null, p_is_whisper: false })
+    // 没有说明就不带 p_caption 这个键:函数先于迁移落地时,老库的 attachment_commit 没有这个参数。
+    expect(rpcs[1]!.args).not.toHaveProperty('p_caption')
+    const captioned = fakes({ object: bytes })
+    await handleCommit(captioned.deps, USER, commitBody({ caption: '看这张' }))
+    expectManagedCommit(captioned, 'attachment_commit')
+    expect(captioned.rpcs[1]!.args).toMatchObject({ p_caption: '看这张' })
+    // 一次发出的几个文件(gugu#2581):组和张数照传;不在一组里就不带这两个键(同上,老库没有这两个参数)。
+    expect(rpcs[1]!.args).not.toHaveProperty('p_send_group_id')
+    expect(rpcs[1]!.args).not.toHaveProperty('p_send_group_size')
+    const grouped = fakes({ object: bytes })
+    const group = '6f1c2b1e-4a7d-4c3e-9b8a-2d5e7f9a1b3c'
+    await handleCommit(grouped.deps, USER, commitBody({ send_group_id: group, send_group_size: 3 }))
+    expectManagedCommit(grouped, 'attachment_commit')
+    expect(grouped.rpcs[1]!.args).toMatchObject({ p_send_group_id: group, p_send_group_size: 3 })
+  })
+
+  it('不是图片:客户端报的类型像 MIME 就记它,对象上当附件下载;报的是 image/* 却不是图片 ⇒ octet-stream', async () => {
+    const pdf = new TextEncoder().encode('%PDF-1.7 not really')
+    const one = fakes({ object: pdf })
+    await handleCommit(one.deps, USER, commitBody({ file_name: 'a.pdf', content_type: 'application/pdf' }))
+    expectManagedCommit(one, 'attachment_commit')
+    expect(one.rpcs[0]!.args.p_content_type).toBe('application/pdf')
+    expect(one.calls[1]!.headers).toMatchObject({ 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment' })
+    const two = fakes({ object: pdf })
+    await handleCommit(two.deps, USER, commitBody({ content_type: 'image/png' }))
+    expectManagedCommit(two, 'attachment_commit')
+    expect(two.rpcs[0]!.args.p_content_type).toBe('application/octet-stream')
+  })
+
+  it('撞上正在回收的同一份内容:等一下、重新复制、再登记;五次还不行就说「稍后再试」', async () => {
+    const deleting = { hint: 'file_blob_deleting', message: 'file blob x is being collected; try again shortly' }
+    const ok = fakes({ object: pngBytes(), registerErrors: [deleting, deleting] })
+    await handleCommit(ok.deps, USER, commitBody())
+    expectManagedCommit(ok, 'attachment_commit')
+    expect(ok.calls.filter((c) => c.method === 'PUT')).toHaveLength(3)
+    expect(ok.rpcs.filter((r) => r.fn === 'file_blob_register')).toHaveLength(3)
+    const stuck = fakes({ object: pngBytes(), registerErrors: Array(5).fill(deleting) })
+    await expect(handleCommit(stuck.deps, USER, commitBody())).rejects.toMatchObject({ status: 503, code: 'retry' })
+    expect(stuck.rpcs.some((r) => r.fn === 'attachment_commit')).toBe(false)
+  })
+
+  it('读完暂存、复制之前暂存被换了内容:复制带 if-match 被拒 ⇒ 409 upload_changed,以那个 sha 命名的对象不写、不登记、不发消息', async () => {
+    const original = pngBytes()
+    const swapped = new TextEncoder().encode('M: other content')
+    const { deps, rpcs, bucket } = fakes({ object: original, afterGet: (b) => void (b.staging = { bytes: swapped, etag: '"E2"' }) })
+    await expect(handleCommit(deps, USER, commitBody())).rejects.toMatchObject({ status: 409, code: 'upload_changed' })
+    expect(bucket.finals.size).toBe(0)
+    expect(rpcs).toEqual([])
+  })
+
+  it('复制和登记之间回收把同一个 sha 的旧 blob 收完、删了对象(登记新建一行):发布前看一眼,不在就再复制一次;复用已有的行不看', async () => {
+    const bytes = pngBytes()
+    const sha = createHash('sha256').update(bytes).digest('hex')
+    const final = `u/${USER}/${sha}`
+    const raced = fakes({ object: bytes, afterRegister: (b) => void b.finals.clear() })
+    await handleCommit(raced.deps, USER, commitBody())
+    expectManagedCommit(raced, 'attachment_commit')
+    expect(raced.calls.map((c) => c.method)).toEqual(['GET', 'PUT', 'HEAD', 'PUT'])
+    expect(raced.bucket.finals.get(final)).toEqual(bytes)
+    const reused = fakes({ object: bytes, registerCreated: false })
+    await handleCommit(reused.deps, USER, commitBody())
+    expectManagedCommit(reused, 'attachment_commit')
+    expect(reused.calls.map((c) => c.method)).toEqual(['GET', 'PUT'])
+  })
+
+  it('暂存没了(上一次已经登记、删了暂存):不复制不登记,交给库认那次登记;超过许可的 25 MiB:413,什么都不登记;暂存不是自己的:400', async () => {
+    const retry = fakes({ object: null })
+    expect(await handleCommit(retry.deps, USER, commitBody())).toEqual({ id: 'm1', file_version: 1 })
+    expect(retry.rpcs.map((r) => r.fn)).toEqual(['attachment_commit'])
+    const big = fakes({ object: new Uint8Array(MAX_ATTACHMENT_BYTES + 1) })
+    await expect(handleCommit(big.deps, USER, commitBody())).rejects.toMatchObject({ status: 413, code: 'too_large', extra: { limit_bytes: MAX_ATTACHMENT_BYTES } })
+    expect(big.rpcs).toEqual([])
+    const other = fakes({ object: pngBytes() })
+    await expect(handleCommit(other.deps, '33333333-3333-4333-8333-333333333333', commitBody())).rejects.toMatchObject({ status: 400 })
+    expect(other.calls).toEqual([])
+  })
+
+  it('库的拒绝按 HINT 认成状态码;群规、RLS 是 403', () => {
+    expect(refusalFromDb({ message: '助理已下线', code: '42501', hint: 'assistant_retired' })).toMatchObject({ status: 403, code: 'assistant_retired', message: '助理已下线' })
+    expect(refusalFromDb({ code: '23514', hint: 'recipient_not_member', message: 'whisper not permitted', details: USER }))
+      .toMatchObject({ status: 400, code: 'recipient_not_member', details: USER })
+    expect(refusalFromDb({ code: '23514', message: 'an unrelated check failed' }))
+      .toMatchObject({ status: 400, code: 'invalid' })
+    expect(refusalFromDb({ message: 'x', code: 'GUP01', hint: 'attachment_upload_not_found' })).toMatchObject({ status: 404, code: 'upload_not_found' })
+    expect(refusalFromDb({ message: 'x', hint: 'attachment_source_gone' })).toMatchObject({ status: 410, code: 'source_gone' })
+    expect(refusalFromDb({ message: 'workspace: c is not a chat you are a member of' })).toMatchObject({ status: 403, code: 'denied' })
+    expect(refusalFromDb({ message: 'new row violates row-level security policy for table "messages"' })).toMatchObject({ status: 403 })
+    expect(refusalFromDb({ message: 'rate-limited', code: 'PT429' })).toMatchObject({ status: 429 })
+    expect(refusalFromDb({ message: 'something else' })).toMatchObject({ status: 500, code: 'failed' })
+    // Over a size limit: the limit DETAIL names (20261219184000) is answered as limit_bytes; without one, no number is made up.
+    const over = refusalFromDb({ message: 'File exceeds configured upload size of 268435456 bytes', hint: 'file_transfer_too_large', details: '268435456' })
+    expect(over).toMatchObject({ status: 413, code: 'too_large', extra: { limit_bytes: 268435456 } })
+    expect(refusalFromDb({ message: 'x', hint: 'file_transfer_too_large' }).extra).toBeUndefined()
+    // file_too_large is no database refusal any more (20261219187000 took the last one through here).
+    expect(refusalFromDb({ message: 'x', hint: 'file_too_large' })).toMatchObject({ status: 500 })
+    expect(new Refusal(400, 'invalid', 'x')).toBeInstanceOf(Error)
+  })
+
+  it('只读(read_only)在新文件生成时定:给了带 p_read_only,不给就不带这个键(老库没有这个参数)', async () => {
+    const ro = fakes({ object: pngBytes() })
+    await handleCommit(ro.deps, USER, commitBody({ read_only: true }))
+    expect(ro.rpcs.find((r) => r.fn === 'attachment_commit')!.args).toMatchObject({ p_read_only: true })
+    const plain = fakes({ object: pngBytes() })
+    await handleCommit(plain.deps, USER, commitBody())
+    expect(plain.rpcs.find((r) => r.fn === 'attachment_commit')!.args).not.toHaveProperty('p_read_only')
+    const bad = fakes({ object: pngBytes() })
+    await expect(handleCommit(bad.deps, USER, commitBody({ read_only: 'yes' }))).rejects.toMatchObject({ status: 400, code: 'invalid' })
+    expect(bad.rpcs.map((r) => r.fn)).not.toContain('attachment_commit')
+  })
+
+  it('群文件夹里一个文件的新内容:写锁是读到它时的 updated_at;只给 expected_version 的老客户端照传(库里不锁);都不给 409,什么都不读不发', async () => {
+    const at = '2026-12-01T10:00:00.123456Z'
+    const stamped = fakes({ object: pngBytes() })
+    await handleCommit(stamped.deps, USER, commitBody({ item_id: 'i3', expected_updated_at: at, expected_version: 3 }))
+    const args = stamped.rpcs.find((r) => r.fn === 'attachment_commit')!.args
+    expect(args).toMatchObject({ p_item_id: 'i3', p_expected_updated_at: at })
+    expect(args).not.toHaveProperty('p_expected_version')
+    const legacy = fakes({ object: pngBytes() })
+    await handleCommit(legacy.deps, USER, commitBody({ item_id: 'i3', expected_version: 3 }))
+    const old = legacy.rpcs.find((r) => r.fn === 'attachment_commit')!.args
+    expect(old).toMatchObject({ p_item_id: 'i3', p_expected_version: 3 })
+    expect(old).not.toHaveProperty('p_expected_updated_at')
+    const blind = fakes({ object: pngBytes() })
+    await expect(handleCommit(blind.deps, USER, commitBody({ item_id: 'i3' }))).rejects.toMatchObject({ status: 409, code: 'version_conflict' })
+    expect(blind.calls).toEqual([])
+    expect(blind.rpcs).toEqual([])
+  })
+
+  it('只读文件的内容不能改:file_read_only 是 409 read_only;是否只读生成后不能改:file_read_only_fixed 是 400 invalid', () => {
+    expect(refusalFromDb({ message: 'a.md is read-only', hint: 'file_read_only', details: 'i1', code: 'P0001' })).toMatchObject({ status: 409, code: 'read_only', message: 'a.md is read-only' })
+    expect(refusalFromDb({ message: 'fixed', hint: 'file_read_only_fixed', code: 'P0001' })).toMatchObject({ status: 400, code: 'invalid' })
+    // A text document copied elsewhere needs its text: 409 needs_text, the document in details.
+    expect(refusalFromDb({ message: 'x', hint: 'attachment_snapshot_text_needed', details: 'doc-1' })).toMatchObject({ status: 409, code: 'needs_text', details: 'doc-1' })
+    // A device-kept file with no readable cloud copy: its device uploads it first, the file in details.
+    expect(refusalFromDb({ message: 'x', hint: 'file_upload_needed', details: 'item-1' })).toMatchObject({ status: 409, code: 'upload_needed', details: 'item-1' })
+  })
+
+  it('#2383 收件人从来不在群里:400 recipient_not_member,带上库给的 id 列表,不当成可重试的 500', () => {
+    const refusal = refusalFromDb({ message: 'recipient_not_member', hint: 'recipient_not_member', code: 'P0001', details: 'a,b' })
+    expect(refusal).toMatchObject({ status: 400, code: 'recipient_not_member', message: 'recipient_not_member', details: 'a,b' })
+    // Other refusals never carry the database's details through.
+    expect(refusalFromDb({ message: 'x', hint: 'attachment_source_gone', details: 'internal' }).details).toBeUndefined()
+  })
+
+  it('an agent file that names no one: 400 recipients_required in the database\'s words, never a retried 500', () => {
+    const message = 'Name the members you need a response from in to_user_ids; to just inform without waking anyone, pass [].'
+    expect(refusalFromDb({ message, hint: 'recipients_required', code: '22023' }))
+      .toMatchObject({ status: 400, code: 'recipients_required', message })
+  })
+})
+
+// A message is its text and its files' index. A declared commit sends the message before any byte is read;
+// finish hashes the bytes later and settles the declaration (or fails it); the old upload-first commit is unchanged.
+describe('bytes after the message', () => {
+  it.each(['temporary','permanent'])('declared keep %s travels with the declaration, with no fallible mark after the message', async keep => {
+    const f = fakes({ object: null })
+    await expect(handleCommit(f.deps, USER, commitBody({ sha256: 'ab'.repeat(32), size_bytes: 64, keep })))
+      .resolves.toEqual({ id: 'm1', file_version: 1 })
+    expect(f.rpcs.map(r => r.fn)).toEqual(['attachment_declare','attachment_commit'])
+    expect(f.rpcs[0]!.args).toMatchObject({ p_keep: keep })
+  })
+  it('finish ignores the released client keep field and does not issue a separate mark', async () => {
+    const f = fakes({ object: pngBytes() })
+    await expect(handleFinish(f.deps, USER, { staging_key: STAGING, file_name: 'shot.png', message_id: 'm1', keep: 'temporary' }))
+      .resolves.toEqual({ status: 'ready' })
+    expect(f.rpcs.some(r => r.fn === 'file_storage_mark_as')).toBe(false)
+  })
+
+  const declared = { sha256: 'ab'.repeat(32), size_bytes: 64, content_type: 'image/png' }
+  it('a declared commit sends the message without reading, copying or registering any byte', async () => {
+    const f = fakes({ object: null })
+    await expect(handleCommit(f.deps, USER, commitBody({ ...declared, width: 800, height: 600 }))).resolves.toEqual({ id: 'm1', file_version: 1 })
+    expect(f.calls, 'no object read or written').toEqual([])
+    expect(f.rpcs.map(r => `${r.as}:${r.fn}`)).toEqual(['user:attachment_declare', 'user:attachment_commit'])
+    expect(f.rpcs[0]!.args).toEqual({ p_staging_key: STAGING, p_sha256: 'ab'.repeat(32), p_size_bytes: 64, p_content_type: 'image/png', p_width: 800, p_height: 600 })
+    const file = fakes({ object: null })
+    await handleCommit(file.deps, USER, commitBody({ ...declared, content_type: 'application/pdf' }))
+    expect(file.rpcs[0]!.args, 'not an image: no size to declare').not.toHaveProperty('p_width')
+  })
+  it('finish hashes the bytes this function read and settles the declaration with them; a resumed upload names its own key', async () => {
+    const bytes = pngBytes(), f = fakes({ object: bytes })
+    await expect(handleFinish(f.deps, USER, { staging_key: STAGING, file_name: 'shot.png', message_id: 'm1' })).resolves.toEqual({ status: 'ready' })
+    const settle = f.rpcs.find(r => r.fn === 'file_blob_settle')!
+    expect(settle.as).toBe('service')
+    expect(settle.args).toMatchObject({ p_uploader: USER, p_pending_key: STAGING, p_upload_key: STAGING, p_sha256: createHash('sha256').update(bytes).digest('hex'), p_size_bytes: 64, p_content_type: 'image/png', p_width: 800, p_height: 600 })
+    expect(f.rpcs.some(r => ['file_blob_register', 'file_managed_upload_registered'].includes(r.fn)), 'a declared attachment settles and registers in one RPC').toBe(false)
+    const resumed = fakes({ object: bytes }), again = `staging/${USER}/44444444-4444-4444-8444-444444444444`
+    await handleFinish(resumed.deps, USER, { staging_key: STAGING, upload_key: again, file_name: 'shot.png', message_id: 'm1' })
+    expect(resumed.rpcs.find(r => r.fn === 'file_blob_settle')!.args).toMatchObject({ p_pending_key: STAGING, p_upload_key: again })
+  })
+  it('bytes that are not the declared file: 409 upload_mismatch; no upload there: 409 upload_missing; another\'s key: 400 before reading', async () => {
+    const wrong = fakes({ object: pngBytes(), settle: 'failed' })
+    await expect(handleFinish(wrong.deps, USER, { staging_key: STAGING, file_name: 'shot.png' })).rejects.toMatchObject({ status: 409, code: 'upload_mismatch' })
+    const missing = fakes({ object: null })
+    await expect(handleFinish(missing.deps, USER, { staging_key: STAGING, file_name: 'shot.png' })).rejects.toMatchObject({ status: 409, code: 'upload_missing' })
+    expect(missing.rpcs.some(r => r.fn === 'file_blob_settle')).toBe(false)
+    const other = fakes({ object: pngBytes() })
+    await expect(handleFinish(other.deps, '33333333-3333-4333-8333-333333333333', { staging_key: STAGING, file_name: 'shot.png' })).rejects.toMatchObject({ status: 400 })
+    expect(other.calls).toEqual([])
+  })
+  it('pending lists the caller\'s declarations still waiting for bytes, as the caller (a restarted sender resumes them)', async () => {
+    const f = fakes({ object: null })
+    const rows = [{ staging_key: STAGING, message_id: 'm1', chat_id: 'c1', as: USER, sha256: 'ab'.repeat(32), size_bytes: 64, content_type: 'image/png' }]
+    const base = f.deps.userRpc
+    f.deps.userRpc = async (fn, args) => fn === 'attachment_pending_mine' ? { data: rows, error: null } : base(fn, args)
+    await expect(handlePending(f.deps)).resolves.toEqual({ uploads: rows })
+    expect(f.calls, 'nothing read or written').toEqual([])
+  })
+})
+
+describe('代主人发给好友', () => {
+  it('带 friend_user_id 的提交:登记字节,再以主人身份 send_friend_file_as_owner(agent、请求号、说明原样带上);缺请求号在读字节之前拒', async () => {
+    const f = fakes({ object: pngBytes() })
+    const { deps, rpcs } = f
+    const answer = await handleCommit(deps, USER, { staging_key: STAGING, friend_user_id: 'f1', agent_user_id: 'a1', file_name: 'x.png', request_id: 'r1', caption: '给你' })
+    expectManagedCommit(f, 'send_friend_file_as_owner')
+    expect(answer).toMatchObject({ chat_id: 'dm-1', message_id: 'm-o', sent_by_agent: true })
+    expect(rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['service file_blob_register', 'user send_friend_file_as_owner'])
+    expect(rpcs[1]!.args).toEqual({ p_agent_user_id: 'a1', p_friend_user_id: 'f1', p_staging_key: STAGING, p_file_name: 'x.png', p_request_id: 'r1', p_caption: '给你' })
+    const bad = fakes({ object: pngBytes() })
+    await expect(handleCommit(bad.deps, USER, { staging_key: STAGING, friend_user_id: 'f1', agent_user_id: 'a1', file_name: 'x.png' })).rejects.toMatchObject({ status: 400 })
+    expect(bad.calls).toEqual([])
+  })
+})
+
+describe('只放进群文件夹(App 写文件)', () => {
+  const placeBody = (extra: Record<string, unknown> = {}) => ({ staging_key: STAGING, chat_id: 'c1', file_name: 'deck.pptx', ...extra })
+
+  it('建文件:读暂存 → 登记 → 以调用者身份 file_place_as(文件夹、代谁、来源消息原样带上);不发消息', async () => {
+    const f = fakes({ object: pngBytes() })
+    const { deps, rpcs } = f
+    expect(await handlePlace(deps, USER, placeBody({ folder: 'specs', as_user_id: 'agent-1', source_message_ids: ['m7'] }))).toEqual({ id: 'i9', version: 1, path: 'deck.pptx' })
+    expectManagedCommit(f, 'file_place_as')
+    expect(rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['service file_blob_register', 'user file_place_as'])
+    expect(rpcs[1]!.args).toEqual({ p_staging_key: STAGING, p_chat_id: 'c1', p_as_user_id: 'agent-1', p_file_name: 'deck.pptx', p_folder: 'specs', p_source_message_ids: ['m7'], p_read_only: false })
+    // read_only is decided here, when the file is made.
+    const ro = fakes({ object: pngBytes() })
+    await handlePlace(ro.deps, USER, placeBody({ read_only: true }))
+    expect(ro.rpcs[1]!.args).toMatchObject({ p_read_only: true })
+  })
+
+  it('给 item_id ⇒ 换那个文件(读到它时的 updated_at 带上;只给 expected_version 的老客户端照传);不给 as_user_id ⇒ 调用者自己,不给 folder ⇒ NULL(根)', async () => {
+    const at = '2026-12-01T10:00:00.123456Z'
+    const f = fakes({ object: pngBytes() })
+    const { deps, rpcs } = f
+    expect(await handlePlace(deps, USER, { staging_key: STAGING, item_id: 'i3', expected_updated_at: at })).toEqual({ id: 'i3', version: 1 })
+    expectManagedCommit(f, 'file_replace_as')
+    expect(rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['service file_blob_register', 'user file_replace_as'])
+    expect(rpcs[1]!.args).toEqual({ p_staging_key: STAGING, p_item_id: 'i3', p_as_user_id: USER, p_expected_updated_at: at })
+    const legacy = fakes({ object: pngBytes() })
+    await handlePlace(legacy.deps, USER, { staging_key: STAGING, item_id: 'i3', expected_version: 3 })
+    expect(legacy.rpcs[1]!.args).toEqual({ p_staging_key: STAGING, p_item_id: 'i3', p_as_user_id: USER, p_expected_version: 3 })
+    const root = fakes({ object: pngBytes() })
+    await handlePlace(root.deps, USER, placeBody())
+    expectManagedCommit(root, 'file_place_as')
+    expect(root.rpcs[1]!.args).toMatchObject({ p_folder: null, p_as_user_id: USER, p_source_message_ids: [] })
+  })
+
+  it('拒:暂存不是自己的(什么都不读)、expected_version / expected_updated_at 不对或都没给、建文件缺名字 —— 都在读字节之前', async () => {
+    const other = fakes({ object: pngBytes() })
+    await expect(handlePlace(other.deps, '33333333-3333-4333-8333-333333333333', placeBody())).rejects.toMatchObject({ status: 400 })
+    expect(other.calls).toEqual([])
+    const bad = fakes({ object: pngBytes() })
+    await expect(handlePlace(bad.deps, USER, { staging_key: STAGING, item_id: 'i3', expected_version: '3' })).rejects.toMatchObject({ status: 400, code: 'invalid' })
+    await expect(handlePlace(bad.deps, USER, { staging_key: STAGING, item_id: 'i3', expected_updated_at: 'yesterday' })).rejects.toMatchObject({ status: 400, code: 'invalid' })
+    await expect(handlePlace(bad.deps, USER, { staging_key: STAGING, item_id: 'i3' })).rejects.toMatchObject({ status: 409, code: 'version_conflict' })
+    await expect(handlePlace(bad.deps, USER, { staging_key: STAGING, chat_id: 'c1' })).rejects.toMatchObject({ status: 400 })
+    expect(bad.calls).toEqual([])
+  })
+
+  it('库的拒绝:版本对不上 409 version_conflict;名字空、同样的内容、活文档 400;其余 workspace_* 原样带出', () => {
+    expect(refusalFromDb({ message: 'x', hint: 'workspace_version_conflict' })).toMatchObject({ status: 409, code: 'version_conflict' })
+    expect(refusalFromDb({ message: 'x', hint: 'file_place_invalid' })).toMatchObject({ status: 400, code: 'invalid' })
+    // 群文件夹自己的拒绝:HINT 原样作 code(客户端按 FOLDER_CODES 认),版本对不上照旧 version_conflict。
+    expect(refusalFromDb({ message: 'workspace: c is not a chat you are a member of', hint: 'workspace_not_member' }))
+      .toMatchObject({ status: 400, code: 'workspace_not_member' })
+    expect(refusalFromDb({ message: 'x', hint: 'workspace_name_taken' })).toMatchObject({ status: 400, code: 'workspace_name_taken' })
+  })
+})
+
+describe('直传表单、签名链接、回收', () => {
+  it('isolates upload, commit, signatures and GC in the configured directory while keeping database keys logical', async () => {
+    const bytes = pngBytes()
+    const sha = await sha256Hex(bytes)
+    const logical = `u/${USER}/${sha}`
+    const f = fakes({ object: bytes, claimed: [{ blob_id: 'b1', claim_token: 't1', bucket_id: 'oss', object_name: logical, content_type: 'image/png' }] })
+    f.deps.oss = { ...OSS, objectPrefix: 'production' }
+    f.deps.cdn = { ...CDN, objectPrefix: 'production' }
+    const up = await handleUpload(f.deps, USER,{size_bytes:MAX_ATTACHMENT_BYTES})
+    expect(up.staging_key).toBe(STAGING)
+    expect(up.fields.key).toBe(`production/${STAGING}`)
+    expect(JSON.parse(atob(up.fields.policy!)).conditions).toContainEqual(['eq', '$key', `production/${STAGING}`])
+    await handleCommit(f.deps, USER, commitBody())
+    expectManagedCommit(f, 'attachment_commit', 3)
+    expect(f.calls.find(c => c.method === 'GET' && c.url.includes('/staging/'))!.url).toContain(`/production/${STAGING}`)
+    const copy = f.calls.find(c => c.method === 'PUT')!
+    expect(copy.url).toContain(`/production/${logical}`)
+    expect(copy.headers['x-oss-copy-source']).toBe(`/${OSS.bucket}/production/${STAGING}`)
+    expect(f.rpcs.find(r => r.fn === 'file_blob_register')!.args.p_staging_key).toBe(STAGING)
+    const signed = await ossSign(f.deps.oss, { method: 'GET', key: logical })
+    expect(signed.canonical).toContain(`/${OSS.bucket}/production/${logical}`)
+    const url = cdnSignedUrl(f.deps.cdn, logical, { now: f.deps.now(), rand: 'r0' })
+    expect(url.url).toContain(`/production/${logical}?auth_key=`)
+    expect(url.url).not.toBe(cdnSignedUrl(CDN, logical, { now: f.deps.now(), rand: 'r0' }).url)
+    f.calls.length = 0
+    expect(await handleGc(f.deps)).toEqual({ claimed: 1, deleted: 1, failed: 0 })
+    expect(f.calls[0]!.url).toBe(`https://${OSS.bucket}.${OSS.endpointPublic}/production/${logical}`)
+    expect(new URL(f.calls[1]!.url).searchParams.get('ObjectPath')).toBe(`https://${CDN.domain}/production/${logical}`)
+    expect(f.calls.some(c => new URL(c.url).pathname === `/${logical}`)).toBe(false)
+  })
+
+  it.each(['../production', '/production', 'production/', 'production//other'])('rejects invalid object prefix %s', async (objectPrefix) => {
+    await expect(postObjectForm({ ...OSS, objectPrefix }, { key: STAGING })).rejects.toThrow('Invalid attachment object prefix')
+  })
+
+  it('upload:key 是 staging/<调用者>/<uuid>', async () => {
+    const { deps } = fakes()
+    const up = await handleUpload(deps, USER,{size_bytes:MAX_ATTACHMENT_BYTES})
+    expect(up).toMatchObject({ staging_key: STAGING, url: 'https://gugu-files-test.oss-cn-wulanchabu.aliyuncs.com/', max_bytes: MAX_ATTACHMENT_BYTES })
+    expect(up.fields.key).toBe(STAGING)
+  })
+
+  it('urls:OSS 的走 CDN 鉴权 A,老对象走存储的签名链接;悄悄话附件按消息要;refs 不对就 400', async () => {
+    const { deps, controls } = fakes()
+    const refs = [{ item_id: '44444444-4444-4444-8444-444444444444' }, { item_id: '55555555-5555-4555-8555-555555555555', version: 2 }, { message_id: 'm1' }]
+    const { urls } = await handleUrls(deps, USER, { refs })
+    // Every reference reaches the resolver (an item's after the live-document lookup, so not in request order). A version a
+    // released client still names (@@@legacy-shim) is dropped: a file has one content.
+    const asked = controls.filter(r=>r.fn==='file_transfer_download_as').map(r=>r.args.p_ref)
+    expect(asked).toHaveLength(refs.length)
+    expect(asked).toEqual(expect.arrayContaining([{ item_id: refs[0]!.item_id }, { item_id: refs[1]!.item_id }, { message_id: 'm1' }]))
+    expect(asked.some((ref) => 'version' in (ref as object))).toBe(false)
+    expect(urls[0]).toMatchObject({ item_id: refs[0]!.item_id, version: 1, message_id: null, current_version: 1, size_bytes: 10, content_type: 'image/png', width: 640, expires_at: '2026-10-16T12:01:00.000Z' })
+    expect(urls[0]!.url).toMatch(new RegExp(`^https://${CDN.domain}/ab/(ab){32}\\?auth_key=\\d+-[0-9a-f]+-0-[0-9a-f]{32}$`))
+    expect(urls[0]!.url).not.toContain('x-oss-process')
+    expect(urls[1]).toMatchObject({ item_id: refs[1]!.item_id, url: 'https://db.example/storage/v1/object/sign/workspace/c/u/x-b.pptx?expires=60' })
+    expect(urls[2]).toMatchObject({ item_id: null, version: null, message_id: 'm1', current_version: null, file_name: 'w.pdf' })
+    expect(urls[2]!.url).toMatch(new RegExp(`^https://${CDN.domain}/cd/(cd){32}\\?auth_key=`))
+    const both = { item_id: '44444444-4444-4444-8444-444444444444', message_id: 'm1' }
+    for (const refs of [[], [{ item_id: 'not-a-uuid' }], [{ message_id: '' }], [{ message_id: 7 }], [both], Array(201).fill({ item_id: '44444444-4444-4444-8444-444444444444' }), 'x']) {
+      await expect(handleUrls(deps, USER, { refs })).rejects.toMatchObject({ status: 400 })
+    }
+  })
+
+  it('gc:OSS 的删对象、按 File 清 CDN、报完成;老对象从存储里删;删失败报失败,不挡下一个', async () => {
+    const claimed = [
+      { blob_id: 'b1', claim_token: 't1', bucket_id: 'oss', object_name: 'ab/x', content_type: 'image/png' },
+      { blob_id: 'b2', claim_token: 't2', bucket_id: 'workspace', object_name: 'c/u/old', content_type: 'application/x' },
+    ]
+    const { deps, calls, rpcs, removed, controls, order, events } = fakes({ claimed })
+    expect(await handleGc(deps)).toEqual({ claimed: 2, deleted: 2, failed: 0 })
+    expect(events.filter(e => e.stage === 'gc_result')).toEqual([{ stage: 'gc_result', entry: 'kick',
+      at: '2026-10-16T12:00:00.000Z', day: '2026-10-16', claimed: 2, deleted: 2, finished: 2, failed: 0, outcome: 'completed' }])
+    expect(order).not.toContain('service:file_temporary_expire')
+    expect(controls.filter(r => r.fn === 'file_transfer_expire')).toEqual([{as:'service',fn:'file_transfer_expire',args:{p_limit:500}}])
+    expect(order.indexOf('service:file_transfer_expire')).toBeLessThan(order.indexOf('service:file_blob_gc_run_claim'))
+    expect(order).not.toContain('service:file_transfer_object_gone')
+    expect(calls.map((c) => `${c.method} ${c.url.replace(/\?.*$/, '')}`)).toEqual([
+      'DELETE https://gugu-files-test.oss-cn-wulanchabu.aliyuncs.com/ab/x',
+      'POST https://cdn.aliyuncs.com/',
+    ])
+    expect(decodeURIComponent(calls[1]!.url)).toContain('ObjectType=File')
+    expect(removed).toEqual(['workspace/c/u/old'])
+    expect(rpcs.filter((r) => r.fn === 'file_blob_gc_finish').map((r) => r.args.p_blob_id)).toEqual(['b1', 'b2'])
+
+
+    const broken = fakes({ claimed })
+    broken.deps.storageRemove = async () => { throw new Error('SYNTHETIC-private-storage-detail') }
+    expect(await handleGc(broken.deps)).toEqual({ claimed: 2, deleted: 1, failed: 1 })
+    expect(broken.events.filter(e => e.stage === 'gc_result')).toEqual([{ stage: 'gc_result', entry: 'kick',
+      at: '2026-10-16T12:00:00.000Z', day: '2026-10-16', claimed: 2, deleted: 1, finished: 1, failed: 1, outcome: 'completed' }])
+    expect(broken.events.filter(e => e.stage === 'gc_failed')).toEqual([{ stage: 'gc_failed', blob: 'b2' }])
+    expect(broken.rpcs.filter((r) => r.fn === 'file_blob_gc_fail').map((r) => r.args)).toEqual([{ p_blob_id: 'b2', p_claim_token: 't2', p_error: 'gc_operation_failed' }])
+  })
+  it.each([
+    ['AccessDenied', { storage_status: 403, storage_code: 'AccessDenied' }, 'object_storage_error status=403 code=AccessDenied'],
+    ['https://example.invalid/fixture-private', { storage_status: 403 }, 'object_storage_error status=403'],
+  ])('retains structured OSS deletion failure data but not provider free text (%s)', async (code, fields, stored) => {
+    const { deps, events, rpcs } = fakes({
+      claimed: [{ blob_id: 'b1', claim_token: 't1', bucket_id: 'oss', object_name: 'ab/fixture', content_type: 'image/png' }],
+    })
+    const fetchFixture = deps.fetch
+    deps.fetch = async (url, init) => init?.method === 'DELETE' ? new Response(
+      `<Error><Code>${code}</Code><Message>https://example.invalid/fixture?signature=synthetic-link private-provider-text</Message></Error>`,
+      { status: 403, headers: { 'x-fixture-secret': 'synthetic-private-header' } },
+    ) : fetchFixture(url, init)
+    expect(await handleGc(deps)).toEqual({ claimed: 1, deleted: 0, failed: 1 })
+    expect(events.filter(e => e.stage === 'gc_failed')).toEqual([{ stage: 'gc_failed', blob: 'b1', ...fields }])
+    expect(rpcs.filter(r => r.fn === 'file_blob_gc_fail').map(r => r.args)).toEqual([
+      { p_blob_id: 'b1', p_claim_token: 't1', p_error: stored },
+    ])
+  })
+
+  // @@@drain - relay copies left in bucket 'temporary' by retired temporary transfers (20261203100000) are collected here.
+  it('gc removes a relay copy left in the temporary bucket at the same private provider without invoking CDN or weakening claim confirmation',async()=>{
+    const {deps,calls,rpcs,removed}=fakes({claimed:[{blob_id:'temporary',claim_token:'token',bucket_id:'temporary',object_name:'temporary/group/file/generation',content_type:'application/octet-stream'}]})
+    expect(await handleGc(deps)).toEqual({claimed:1,deleted:1,failed:0})
+    expect(calls.map(c=>`${c.method} ${c.url.replace(/\?.*$/,'')}`)).toEqual(['DELETE https://gugu-files-test.oss-cn-wulanchabu.aliyuncs.com/temporary/group/file/generation'])
+    expect(removed).toEqual([])
+    expect(rpcs.filter(r=>r.fn==='file_blob_gc_finish').map(r=>r.args)).toEqual([{p_blob_id:'temporary',p_claim_token:'token'}])
+  })
+  it('gc logs an empty invocation once with an explicit UTC day', async () => {
+    const f = fakes()
+    f.deps.now = () => new Date('2026-11-07T00:30:00+09:00')
+    expect(await handleGc(f.deps, 'kick')).toEqual({ claimed: 0, deleted: 0, failed: 0 })
+    expect(f.events.filter(e => e.stage === 'gc_result')).toEqual([{ stage: 'gc_result', entry: 'kick', at: '2026-11-06T15:30:00.000Z', day: '2026-11-06',
+      claimed: 0, deleted: 0, finished: 0, failed: 0, outcome: 'completed' }])
+  })
+  it('gc counts a successful physical deletion even if its finish confirmation fails, preserving the API result', async () => {
+    const f = fakes({ claimed: [{ blob_id: 'b1', claim_token: 't1', bucket_id: 'workspace', object_name: 'c/u/old', content_type: 'application/pdf' }] })
+    const rpc = f.deps.serviceRpc
+    f.deps.serviceRpc = (fn, args) => fn === 'file_blob_gc_finish'
+      ? Promise.resolve({ data: null, error: { message: 'finish unavailable' } }) : rpc(fn, args)
+    expect(await handleGc(f.deps, 'kick')).toEqual({ claimed: 1, deleted: 0, failed: 1 })
+    expect(f.removed).toEqual(['workspace/c/u/old'])
+    expect(f.events.filter(e => e.stage === 'gc_result')).toEqual([{ stage: 'gc_result', entry: 'kick',
+      at: '2026-10-16T12:00:00.000Z', day: '2026-10-16', claimed: 1, deleted: 1, finished: 0, failed: 1, outcome: 'completed' }])
+  })
+  it.each(['file_transfer_expire', 'file_blob_gc_run_claim'])('gc records unknown claims and rethrows a %s refusal', async failedRpc => {
+    const f = fakes(), rpc = f.deps.serviceRpc
+    f.deps.serviceRpc = (fn, args) => fn === failedRpc
+      ? Promise.resolve({ data: null, error: { message: 'RPC unavailable' } }) : rpc(fn, args)
+    await expect(handleGc(f.deps, 'kick')).rejects.toMatchObject({ status: 500 })
+    expect(f.calls).toEqual([])
+    expect(f.removed).toEqual([])
+    expect(f.events).toEqual([{ stage: 'gc_result', entry: 'kick', at: '2026-10-16T12:00:00.000Z', day: '2026-10-16',
+      claimed: null, deleted: 0, finished: 0, failed: 0, outcome: 'error' }])
+  })
+  it.each([false, true])('gc preserves a successful result when summary logging throws (stderr unavailable: %s)', async stderrFails => {
+    const f = fakes({ claimed: [{ blob_id: 'b1', claim_token: 't1', bucket_id: 'workspace', object_name: 'c/u/old', content_type: 'application/pdf' }] }), loggingError = new Error('summary logger unavailable')
+    f.deps.log = () => { throw loggingError }
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => { if (stderrFails) throw new Error('stderr unavailable') })
+    try {
+      expect(await handleGc(f.deps, 'kick')).toEqual({ claimed: 1, deleted: 1, failed: 0 })
+      expect(f.removed).toEqual(['workspace/c/u/old'])
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ fn: 'attachments', stage: 'gc_result_log_failed', entry: 'kick', error_type: 'object', message: 'GC summary logging failed' }))
+    } finally { stderr.mockRestore() }
+  })
+  it.each([false, true])('gc preserves the original exception when summary logging throws (stderr unavailable: %s)', async stderrFails => {
+    const f = fakes(), original = new Error('claim transport unavailable'), loggingError = new Error('summary logger unavailable')
+    const rpc = f.deps.serviceRpc
+    f.deps.serviceRpc = (fn, args) => fn === 'file_blob_gc_run_claim' ? Promise.reject(original) : rpc(fn, args)
+    f.deps.log = () => { throw loggingError }
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => { if (stderrFails) throw new Error('stderr unavailable') })
+    try {
+      await expect(handleGc(f.deps, 'kick')).rejects.toBe(original)
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ fn: 'attachments', stage: 'gc_result_log_failed', entry: 'kick', error_type: 'object', message: 'GC summary logging failed' }))
+    } finally { stderr.mockRestore() }
+  })
+  it('gc excludes sensitive exception fields from its fallback log', async () => {
+    const sensitive = ['synthetic-private-report.pdf', 'synthetic-user@example.invalid', '/synthetic/private/upload', 'SyntheticSensitiveName', 'synthetic-stack-marker']
+    const loggingError = new Error(sensitive.slice(0, 3).join(' '))
+    loggingError.name = sensitive[3]!
+    loggingError.stack = sensitive[4]
+    const f = fakes()
+    f.deps.log = () => { throw loggingError }
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(await handleGc(f.deps, 'kick')).toEqual({ claimed: 0, deleted: 0, failed: 0 })
+      const output = JSON.stringify(stderr.mock.calls)
+      for (const value of sensitive) expect(output).not.toContain(value)
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ fn: 'attachments', stage: 'gc_result_log_failed', entry: 'kick', error_type: 'object', message: 'GC summary logging failed' }))
+    } finally { stderr.mockRestore() }
+  })
+})
+
+describe('按引用发(share)', () => {
+  const SHARE = '44444444-4444-4444-8444-444444444444'
+  const shareBody = { item_id: 'item-1', message_id: SHARE, chat_id: 'c2', sender_user_id: USER }
+  it('存的文件:一次 attachment_share,消息就是那个文件;老客户端带的 version 照收不传;不读正文、不放暂存', async () => {
+    const { deps, calls, rpcs, documentReads } = fakes()
+    await expect(handleShare(deps, USER, { ...shareBody, version: 3 })).resolves.toMatchObject({ message: { id: SHARE, file_item_id: 'item-1', file_version: 1 } })
+    expect(calls).toEqual([])
+    expect(documentReads).toEqual([])
+    expect(rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['user attachment_share'])
+    expect(rpcs[0]!.args).toMatchObject({ p_item_id: 'item-1', p_message_id: SHARE, p_chat_id: 'c2', p_sender_user_id: USER, p_read_only: false })
+    expect(rpcs[0]!.args).not.toHaveProperty('p_version')
+    expect(rpcs[0]!.args).not.toHaveProperty('p_text')
+    // A version is still checked for its shape (a whole number from 1), then not used.
+    await expect(handleShare(deps, USER, { ...shareBody, version: 'latest' })).rejects.toMatchObject({ status: 400, code: 'invalid' })
+  })
+
+  it('only attaches a boolean sticker request to the existing commit/share send entry', async () => {
+    const commit = fakes({ object: pngBytes() })
+    const share = fakes()
+    for (const [request, fixture] of [
+      [handleCommit(commit.deps, USER, commitBody({ is_sticker: true })), commit],
+      [handleShare(share.deps, USER, { ...shareBody, is_sticker: true }), share],
+    ] as const) {
+      await request
+      expect(fixture.rpcs.find(r => ['attachment_share', 'attachment_commit'].includes(r.fn))?.args.p_is_sticker).toBe(true)
+    }
+    const ordinary = fakes()
+    await handleShare(ordinary.deps, USER, shareBody)
+    expect(ordinary.rpcs[0]!.args).not.toHaveProperty('p_is_sticker')
+    await expect(handleShare(ordinary.deps, USER, { ...shareBody, is_sticker: 'true' })).rejects.toMatchObject({ status: 400, code: 'invalid' })
+  })
+
+  it('选了只读:p_read_only 带给库(可写的文件在本群发成只读副本由库做)', async () => {
+    const { deps, rpcs } = fakes()
+    await handleShare(deps, USER, { ...shareBody, read_only: true })
+    expect(rpcs[0]!.args).toMatchObject({ p_item_id: 'item-1', p_read_only: true })
+    await expect(handleShare(deps, USER, { ...shareBody, read_only: 'true' })).rejects.toMatchObject({ status: 400, code: 'invalid' })
+  })
+
+  it('文本文件:库要正文(needs_text,DETAIL 是那个文档)⇒ 以发送者身份向文件服务读它此刻的正文 ⇒ 同一次调用带上正文再问一次;不碰存储', async () => {
+    const text = '# 周报\n\n第二版'
+    const { deps, calls, rpcs, documentReads } = fakes({ document: { text } })
+    await expect(handleShare(deps, USER, { ...shareBody, read_only: true })).resolves.toMatchObject({ message: { id: SHARE, file_version: 1 } })
+    expect(rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['user attachment_share', 'user attachment_share'])
+    expect(rpcs[0]!.args).not.toHaveProperty('p_text')
+    expect(rpcs[1]!.args).toMatchObject({ p_item_id: 'item-1', p_text: text, p_read_only: true })
+    // The caller is the sender: the file service reads as the caller (no as-agent).
+    expect(documentReads).toEqual([['item-1', null]])
+    expect(calls).toEqual([])
+    // Sent by the caller's agent: read as that agent.
+    const agent = fakes({ document: { text } })
+    await handleShare(agent.deps, USER, { ...shareBody, sender_user_id: 'agent-1' })
+    expect(agent.documentReads).toEqual([['item-1', 'agent-1']])
+  })
+
+  it('没有文档服务(安装没有 collab_files):文本文件照样发得出,正文是以发送者身份读到的那一行;不问文件服务', async () => {
+    const f = fakes({ document: { text: '# 周报' } })
+    delete (f.deps as { documentText?: unknown }).documentText
+    await expect(handleShare(f.deps, USER, { ...shareBody, sender_user_id: 'agent-1' })).resolves.toMatchObject({ message: { id: SHARE } })
+    expect(f.rpcs[1]!.args).toMatchObject({ p_item_id: 'item-1', p_text: '# 周报(库里)' })
+    expect(f.documentReads).toEqual([])
+    expect(f.order).toContain('user:workspace_get_as')
+  })
+
+  it('带着正文还被拒:照原样说出来,不问第三次', async () => {
+    const f = fakes({ document: { text: '# 周报' } })
+    const rpc = f.deps.userRpc
+    let asked = 0
+    f.deps.userRpc = async (fn, args) => {
+      if (fn !== 'attachment_send') return rpc(fn, args)
+      asked++
+      return !Object.keys(args.p_texts as object).length
+        ? { data: null, error: { message: 'needs text', hint: 'attachment_snapshot_text_needed', details: 'item-1' } }
+        : { data: null, error: { message: 'too large', hint: 'file_transfer_too_large', details: '1048576' } }
+    }
+    await expect(handleShare(f.deps, USER, shareBody)).rejects.toMatchObject({ status: 413, code: 'too_large', extra: { limit_bytes: 1048576 } })
+    expect(asked).toBe(2)
+  })
+})
+
+describe('转发', () => {
+  const FWD = '33333333-3333-4333-8333-333333333333'
+  const forwardBody = { source_message_id: 'old-1', message_id: FWD, chat_id: 'c2', sender_user_id: USER }
+  it('转发只问一次库:不碰 Storage、不放暂存', async () => {
+    const { deps, calls, rpcs, documentReads } = fakes()
+    await handleForward(deps, USER, forwardBody)
+    expect(calls).toEqual([])
+    expect(documentReads).toEqual([])
+    expect(rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['user attachment_forward'])
+    expect(rpcs[0]!.args).not.toHaveProperty('p_staging_key')
+    expect(rpcs[0]!.args).not.toHaveProperty('p_text')
+    // gugu#2581: files forwarded together keep one send where they land; the keys only when given.
+    expect(rpcs[0]!.args).not.toHaveProperty('p_send_group_id')
+    const grouped = fakes()
+    await handleForward(grouped.deps, USER, { ...forwardBody, send_group_id: '6f1c2b1e-4a7d-4c3e-9b8a-2d5e7f9a1b3c', send_group_size: 2 })
+    expect(grouped.rpcs[0]!.args).toMatchObject({ p_send_group_id: '6f1c2b1e-4a7d-4c3e-9b8a-2d5e7f9a1b3c', p_send_group_size: 2 })
+    // The forwarder's caption only when given: without it the copy keeps the source's.
+    expect(rpcs[0]!.args).not.toHaveProperty('p_caption')
+    // Absent or null keeps the source's caption; any string, empty or blank included, replaces it (blank: clears it).
+    for (const [caption, sent] of [[undefined, undefined], [null, undefined], ['', ''], ['  ', '  '], ['看这张\n\n@you 这个做一下', '看这张\n\n@you 这个做一下']] as const) {
+      const one = fakes()
+      await handleForward(one.deps, USER, { ...forwardBody, ...(caption !== undefined ? { caption } : {}) })
+      if (sent === undefined) expect(one.rpcs[0]!.args).not.toHaveProperty('p_caption')
+      else expect(one.rpcs[0]!.args).toHaveProperty('p_caption', sent)
+    }
+    await expect(handleForward(fakes().deps, USER, { ...forwardBody, caption: 3 })).rejects.toMatchObject({ status: 400, code: 'invalid' })
+  })
+
+  it('转发文本文件到别的群:库要正文 ⇒ 读文件服务里它此刻的正文 ⇒ 同一次转发带上正文再问一次', async () => {
+    const text = '# 周报\n现在的正文'
+    const { deps, calls, rpcs, documentReads } = fakes({ document: { text } })
+    await expect(handleForward(deps, USER, forwardBody)).resolves.toMatchObject({ message: { id: FWD, forwarded_from_message_id: 'old-1' } })
+    expect(rpcs.map((r) => `${r.as} ${r.fn}`)).toEqual(['user attachment_forward', 'user attachment_forward'])
+    expect(rpcs[1]!.args).toMatchObject({ p_source_message_id: 'old-1', p_text: text })
+    expect(documentReads).toEqual([['doc-1', null]])
+    expect(calls).toEqual([])
+    const bare = fakes({ document: { text } })
+    delete (bare.deps as { documentText?: unknown }).documentText
+    // No document service (no collab_files): the text is the document's row, read as the sender.
+    await expect(handleForward(bare.deps, USER, forwardBody)).resolves.toMatchObject({ message: { id: FWD } })
+    expect(bare.rpcs[1]!.args).toMatchObject({ p_text: text + '(库里)' })
+    expect(bare.documentReads).toEqual([])
+  })
+})
+
+
+describe('retired session attachments', () => {
+  it('answers an old attachment reference with 410 and the replacement, before any database call',()=>{
+    expect(()=>fileRef({attachment_id:'33333333-3333-4333-8333-333333333333'}))
+      .toThrow(expect.objectContaining({status:410,code:'gone',message:SESSION_ATTACHMENTS_RETIRED}))
+  })
+})

@@ -1,0 +1,10 @@
+{
+  "repository": "GUYI-AI/gugu",
+  "commit": "a6ae53b36da0d692aa943a2ed3141e2027899f31",
+  "files": {
+    "workspaceUpload.mjs": "packages/core/src/shared/workspaceUpload.mjs",
+    "imageMime.mjs": "packages/core/src/shared/imageMime.mjs",
+    "agentFace.mjs": "packages/core/src/shared/ui/agentFace.mjs",
+    "avatarPalette.mjs": "packages/core/src/shared/ui/avatarPalette.mjs"
+  }
+}

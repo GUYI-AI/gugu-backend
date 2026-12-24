@@ -1,0 +1,35 @@
+{
+  "name": "@gugu/community-backend",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "vitest run --project unit",
+    "test:integration": "node scripts/test-integration.mjs",
+    "check:functions": "deno check supabase/functions/server-info/index.ts supabase/functions/server-login/index.ts supabase/functions/attachments/index.ts supabase/functions/group-webhook/index.ts supabase/functions/face/index.ts supabase/functions/account-deletion/index.ts supabase/functions/bot-api/index.ts",
+    "setup": "node scripts/setup.mjs",
+    "setup:linux": "node scripts/setup-linux.mjs",
+    "test:db:start": "node scripts/test-db.mjs start",
+    "test:db:stop": "node scripts/test-db.mjs stop",
+    "test:installation": "node --test tests/installation/*.test.mjs"
+  },
+  "devDependencies": {
+    "@hocuspocus/provider": "4.7.0",
+    "@marcbachmann/cel-js": "8.0.0",
+    "@supabase/supabase-js": "^2.39.0",
+    "@types/node": "^20.10.0",
+    "@types/pg": "^8.11.0",
+    "jose": "6.2.12",
+    "pg": "8.16.3",
+    "supabase": "2.106.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.10",
+    "yaml": "2.9.1",
+    "yjs": "13.6.33"
+  }
+}

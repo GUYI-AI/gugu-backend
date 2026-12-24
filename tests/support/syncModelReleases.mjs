@@ -1,0 +1,24 @@
+// The releases after the foundation, oldest first. rewindLaterReleases takes them back in reverse.
+export const later = [
+  '20261219130000_attachment_reply_inherits_recipients',
+  '20261219140000_comment_default_recipients', '20261219180000_one_upload_place',
+  '20261219182000_service_signed_download', '20261219182500_close_message_retraction',
+  '20261219183000_one_folder_file_put', '20261219184000_too_large_names_its_limit',
+  '20261219187000_size_zero_is_invalid', '20261219188000_topic_source_not_system',
+  '20261219220000_device_host_state_columns', '20261220060000_cron_jobs_after_install_lock',
+  '20261220070000_copy_and_document_through_place', '20261220090000_device_publish_one_place',
+  '20261220120000_recipients_named_or_none', '20261220130000_file_content_one_writer',
+  '20261220150000_read_rule_one_door', '20261220180000_cron_jobs_skip_during_install',
+  '20261220190000_bots_as_agents', '20261220200000_attachment_message_keeps_bound_annotations',
+  '20261220210000_bot_api_send_document', '20261220220000_bot_api_devdb_fixes',
+  '20261220250000_files_api', '20261220320000_pull_agent_inbox_v2_one_overload',
+  '20261220350000_connection_settle_unknown', '20261221164500_resolve_each_attachment_once',
+  '20261221173000_open_chat_extend_tail', '20261222060000_device_upload_settle_imports_document',
+  '20261222170000_whisper_owner_party',
+  '20261224030000_whisper_reply_calls_recipient_only',
+  '20261224040000_drop_replaced_rollback_tables',
+  '20261224050000_file_transfer_import_lookup']
+
+export function rollbackFile(name) {
+  return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
+}

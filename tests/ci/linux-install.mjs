@@ -1,0 +1,177 @@
+// A disposable copy of the upstream Docker directory and a separate checkout of the release to upgrade from.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseEnv } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createClient } from '@supabase/supabase-js'
+import { releases } from '../../scripts/foundation.mjs'
+
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const first = path.resolve(process.argv[2])
+const stack = path.resolve(process.argv[3])
+const port = Number(process.env.GUGU_TEST_API_PORT || 54551)
+const origin = 'http://127.0.0.1:' + port
+const inbox = 'http://127.0.0.1:' + (port + 1)
+const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim()
+assert.equal(run('git', ['rev-parse','HEAD'], first), '770d159e459cf31634428fc2660defaf007fe942')
+assert.ok(!existsSync(path.join(stack, '.env')), 'Use a new, empty stack')
+const client = mkdtempSync(path.join(stack, 'test-client-'))
+writeFileSync(path.join(client, 'package.json'), '{"name":"gugu"}')
+const sql = query => run('docker', ['compose','exec','-T','db','psql','-X','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres','-Atq','-c',query], stack)
+const ledger = () => sql("SELECT count(*) FROM gugu_install.releases WHERE version<>'foundation-v1'")
+const install = source => execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack,
+  '--client-dir', client, '--source-dir', source, '--api-port', String(port), '--inbox-port', String(port + 1)],
+  { cwd: root, stdio: 'inherit' })
+const config = () => parseEnv(readFileSync(path.join(client,'.envs/local.env'),'utf8'))
+function check(ok, what) { if (!ok) throw Error(what) }
+async function ready(url) {
+  for (let n = 0; n < 60; n++) {
+    const response = await fetch(url, {headers:{apikey:config().VITE_SUPABASE_ANON_KEY}, signal:AbortSignal.timeout(2000)}).catch(() => null)
+    if (response) await response.body?.cancel()
+    if (response?.ok) return
+    await delay(1000)
+  }
+  throw Error('Loopback service did not become ready')
+}
+async function login() {
+  const client = createClient(origin, config().VITE_SUPABASE_ANON_KEY, {auth:{autoRefreshToken:false,persistSession:false}})
+  const email = 'linux-' + randomUUID() + '@gugu.test'
+  const issued = await client.auth.signInWithOtp({email})
+  check(!issued.error, 'Email sign-up failed: ' + issued.error?.code)
+  for (let n = 0; n < 60; n++) {
+    const {messages} = await (await fetch(inbox + '/api/v1/messages')).json()
+    const letter = messages.find(m => m.To.some(to => to.Address === email))
+    if (!letter) { await delay(500); continue }
+    const mail = await (await fetch(inbox + '/api/v1/message/' + letter.ID)).json()
+    const token = mail.HTML.match(/<strong>(\d{6})<\/strong>/)?.[1]
+    check(token, 'Missing six-digit confirmation code')
+    const {data, error} = await client.auth.verifyOtp({email, token, type:'email'})
+    check(!error && data.user, 'Code verification failed')
+    return {client, id:data.user.id}
+  }
+  throw Error('No confirmation email')
+}
+async function result(p, stage) {
+  const {data,error}=await p
+  check(!error, stage + ' failed: ' + error?.code)
+  return data
+}
+async function file(user, route, body) {
+  const session = (await user.client.auth.getSession()).data.session
+  const answer = await fetch(origin + '/functions/v1/attachments/' + route, {method:'POST',
+    headers:{apikey:config().VITE_SUPABASE_ANON_KEY,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},
+    body:JSON.stringify(body)})
+  check(answer.ok, route + ' refused: HTTP ' + answer.status)
+  return answer.json()
+}
+function local(url) {
+  check(new URL(url).origin===origin,'Signed storage URL must use the public project origin')
+  return url
+}
+const group = randomUUID(), message = randomUUID(), attachment = randomUUID()
+const text = 'Upgrade proof ' + randomUUID()
+const bytes = Buffer.from(text + '\n')
+async function communicate(sender,reader) {
+  const a=sender.client, b=reader.client
+  const request = randomUUID()
+  await result(a.schema('identity').from('friend_requests').insert({id:request,sender_id:sender.id,receiver_id:reader.id}), 'friend request')
+  await result(b.schema('identity').rpc('accept_friend_request_by_id',{p_request_id:request,p_locale:'en'}), 'accept friendship')
+  await result(a.schema('chat').rpc('create_gugu_group',{p_chat_id:group,p_name:'Upgrade proof',p_owner_user_id:sender.id,p_initial_members:[]}), 'create group')
+  const invite = await result(a.schema('chat').rpc('request_group_invitation_as', {
+    p_chat_id: group, p_invitee_user_id: reader.id, p_message: 'Join the upgrade test', p_as_user_id: sender.id,
+  }), 'invite reader')
+  await result(b.schema('chat').rpc('decide_group_invitation_as', {
+    p_invitation_id: invite.invitation_id, p_accept: true, p_as_user_id: reader.id,
+  }), 'join group')
+  await result(a.schema('chat').rpc('send_message_idempotent',{p_message_id:message,p_chat_id:group,p_sender_user_id:sender.id,p_to_user_ids:[],p_content:text,p_content_type:'text',p_reply_to_message_id:null,p_thread_root_id:null,p_is_thread_root:false,p_is_whisper:false}),'send message')
+  const plan = await file(sender,'upload',{size_bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),
+    content_type:'text/plain',as:sender.id,chat_id:group,request_id:randomUUID()})
+  check(plan.method==='PUT','Expected signed native Storage upload')
+  const put = await fetch(local(plan.url),{method:plan.method,body:bytes,headers:plan.headers,redirect:'error'})
+  check(put.ok,'Storage upload failed: HTTP '+put.status)
+  await file(sender,'commit',{files:[{staging_key:plan.staging_key,message_id:attachment,chat_id:group,sender_user_id:sender.id,file_name:'proof.txt',content_type:'text/plain',to_user_ids:[]}]})
+}
+async function verify(reader) {
+  const messages = await result(reader.client.schema('chat').from('messages_view').select('id,content').eq('chat_id',group).in('id',[message,attachment]),'read messages')
+  check(messages.length===2 && messages.some(row=>row.id===message && row.content===text),'Missing original messages')
+  const {urls}=await file(reader,'urls',{refs:[{message_id:attachment}]})
+  const got=await fetch(local(urls[0].url),{redirect:'error'})
+  check(got.ok && Buffer.from(await got.arrayBuffer()).equals(bytes),'File changed')
+  console.log('Recipient verified original session, text and file bytes.')
+}
+
+async function verifyDocuments(user) {
+  const { data: { session } } = await user.client.auth.getSession()
+  const advertised = (await result(user.client.rpc('capabilities'), 'capabilities')).capabilities
+  assert.equal(advertised.filter(value => value === 'collab_files').length, 1)
+  assert.equal(sql("SELECT pg_has_role('gugu_files_app','gugu_files','USAGE')"), 't')
+  assert.equal(sql("SELECT rolcanlogin FROM pg_roles WHERE rolname='gugu_files'"), 'f')
+  for (const name of ['jwks', 'db-url']) {
+    const file = path.join(stack, 'volumes/gugu-files/private', name)
+    assert.equal(statSync(file).mode & 0o777, name === 'jwks' ? 0o400 : 0o600)
+  }
+  // An anonymous HTTP document read must reach the service and be refused there. A signed-in
+  // socket goes through the *exact* path the desktop uses, including its missing trailing slash.
+  const denied = await fetch(origin + '/files/' + randomUUID(), { redirect: 'manual', signal: AbortSignal.timeout(5000) })
+  await denied.body?.cancel()
+  assert.equal(denied.status, 401)
+  const socket = new WebSocket(origin.replace('http:', 'ws:') + '/files', ['gugu-files.v1', 'bearer.' + session.access_token])
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Document WebSocket timed out')), 10000)
+      socket.onopen = () => { clearTimeout(timer); resolve() }
+      socket.onerror = () => { clearTimeout(timer); reject(Error('Document WebSocket failed to open')) }
+    })
+    assert.equal(socket.protocol, 'gugu-files.v1')
+  } finally { socket.close() }
+}
+
+// Use the same Linux entrypoint with the old release's actual installer, migrations and functions.
+install(first)
+assert.equal(ledger(), String((await import(path.join(first, 'scripts/foundation.mjs'))).releases.length))
+assert.equal(config().VITE_SUPABASE_URL,origin)
+assert.deepEqual(Object.keys(config()).sort(), [
+  'GUGU_RELAY_URL', 'GUGU_SITE_ORIGIN', 'GUGU_SUPABASE_ANON_KEY', 'GUGU_SUPABASE_URL',
+  'VITE_GUGU_RELAY_URL', 'VITE_SUPABASE_ANON_KEY', 'VITE_SUPABASE_URL',
+])
+assert.equal(statSync(path.join(client,'.envs/local.env')).mode & 0o777, 0o600)
+assert.equal(statSync(path.join(stack,'.env')).mode & 0o777, 0o600)
+assert.equal(sql("SELECT current_user || ':' || rolsuper::text FROM pg_roles WHERE rolname=current_user"),'postgres:false')
+assert.equal(sql("SELECT count(*) FROM vault.secrets WHERE name IN ('attachments_gc_url','attachments_gc_key')"),'2')
+assert.equal(sql("SELECT settings->>'file_max_bytes' FROM chat.file_transfer_limits WHERE scope='global'"),'26214400')
+await ready(origin+'/auth/v1/health')
+const accounts=[]
+try {
+  accounts.push(await login())
+  accounts.push(await login())
+  console.log('Two new registrations with six-digit codes.')
+  await communicate(...accounts)
+  await verify(accounts[1])
+  appendFileSync(path.join(client,'.envs/local.env'), 'GUGU_SERVER_DOWNLOAD_BASE=https://packages.example.org/server\n')
+  sql(`UPDATE chat.file_transfer_limits SET settings=(settings - 'sign_account_count') || '{"sign_group_count":87}' WHERE scope='global'`)
+  appendFileSync(path.join(client,'.envs/local.env'), 'VITE_GUGU_FILES_URL=https://docs.example.org/files\n')
+  // The operator's hook predates the upgrade. A frozen copy of its result would lose later changes.
+  sql(`CREATE OR REPLACE FUNCTION hooks.capabilities() RETURNS text[]
+    LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+      SELECT ARRAY[coalesce(current_setting('gugu.test_extension', true), 'custom_extension')]::text[]
+    $$`)
+  for (const next of ['upgrade','re-run']) {
+    install(root)
+    assert.equal(ledger(),String(releases.length))
+    assert.equal(sql("SELECT settings->>'sign_group_count' FROM chat.file_transfer_limits WHERE scope='global'"),'87')
+    assert.equal(sql("SELECT settings->>'sign_account_count' FROM chat.file_transfer_limits WHERE scope='global'"),'100')
+    assert.equal(config().GUGU_SERVER_DOWNLOAD_BASE, 'https://packages.example.org/server')
+    console.log(next, 'preserved the custom limit and client settings and filled the missing limit.')
+    await verify(accounts[1])
+    await verifyDocuments(accounts[1])
+    assert.equal(config().VITE_GUGU_FILES_URL, 'https://docs.example.org/files')
+    assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT 'another_extension' = ANY(hooks.capabilities())"), 't')
+    assert.equal(sql("SELECT 'custom_extension' = ANY(hooks.capabilities())"), 't')
+  }
+} finally {
+  for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')
+}

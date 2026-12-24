@@ -1,0 +1,313 @@
+name: Community backend
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # The self-hosted runners are few, so a run made stale by a newer push to the same branch is cancelled
+  # instead of holding it. A plain cancel (workflow-level concurrency included) leaves a job that
+  # waits for the self-hosted runner queued, and its run with it; the newer run then waits behind it.
+  # So the newer run force-cancels the older ones.
+  # Only the self-hosted pool needs it, so it runs exactly when the jobs below take that pool. It runs on a
+  # hosted runner: on the pool it frees it would wait behind the runs it cancels.
+  superseded-runs:
+    name: Cancel superseded runs
+    if: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          # The Actions API answers 502 now and then; retry instead of ending the check on one.
+          retries: 3
+          script: |
+            const branch = context.payload.pull_request?.head.ref ?? context.ref.replace('refs/heads/', '')
+            for (const status of ['queued', 'in_progress']) {
+              const runs = await github.paginate(github.rest.actions.listWorkflowRuns,
+                { ...context.repo, workflow_id: 'ci.yml', branch, event: context.eventName, status, per_page: 100 })
+              for (const run of runs.filter((run) => run.run_number < context.runNumber)) {
+                core.info(`Force-cancelling run ${run.id} (#${run.run_number}): this run replaces it.`)
+                await github.request('POST /repos/{owner}/{repo}/actions/runs/{run_id}/force-cancel', { ...context.repo, run_id: run.id })
+              }
+            }
+  # CI runs on the self-hosted label only in GUYI-AI/gugu-backend itself; a fork has no such runner, so its
+  # runs (pushes and pull requests inside the fork) take GitHub-hosted runners and need no setup.
+  # In this repository, setting the repository variable SB_CI_RUNNER to `hosted` moves every job back to
+  # GitHub-hosted runners (and takes the hosted-only steps below); deleting the variable returns to the
+  # self-hosted runner. There is no automatic fallback.
+  # A pull request from another repository (a fork, or one whose fork was deleted) takes the hosted path.
+  # This is not the security boundary: such a pull request runs its own copy of this file, so it can name
+  # any label. What keeps outside code off our machines is outside the repository: once it is public, the
+  # repository setting requires approval for all outside contributors' runs, and no organization runner
+  # group admits this repository. This only keeps an unmodified fork's jobs from waiting on the self-hosted label.
+  # scripts/ci/runner-labels.mjs keeps every job on this label or on a hosted runner, and keeps a fork's runs
+  # and outside pull requests off the label.
+  # runner-offline.yml cancels the runs waiting on the label when the runner is offline.
+  migration-source:
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: candidate/.node-version
+      - name: Select the trusted base (never the tested commit)
+        id: base
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: node candidate/scripts/ci/trusted-base.mjs candidate
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ steps.base.outputs.sha }}
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the owner baseline from trusted base bytes
+        working-directory: trusted
+        run: node scripts/ci/application-owner-baseline.mjs --snapshot release/production-object-owners.json
+  migration-versions:
+    needs: migration-source
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    defaults:
+      run:
+        working-directory: trusted
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.migration-source.outputs.base }}
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: trusted/.node-version
+      - name: Check PR migration versions against branches and open PRs
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/migration-versions.mjs --pull-request
+      - name: Check migration versions in the complete committed tree
+        if: github.event_name != 'pull_request'
+        env:
+          TREE_SHA: ${{ github.sha }}
+        run: node scripts/ci/migration-versions.mjs --tree "$TREE_SHA"
+  # Secret scan of every commit the run adds and of the tree it ends on. A finding reviewed and judged not to be
+  # a credential gets a `gitleaks:allow` comment or one fingerprint line in .gitleaksignore. It catches a
+  # credential committed by mistake; it is no boundary against a pull request, which runs its own copy of this file.
+  gitleaks:
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned gitleaks release
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  $dir/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
+          echo "$dir" >> "$GITHUB_PATH"
+      # A pull request scans from its base, a push from the previous head; a new branch or a manual run scans
+      # the whole history. A merge is diffed against its first parent: git log -p shows no diff for a merge, so
+      # a secret added while resolving one and deleted later would otherwise go unseen.
+      - name: Scan the commits this run adds
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          range=HEAD
+          if [[ "${BASE:-}" =~ ^[0-9a-f]{40}$ && ! "$BASE" =~ ^0+$ ]] && git cat-file -e "$BASE^{commit}"; then
+            range="$BASE..HEAD"
+          fi
+          echo "Scanning $range"
+          gitleaks git . --log-opts="--diff-merges=first-parent $range" --redact --verbose --no-banner
+      - name: Scan the tree
+        run: gitleaks dir . --redact --verbose --no-banner
+  unit:
+    needs: [migration-source, migration-versions]
+    if: always()
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - name: Require the migration version check to pass
+        env:
+          MIGRATION_SOURCE_RESULT: ${{ needs.migration-source.result }}
+          MIGRATION_CHECK_RESULT: ${{ needs.migration-versions.result }}
+        run: |
+          set -eu
+          test "$MIGRATION_SOURCE_RESULT" = success
+          test "$MIGRATION_CHECK_RESULT" = success
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test candidate migration checker offline
+        run: node --test tests/ci/migration-versions.test.mjs tests/ci/trusted-base.test.mjs tests/ci/application-owner-baseline.test.mjs tests/ci/runner-labels.test.mjs
+      - name: Keep every job off organization runners
+        run: node scripts/ci/runner-labels.mjs
+      - name: Validate candidate owner snapshot format and policy
+        run: node scripts/ci/application-owner-baseline.mjs --snapshot release/production-object-owners.json
+      - run: pnpm test
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.6.4
+      - run: pnpm check:functions
+      - run: deno test --allow-env --allow-sys tests/deno/ossDirectUrl.test.ts tests/deno/textFileIngest.test.ts tests/deno/botDownload.test.ts
+  linux-install-upgrade:
+    needs: migration-source
+    # A dedicated, disposable VM with Compose. Both installations run the production Linux entrypoint.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 770d159e459cf31634428fc2660defaf007fe942
+          path: .local/first
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: supabase/supabase
+          ref: d65dacdb74d173f73839c98c09d74ddcc88a6502 # self-hosted/v0.8.6
+          sparse-checkout: docker
+          path: .local/platform
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node tests/ci/linux-install.mjs .local/first .local/platform/docker
+      - name: Stop the disposable stack
+        if: always()
+        run: |
+          if test -f .local/platform/docker/docker-compose.gugu.yml; then
+            cd .local/platform/docker
+            docker compose down --volumes
+          fi
+  integration:
+    needs: migration-source
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    # The slowest supported runner succeeds in 13-22 minutes; runs there have passed 25 (cut off, true length unknown).
+    # Revisit the limit once complete timings exist.
+    timeout-minutes: 35
+    env:
+      # The fixture takes GUGU_TEST_DB_PORT-2 .. GUGU_TEST_DB_PORT (shadow, API, database) on loopback.
+      # Below the Linux ephemeral range (32768+) so an outgoing connection on the runner host never
+      # holds one; scripts/test-db.mjs fails before starting when any of them is taken.
+      GUGU_TEST_DB_PORT: 29322
+      GUGU_INSTALL_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:29322/postgres?sslmode=disable
+      # Neither Supabase mirror holds up: public.ecr.aws runs out of a shared anonymous quota
+      # ("toomanyrequests: Data limit exceeded"), and GHCR caps pulls per publishing organization
+      # ("toomanyrequests: ... allowed: 44000/minute"). Take the Docker Hub originals. The
+      # self-hosted runner never pulls: its images are imported ahead of time and a missing one
+      # fails the job. Hosted runners pull them through Google's Docker Hub cache (step below).
+      SUPABASE_INTERNAL_IMAGE_REGISTRY: docker.io
+    steps:
+      - name: Use the runner's own Docker daemon
+        if: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: test -n "${DOCKER_HOST:-}" || { echo '::error::DOCKER_HOST is unset. This runner must provide a Docker daemon of its own, never the host daemon.'; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.migration-source.outputs.base }}
+          path: .owner-trusted
+          sparse-checkout: |
+            scripts/ci
+            release
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Pull Docker Hub images through mirror.gcr.io
+        if: ${{ !(github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
+        run: |
+          config=/etc/docker/daemon.json
+          current=$(sudo cat "$config" 2>/dev/null || echo '{}')
+          echo "$current" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee "$config"
+          sudo systemctl restart docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
+      - run: pnpm test:db:start
+      # A lock wait over deadlock_timeout (1 s) and every deadlock are logged with the other process and its statement,
+      # so a 40P01 or 55P03 names both sides; the log of a failed run is kept below. Nothing else is: no statement log
+      # (the image logs DDL by default), no slow-statement plans, no audit log, no parameters: only lock waits, errors and
+      # the statements in them. Checked as postgres, the role the suites connect as, and for every role and database.
+      # The database never holds a secret: only the local stack's published demo keys and fixture data.
+      - name: Log lock waits in the integration database
+        run: |
+          db="supabase_db_$(node -p "require('./.local/test-db/owner.json').project")"
+          docker exec "$db" psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -Atq \
+            -c "ALTER SYSTEM SET log_lock_waits = on" \
+            -c "ALTER SYSTEM SET log_statement = none" \
+            -c "ALTER SYSTEM SET auto_explain.log_min_duration = -1" \
+            -c "ALTER SYSTEM SET log_parameter_max_length = 0" \
+            -c "ALTER SYSTEM SET log_parameter_max_length_on_error = 0" \
+            -c "SELECT pg_reload_conf()"
+          got=$(docker exec "$db" psql -U postgres -d postgres -At -c "SELECT string_agg(name || '=' || setting, ',' ORDER BY name) FROM pg_settings WHERE name IN ('auto_explain.log_min_duration','log_lock_waits','log_min_duration_statement','log_parameter_max_length','log_parameter_max_length_on_error','log_statement','pgaudit.log')")
+          test "$got" = 'auto_explain.log_min_duration=-1,log_lock_waits=on,log_min_duration_statement=-1,log_parameter_max_length=0,log_parameter_max_length_on_error=0,log_statement=none,pgaudit.log=none' \
+            || { echo "::error::Integration database logging is $got"; exit 1; }
+          # PostgREST, Auth and Storage write this log too, as their own roles: no role or database may log more.
+          loud=$(docker exec "$db" psql -U postgres -d postgres -At -c "SELECT string_agg(coalesce(r.rolname, '*') || '@' || coalesce(d.datname, '*') || ' ' || c, ', ') FROM pg_db_role_setting x LEFT JOIN pg_roles r ON r.oid = x.setrole LEFT JOIN pg_database d ON d.oid = x.setdatabase, unnest(x.setconfig) c WHERE c ~ '^(log_statement|log_min_duration_statement|log_min_duration_sample|log_parameter_max_length(_on_error)?|log_duration|auto_explain\.[a-z_]+|pgaudit\.[a-z_]+)=' AND c NOT IN ('log_statement=none', 'log_min_duration_statement=-1', 'log_parameter_max_length=0', 'log_parameter_max_length_on_error=0', 'pgaudit.log=none')")
+          test -z "$loud" || { echo "::error::A role or database logs statements: $loud"; exit 1; }
+      - run: pnpm test:installation
+      - name: Prove Auth audit fixture isolation with the real cron worker
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: node tests/ci/auth-audit-cron-race.mjs "$PWD" "$SOURCE_SHA"
+      - name: Check installed candidate application owners
+        run: node .owner-trusted/scripts/ci/application-owner-baseline.mjs --snapshot .owner-trusted/release/production-object-owners.json --fixture-root "$PWD"
+      - run: pnpm test:integration
+      # test:db:stop removes the container and its log: keep the lock evidence of a failed run first. The artifact is
+      # public, so only the lock entries leave the runner (scripts/ci/lock-log.awk).
+      - name: Keep the lock evidence of a failed run
+        if: ${{ failure() }}
+        run: |
+          owner=.local/test-db/owner.json
+          test -f "$owner" || { echo 'No integration database was started.'; exit 0; }
+          docker logs "supabase_db_$(node -p "require('./$owner').project")" 2>&1 | awk -f scripts/ci/lock-log.awk > "$RUNNER_TEMP/integration-db-locks.log"
+      - name: Upload the lock evidence of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-db-locks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-db-locks.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - if: ${{ always() }}
+        run: pnpm test:db:stop
