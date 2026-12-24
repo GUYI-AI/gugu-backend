@@ -19,7 +19,8 @@ export const later = [
   '20261224040000_drop_replaced_rollback_tables',
   '20261224050000_file_transfer_import_lookup',
   '20261224110000_remove_group_support',
-  '20261224120000_expert_presets_retired']
+  '20261224120000_expert_presets_retired',
+  '20261224230100_password_vault_conflict_status']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
