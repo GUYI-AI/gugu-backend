@@ -193,7 +193,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 770d159e459cf31634428fc2660defaf007fe942
+          ref: 6ac6d2ab9f2a3703c2991a4cd734d87075e49a07
           path: .local/first
           persist-credentials: false
       - uses: actions/checkout@v4

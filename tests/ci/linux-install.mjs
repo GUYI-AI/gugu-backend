@@ -17,7 +17,7 @@ const port = Number(process.env.GUGU_TEST_API_PORT || 54551)
 const origin = 'http://127.0.0.1:' + port
 const inbox = 'http://127.0.0.1:' + (port + 1)
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim()
-assert.equal(run('git', ['rev-parse','HEAD'], first), '770d159e459cf31634428fc2660defaf007fe942')
+assert.equal(run('git', ['rev-parse','HEAD'], first), '6ac6d2ab9f2a3703c2991a4cd734d87075e49a07')
 assert.ok(!existsSync(path.join(stack, '.env')), 'Use a new, empty stack')
 const client = mkdtempSync(path.join(stack, 'test-client-'))
 writeFileSync(path.join(client, 'package.json'), '{"name":"gugu"}')
