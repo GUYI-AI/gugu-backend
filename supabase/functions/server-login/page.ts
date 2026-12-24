@@ -79,10 +79,8 @@ export function machineCard(view: LoginView, userCode: string): string {
     .join('')}</dl>`
 }
 
-const STEPS = ['核对机器', '邮箱验证', '完成']
-
-function stepper(current: 1 | 2 | 3): string {
-  return `<ol class="steps" aria-label="进度">${STEPS.map(
+function stepper(current: 1 | 2 | 3, proof: string): string {
+  return `<ol class="steps" aria-label="进度">${['核对机器', proof, '完成'].map(
     (label, i) =>
       `<li class="${i + 1 < current ? 'done' : i + 1 === current ? 'now' : ''}"${i + 1 === current ? ' aria-current="step"' : ''}><span>${i + 1}</span>${label}</li>`,
   ).join('')}</ol>`
@@ -158,12 +156,12 @@ const SCRIPT = `
 })();
 `
 
-export function page(title: string, inner: string, step?: 1 | 2 | 3): string {
+export function page(title: string, inner: string, step?: 1 | 2 | 3, proof = '邮箱验证'): string {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${escapeHtml(title)} · 咕咕</title><style>${STYLE}</style></head>
-<body><main class="wrap"><div class="brand">咕咕 · 服务器登录</div><div class="card">${step ? stepper(step) : ''}${inner}</div></main>
+<body><main class="wrap"><div class="brand">咕咕 · 服务器登录</div><div class="card">${step ? stepper(step, proof) : ''}${inner}</div></main>
 <script>${SCRIPT}</script></body></html>`
 }
 
@@ -190,21 +188,31 @@ ${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
 <button class="primary" type="submit">下一步</button></form>`)
 }
 
-export function emailStep(view: LoginView, userCode: string, error?: string): string {
+/** What was typed, as the address Auth takes: a lowercased email, or with `countryCode` set a "+…" phone number; '' when neither. */
+export function signInAddress(typed: string, countryCode: string): string {
+  const value = typed.trim().toLowerCase()
+  if (!countryCode || value.includes('@')) return value
+  const digits = value.replace(/[\s-]/g, '')
+  const number = digits.startsWith('+') ? digits : `+${countryCode}${digits}`
+  return /^\+\d{8,15}$/.test(number) ? number : ''
+}
+
+export function emailStep(view: LoginView, userCode: string, error?: string, phone = false): string {
   return page('允许一台服务器登录', `<h1>一台服务器请求登录你的咕咕账号</h1>
 ${machineCard(view, userCode)}${WARNING}${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
 <form method="post">${hidden('action', 'send-code')}${hidden('code', userCode)}
-<label for="email">你的咕咕登录邮箱</label>
-<input id="email" name="email" type="email" autocomplete="email" inputmode="email" required autofocus>
+<label for="email">你的咕咕登录${phone ? '手机号或邮箱' : '邮箱'}</label>
+<input id="email" name="email" ${phone ? 'type="text" autocomplete="username"' : 'type="email" autocomplete="email" inputmode="email"'} required autofocus>
 <button class="primary" type="submit" data-busy="正在发送…">发送验证码</button></form>${denyForm(userCode)}
-<p class="note">短码有效期：<time datetime="${escapeHtml(view.expires_at)}" data-left>15 分钟</time>。</p>`, 1)
+<p class="note">短码有效期：<time datetime="${escapeHtml(view.expires_at)}" data-left>15 分钟</time>。</p>`, 1, phone ? '身份验证' : undefined)
 }
 
 export function otpStep(view: LoginView, userCode: string, email: string, options: { error?: string; resent?: boolean } = {}): string {
   const host = view.machine?.hostname ?? '这台机器'
-  return page('允许一台服务器登录', `<h1>输入邮箱里的验证码</h1>
+  const phone = !email.includes('@')
+  return page('允许一台服务器登录', `<h1>输入${phone ? '短信' : '邮箱'}里的验证码</h1>
 <p>验证码已发到 <b>${escapeHtml(email)}</b>。</p>
-${options.resent ? '<div class="ok-note" role="status">已重新发送，请查收最新的那封邮件。</div>' : ''}
+${options.resent ? `<div class="ok-note" role="status">已重新发送，请查收最新的那${phone ? '条短信' : '封邮件'}。</div>` : ''}
 ${options.error ? `<div class="err" role="alert">${escapeHtml(options.error)}</div>` : ''}
 ${machineCard(view, userCode)}
 <form method="post">${hidden('action', 'approve')}${hidden('code', userCode)}${hidden('email', email)}
@@ -212,8 +220,8 @@ ${machineCard(view, userCode)}
 <input id="otp" class="otp" name="otp" inputmode="numeric" pattern="[0-9]*" maxlength="10" autocomplete="one-time-code" required autofocus>
 <button class="primary" type="submit" data-busy="正在确认…">允许 ${escapeHtml(host)} 登录</button></form>
 <div class="links"><form method="post">${hidden('action', 'send-code')}${hidden('code', userCode)}${hidden('email', email)}${hidden('resend', '1')}
-<button type="submit">没收到？重新发送</button></form><a href="?code=${encodeURIComponent(userCode)}">换一个邮箱</a></div>
-${denyForm(userCode)}`, 2)
+<button type="submit">没收到？重新发送</button></form><a href="?code=${encodeURIComponent(userCode)}">换一个${phone ? '手机号' : '邮箱'}</a></div>
+${denyForm(userCode)}`, 2, phone ? '短信验证' : undefined)
 }
 
 export type FinalKind = 'approved' | 'alreadyApproved' | 'denied' | 'expired' | 'failed' | 'error' | 'machineLimit'
