@@ -154,6 +154,9 @@ try {
   appendFileSync(path.join(client,'.envs/local.env'), 'GUGU_SERVER_DOWNLOAD_BASE=https://packages.example.org/server\n')
   sql(`UPDATE chat.file_transfer_limits SET settings=(settings - 'sign_account_count') || '{"sign_group_count":87}' WHERE scope='global'`)
   appendFileSync(path.join(client,'.envs/local.env'), 'VITE_GUGU_FILES_URL=https://docs.example.org/files\n')
+  // The release installed first already offers documents. Take its wrapper off, so the operator's hook below is one that
+  // predates the document service and the upgrade has to wrap it.
+  sql('DROP FUNCTION hooks.capabilities(); ALTER FUNCTION hooks.capabilities_before_files() RENAME TO capabilities')
   // The operator's hook predates the upgrade. A frozen copy of its result would lose later changes.
   sql(`CREATE OR REPLACE FUNCTION hooks.capabilities() RETURNS text[]
     LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
