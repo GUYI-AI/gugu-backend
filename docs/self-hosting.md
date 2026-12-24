@@ -72,8 +72,8 @@ Expected output ends with `Database and functions configured.`, followed by the 
 
 The installer sets up email sign-in only. To let people sign in with a phone number as well:
 
-1. In Supabase Auth, turn the phone provider on and configure an SMS provider (or a Send SMS hook).
-2. Set the function secret `SERVER_LOGIN_PHONE_COUNTRY_CODE` to the country code, without `+`, that a number typed without one gets (for example `86`): `supabase secrets set SERVER_LOGIN_PHONE_COUNTRY_CODE=86`. The machine sign-in page then takes a phone number or an email. Unset, it takes email only.
+1. In Supabase Auth, turn the phone provider on and configure an SMS provider (or a Send SMS hook). Keep phone confirmation on. On a Linux Docker installation, set `ENABLE_PHONE_SIGNUP=true` in the stack's `.env` and set the `GOTRUE_SMS_*` provider or `GOTRUE_HOOK_SEND_SMS_*` hook variables of the `auth` service in its `docker-compose.yml`, then rerun setup. Setup always requires the text message code, so `ENABLE_PHONE_AUTOCONFIRM` has no effect.
+2. Set the function secret `SERVER_LOGIN_PHONE_COUNTRY_CODE` to the country code, without `+`, that a number typed without one gets (for example `86`): `supabase secrets set SERVER_LOGIN_PHONE_COUNTRY_CODE=86`. The machine sign-in page then takes a phone number or an email. Unset, it takes email only. On a Linux Docker installation, `supabase secrets set` does not apply: add `SERVER_LOGIN_PHONE_COUNTRY_CODE: "86"` under `environment` of the `functions` service in the stack's `docker-compose.yml`, then rerun setup.
 
 Auth stores a phone account with no email. The machine sign-in flow needs one to mint a session, so the first time such an account signs a machine in, `server-login` gives it a placeholder `u-<random>@machine.gugu.invalid`. It receives no mail and clients should not show it as the person's email.
 
