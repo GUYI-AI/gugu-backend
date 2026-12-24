@@ -82,9 +82,8 @@ GUGU_DB_TARGET=local bash scripts/dev/dev-app.sh
 ## 6. First run checklist
 
 1. Enter your email, then the 6-digit code from the email (one request per address per 60 seconds).
-2. Finish the profile, pick the agent CLIs to install, and choose **Look around first** on the assistant intro.
-3. **New Task** → pick Claude Code (or another installed CLI) → send a message. The CLI uses your own login on this machine.
-4. Sign in a second user, add each other by Gugu number under **Contacts**, create a group, and exchange messages and a file. Requests, contacts and messages should appear without reloading.
+2. On the home screen, pick Claude Code (or another installed CLI) under the message box, choose a folder, and send a message. The CLI uses your own login on this machine.
+3. Sign in a second user, add each other by Gugu number under **Contacts**, create a group, and exchange messages and a file. Requests, contacts and messages should appear without reloading.
 
 ## Who can sign up
 
