@@ -1,6 +1,6 @@
 // A disposable copy of the upstream Docker directory and a separate checkout of the release to upgrade from.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -23,9 +23,34 @@ const client = mkdtempSync(path.join(stack, 'test-client-'))
 writeFileSync(path.join(client, 'package.json'), '{"name":"gugu"}')
 const sql = query => run('docker', ['compose','exec','-T','db','psql','-X','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres','-Atq','-c',query], stack)
 const ledger = () => sql("SELECT count(*) FROM gugu_install.releases WHERE version<>'foundation-v1'")
-const install = source => execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack,
-  '--client-dir', client, '--source-dir', source, '--api-port', String(port), '--inbox-port', String(port + 1)],
-  { cwd: root, stdio: 'inherit' })
+function install(source) {
+  try {
+    execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack,
+      '--client-dir', client, '--source-dir', source, '--api-port', String(port), '--inbox-port', String(port + 1)],
+      { cwd: root, stdio: 'inherit' })
+  } catch (error) {
+    reportPulls()
+    throw error
+  }
+}
+// Setup withholds Docker's output, which can quote the stack's settings. After a failure, pull each image the host
+// still lacks by name: `docker pull` reads no .env, so its message is safe in a public log.
+function reportPulls() {
+  let images
+  try {
+    const { services } = JSON.parse(run('docker', ['compose','config','--format','json'], stack))
+    images = [...new Set(Object.values(services).filter(service => service.image && !service.build).map(service => service.image))]
+  } catch {
+    // Compose's own error can quote settings too.
+    return console.log('Image check: could not read the Compose configuration.')
+  }
+  const missing = images.filter(image => spawnSync('docker', ['image','inspect',image], {stdio:'ignore'}).status !== 0)
+  console.log(`Image check: ${missing.length} of ${images.length} images are not on this host.`)
+  for (const image of missing) {
+    const pull = spawnSync('docker', ['pull','--quiet',image], {encoding:'utf8', timeout:120000})
+    console.log(`Image check: ${image}: ` + (pull.status === 0 ? 'pulled on this attempt' : pull.stderr?.trim() || String(pull.error?.code ?? pull.signal)))
+  }
+}
 const config = () => parseEnv(readFileSync(path.join(client,'.envs/local.env'),'utf8'))
 function check(ok, what) { if (!ok) throw Error(what) }
 async function ready(url) {
