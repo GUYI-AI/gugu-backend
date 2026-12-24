@@ -479,7 +479,7 @@ describe('the Bot API', () => {
     expect(await api('1:' + 'x'.repeat(36), 'deleteWebhook', {})).toMatchObject({ ok: false, error_code: 401 })
   })
 
-  it('sendMessage posts as the bot through the members\' send, replies by message_id; there is no per-minute cap', async () => {
+  it('sendMessage posts as the bot through the members\' send, replies by message_id', async () => {
     const bot = await createBot()
     const asked = await say(member, '@Helper hello', [bot.agent_user_id])
     const chat = await publicId(group)
@@ -491,9 +491,35 @@ describe('the Bot API', () => {
     expect((await db.query('SELECT count(*)::int AS n FROM chat.messages WHERE chat_id=$1 AND sender_user_id=$2 AND client_message_id=id',
       [group, bot.agent_user_id])).rows[0].n).toBe(1)
     expect((await api(bot.token, 'sendMessage', { chat_id: await publicId(other), text: 'x' })).error_code).toBe(403)
-    for (let i = 1; i < 25; i++) {
-      expect((await api(bot.token, 'sendMessage', { chat_id: chat, text: `n${i}`, reply_to_message_id: String(seq) })).ok).toBe(true)
+  })
+
+  it('a bot sends at most 20 messages a minute over its group and topics; the next is 429 with the seconds left', async () => {
+    const bot = await createBot('Helper'), quiet = await createBot('Quiet')
+    const chat = await publicId(group)
+    const asked = await say(member, '@Helper hello', [bot.agent_user_id])
+    const topic = randomUUID()
+    await as(owner)
+    await db.query('SELECT chat.create_topic($1,$2,$3,$4,NULL,$5)', [group, asked, 'Side', [bot.agent_user_id], topic])
+    await admin()
+    const send = (token: string, to: string, text: string) => api(token, 'sendMessage', { chat_id: to, text, to_user_ids: [] })
+    for (let i = 0; i < 20; i++) {
+      expect((await send(bot.token, i % 2 ? await publicId(topic) : chat, `n${i}`)).ok).toBe(true)
     }
+    for (const to of [chat, await publicId(topic)]) {
+      const over = await send(bot.token, to, 'over')
+      expect(over).toMatchObject({ ok: false, error_code: 429 })
+      expect(over.parameters!.retry_after).toBeGreaterThan(50)
+      expect(over.parameters!.retry_after).toBeLessThanOrEqual(60)
+    }
+    expect((await send(quiet.token, chat, 'mine')).ok).toBe(true)
+    // Documents are messages: one sent again by file_id waits too, and an upload is refused before its bytes are read.
+    expect(await api(bot.token, 'sendDocument', { chat_id: chat, file_id: asked, to_user_ids: [] })).toMatchObject({ error_code: 429 })
+    expect(await api(bot.token, '_upload')).toMatchObject({ error_code: 429 })
+    const sent = 'SELECT count(*)::int AS n FROM chat.messages WHERE sender_user_id=$1'
+    const before = (await db.query(sent, [bot.agent_user_id])).rows[0].n
+    await db.query("UPDATE chat.messages SET created_at=now()-interval '61 seconds' WHERE sender_user_id=$1", [bot.agent_user_id])
+    expect((await send(bot.token, chat, 'again')).ok).toBe(true)
+    expect((await db.query(sent, [bot.agent_user_id])).rows[0].n).toBe(before + 1)
   })
 
   // A bot's message is an agent's. One that is not a reply and names no one is refused as an agent's tool

@@ -21,7 +21,8 @@ export const later = [
   '20261224110000_remove_group_support',
   '20261224120000_expert_presets_retired',
   '20261224230100_password_vault_conflict_status',
-  '20261225010000_sign_in_by_phone']
+  '20261225010000_sign_in_by_phone',
+  '20261225020000_bot_send_rate_limit']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
