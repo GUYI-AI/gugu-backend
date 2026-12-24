@@ -7,7 +7,8 @@ SET LOCAL lock_timeout = '5s';
 
 CREATE FUNCTION account_deletion_private.sign_in_address(u auth.users) RETURNS text
 LANGUAGE sql STABLE SET search_path = '' AS $$
-    -- app_metadata.provider is what the account was made with: Auth sets it once and the user cannot change it.
+    -- app_metadata.provider is the provider of the account's earliest identity: what it was made with. Auth recomputes it
+    -- from the identities (adding one later leaves the earliest first), and the user cannot write it.
     -- The placeholder server-login gives a phone account is not an address anyone reads.
     SELECT CASE
         WHEN u.raw_app_meta_data->>'provider' = 'phone' AND u.phone_confirmed_at IS NOT NULL AND u.phone <> '' THEN u.phone
