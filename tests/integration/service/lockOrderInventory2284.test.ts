@@ -17,8 +17,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 // This is a bounded inventory, not an execution model or a proof of one global order. It does not model: trigger modes
 // other than disabled (replica and always are treated as enabled), TRUNCATE and INSTEAD OF triggers, foreign-key
 // cascades (RI triggers are not walked), the phase of deferred constraint triggers, UPDATE OF fired through a generated
-// column's dependencies, trigger WHEN conditions, function bodies outside the namespaces below (such as
-// support_agent.revoke_changed_authority), order across events or row-by-row interleaving, an INSERT whose conflict
+// column's dependencies, trigger WHEN conditions, function
+// bodies outside the namespaces below, order across events or row-by-row interleaving, an INSERT whose conflict
 // does nothing (its AFTER INSERT row triggers do not fire; the walk takes them), and SQL built at run time and run with
 // EXECUTE (its writes are not seen at all; the column rule says nothing about them).
 // The walk is static and approximate (branches are all taken, in text order); a hit is read by hand before it is fixed.
@@ -165,7 +165,6 @@ const TOPIC_ONLY = 'chats_refuse_topic_under_archived_source fires only for kind
 const ENROLL_WHERE_ONLY = 'enroll_topic_agent_owner does not fire: chat_id and user_id are never assignment targets in this UPDATE'
 const ENROLL = '⇒chat.enroll_topic_agent_owner⇒chat.enforce_group_member_limit:'
 const BRANCH_ONLY = new Map<string, { row: string; why: string }>([
-  ['identity.official_help_join', { row: 'official_help_info', why: 'official_help_info (FOR SHARE on the help group) runs before the line only in the config_changed branch, which returns' }],
   ['chat.create_gugu_group', { row: '⇒chat.refuse_topic_under_archived_source:', why: `${TOPIC_ONLY}; its one chats insert is VALUES (p_chat_id, 'group', …)` }],
   ['chat.request_agent_friend_contact', { row: '⇒chat.refuse_topic_under_archived_source:', why: `${TOPIC_ONLY}; its one chats insert is VALUES (v_chat_id, 'group', …)` }],
   ['identity.accept_friend_request_by_id', { row: '⇒chat.refuse_topic_under_archived_source:', why: `${TOPIC_ONLY}; its chats row comes from chat.get_or_create_agent_social_group, VALUES (v_chat_id, 'group', …)` }],
