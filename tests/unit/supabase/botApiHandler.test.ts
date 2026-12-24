@@ -679,3 +679,11 @@ describe('sendDocument', () => {
   })
 })
 
+
+describe('a content rule refusing a bot', () => {
+  it.each(['account_restricted', 'content_rejected', 'group_unavailable'])('answers %s as 403, not 500', async hint => {
+    const call = async () => { throw new RpcError('42501', hint) }
+    const response = await handleBotApiRequest(new Request(`${BASE}/sendMessage?chat_id=1&text=x`), call, async () => { throw new Error('no file read') })
+    expect([response.status, await response.json()]).toEqual([403, { ok: false, error_code: 403, description: `Forbidden: ${hint}` }])
+  })
+})

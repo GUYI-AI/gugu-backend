@@ -20,7 +20,7 @@
 // the path where it can: the host's nginx moves it into the x-gugu-bot-token header (overwriting one a client sent) and
 // leaves `bot` alone in the path; a stack without that nginx (local) gets the path as Telegram's clients send it.
 
-import { type DbError, Refusal as MemberRefusal, refusalFromDb, tooLarge } from '../_shared/attachments-core.ts'
+import { CONTENT_RULE_HINTS, type DbError, Refusal as MemberRefusal, refusalFromDb, tooLarge } from '../_shared/attachments-core.ts'
 import { BotAnswer, type BotFiles, downloadFile as fileBytes, getFile as fileOf } from './files.ts'
 import { boundaryOf, MultipartError, readForm } from './multipart.ts'
 
@@ -590,9 +590,12 @@ export async function handleBotApiRequest(request: Request, call: Call, files: B
     log({ fn: 'bot-api', method, outcome: answer.ok ? 'ok' : String(answer.error_code) })
     return reply(answer)
   } catch (error) {
-    if (error instanceof Refusal) {
-      log({ fn: 'bot-api', method, outcome: String(error.code) })
-      return reply({ ok: false, error_code: error.code, description: error.message, ...error.extra })
+    // A deployment's content rule refuses whichever method wrote; every other database error stays a 500.
+    const refusal = error instanceof RpcError && error.hint && CONTENT_RULE_HINTS.includes(error.hint)
+      ? new Refusal(403, `Forbidden: ${error.hint}`) : error
+    if (refusal instanceof Refusal) {
+      log({ fn: 'bot-api', method, outcome: String(refusal.code) })
+      return reply({ ok: false, error_code: refusal.code, description: refusal.message, ...refusal.extra })
     }
     throw error
   }

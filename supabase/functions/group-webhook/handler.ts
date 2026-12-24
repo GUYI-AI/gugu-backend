@@ -25,7 +25,7 @@ export type Log = (event: Record<string, string | number>) => void
 
 const STATUS: Record<string, number> = {
   invalid_payload: 400, mentions_not_supported: 400, disabled: 403, not_found: 404, idempotency_conflict: 409,
-  targets_left_group: 409, group_unavailable: 410, too_large: 413, rate_limited: 429,
+  targets_left_group: 409, group_unavailable: 410, content_rejected: 403, too_large: 413, rate_limited: 429,
 }
 
 function reply(status: number, body: Record<string, unknown>, headers: Record<string, string> = {}): Response {
@@ -112,14 +112,18 @@ function slackInput(text: string, request: Request): Omit<PostInput, 'token'> {
   return { content: markdown, idempotencyKey: idempotencyKey(request.headers.get('idempotency-key'), undefined) }
 }
 
-/** The RPC behind Post: chat.webhook_post, called as service_role. An RPC error keeps only its code (it may quote the call). */
+/**
+ * The RPC behind Post: chat.webhook_post, called as service_role. An RPC error keeps only its code (it may quote the call),
+ * except a deployment's content rule refusing the post (HINT): the sender is told, so it does not retry.
+ */
 export type Rpc = (fn: 'webhook_post', args: Record<string, unknown>) =>
-  PromiseLike<{ data: unknown; error: { code?: string } | null }>
+  PromiseLike<{ data: unknown; error: { code?: string; hint?: string } | null }>
 export function rpcPost(rpc: Rpc): Post {
   return async (input) => {
     const { data, error } = await rpc('webhook_post', {
       p_token: input.token, p_idempotency_key: input.idempotencyKey, p_content: input.content,
     })
+    if (error?.hint === 'content_rejected' || error?.hint === 'group_unavailable') return { ok: false, error: error.hint }
     if (error) throw Object.assign(new Error('webhook_post failed'), { name: `rpc_${error.code ?? 'error'}` })
     return data as PostResult
   }
