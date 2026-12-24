@@ -21,6 +21,16 @@ describe('official Auth adapter', () => {
     expect(f.calls[1].url).toBe('http://auth/auth/v1/logout?scope=local')
     expect(f.calls[1].init?.headers).toMatchObject({ authorization: 'Bearer temporary-secret' })
   })
+  it('proves a phone account by text message to the same number the database compares', async () => {
+    const phone = '8613800138000', account = { id: user.id, email: '', phone, phone_confirmed_at: '2026-12-25T00:00:00Z' }
+    const session = randomUUID(), token = `x.${Buffer.from(JSON.stringify({ session_id: session })).toString('base64url')}.y`
+    const f = adapter([{ status: 200, body: account }, { status: 200 }, { status: 200, body: { access_token: 'temporary-secret', user: account } }, { status: 204 }])
+    expect(await f.deps.currentUser(token)).toEqual({ id: user.id, email: phone, sessionId: session })
+    expect(await f.deps.sendCode(phone)).toBe(true)
+    expect(JSON.parse(String(f.calls[1].init?.body))).toEqual({ phone, create_user: false })
+    expect(await f.deps.verifyCode(phone, '123456')).toEqual({ id: user.id, email: phone })
+    expect(JSON.parse(String(f.calls[2].init?.body))).toEqual({ type: 'sms', phone, token: '123456' })
+  })
   it('requests existing-user OTP only and explicitly hard deletes with server credentials', async () => {
     const f = adapter([{ status: 200 }, { status: 200, body: user }, { status: 200 }, { status: 404 }])
     expect(await f.deps.sendCode(user.email)).toBe(true)

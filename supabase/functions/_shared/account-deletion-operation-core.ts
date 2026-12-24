@@ -1,3 +1,4 @@
+/** `email` holds the address codes go to: the email, or the phone number of an account that signs in with one. */
 export interface Caller { id: string; email: string; sessionId: string }
 /** Verified Auth caller, official email OTP and hard delete (account-deletion-auth.ts). */
 export interface AccountAuth {

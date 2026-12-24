@@ -5,6 +5,10 @@ remaining usable credits. There is no cooldown, scheduled deletion or cancellati
 The generic identity channel belongs to this community backend; official billing
 and its retained records remain outside this repository.
 
+## Accounts that sign in with a phone number (`20261225010000`)
+
+Auth's phone sign-in makes accounts with a confirmed number and no email. Every place this flow names "the confirmed email" means the sign-in address: the confirmed phone number (digits, no `+`) where the account has one, else the lowercased confirmed email. The database (`account_deletion_private.sign_in_address`) and the Edge adapter choose it the same way, the stored digest is of that address, and the code goes by text message (`/otp {phone}`, `/verify type=sms`), so the installation's SMS provider must be working for these users to delete their accounts. Accounts without a confirmed phone behave as before. Rollback: `ops/rollback-sign-in-by-phone.sql` (phone accounts can then no longer start a deletion).
+
 ## HTTP contract
 
 The `account-deletion` Edge Function serves only `/functions/v1/account-deletion/v2/<action>`;
