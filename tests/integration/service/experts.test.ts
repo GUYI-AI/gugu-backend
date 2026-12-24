@@ -162,11 +162,11 @@ describe('experts', () => {
     expect(await signals()).toHaveLength(5)
   }))
 
-  it('every platform expert and team has its texts in English, field for field; an account\'s own has none', async () => fixture(async (f) => {
+  it('every expert the market offers has its texts in English, field for field; an account\'s own has none', async () => fixture(async (f) => {
     type Texts = { name: string; profession: string; description: string; tags: string[]; quick_prompts: string[]; summary: string | null }
     const platform = await as<Texts & { slug: string; localized: Record<string, Texts> }>(f.owner,
       "SELECT slug, name, profession, description, tags, quick_prompts, summary, localized FROM identity.experts WHERE slug ~ '^[a-z0-9]+$' ORDER BY sort_order")
-    expect(platform).toHaveLength(35)
+    expect(platform).toHaveLength(10)
     for (const row of platform) {
       const en = row.localized['en-US']
       expect(Object.keys(row.localized), row.slug).toEqual(['en-US'])
@@ -238,5 +238,23 @@ describe('experts', () => {
     }
     expect(await as(f.stranger, 'SELECT name FROM identity.expert_skills WHERE expert_id = $1', [f.lead])).toEqual([{ name: 'lead-one' }])
   }))
-})
 
+  it('a retired preset leaves the market and the list; the agent carrying it still reads it by id', async () => fixture(async (f) => {
+    await as(f.agent, 'SELECT identity.use_expert($1,$2)', [f.agent, f.outsider])
+    await db.query('UPDATE identity.experts SET retired_at = now() WHERE id = $1', [f.outsider])
+    expect(await readable(f.owner, f.outsider)).toBe(false)
+    const listed = await as<{ id: string }>(f.agent, 'SELECT id FROM identity.experts_as($1)', [f.agent])
+    expect(listed.map((row) => row.id)).toContain(f.lead)
+    expect(listed.map((row) => row.id)).not.toContain(f.outsider)
+    expect(await as(f.agent, 'SELECT expert_id FROM identity.agent_expert_as($1)', [f.agent])).toEqual([{ expert_id: f.outsider }])
+    expect(await as(f.agent, 'SELECT id, body FROM identity.experts_as($1,$2)', [f.agent, [f.outsider]])).toEqual([{ id: f.outsider, body: '# body' }])
+    // Only the platform's are retired: an account deletes its own.
+    const [{ id: own }] = await as<{ id: string }>(f.agent, SAVE, saveArgs(null))
+    await expect(db.query('UPDATE identity.experts SET retired_at = now() WHERE id = $1', [own])).rejects.toMatchObject({ code: '23514' })
+  }))
+
+  it('the market offers ten presets, in this order, and no teams', async () => {
+    const { rows } = await db.query<{ slug: string }>('SELECT slug FROM identity.experts WHERE owner_user_id IS NULL AND retired_at IS NULL ORDER BY sort_order')
+    expect(rows.map((row) => row.slug)).toEqual(['cr', 'ui', 'ppt', 'hz', 'gr', 'mt', 'eq', 'lw', 'lit', 'job'])
+  })
+})
