@@ -75,7 +75,47 @@ On an isolated test stack, use the backend checkout’s `@supabase/supabase-js` 
 
 ## Phone sign-in
 
-New installations have phone sign-in off. Setup always requires a text message code for a phone number, on new and existing installations. To turn phone sign-in on, see [phone number sign-in](self-hosting.md#phone-number-sign-in-optional). Rerunning setup does not remove existing accounts. After upgrading, check **Authentication → Users** (or the `auth.users` table) for phone accounts you do not expect.
+When setup generates `.env`, phone sign-in starts off. A `.env` prepared beforehand keeps the template's `ENABLE_PHONE_SIGNUP=true`. Either way, setup requires a text message code for a phone number. To turn phone sign-in on, see [phone number sign-in](self-hosting.md#phone-number-sign-in-optional).
+
+### Check phone numbers accepted before the upgrade
+
+Do this if your installation was set up before setup required the code. Numbers accepted until then were not checked, yet they show as confirmed, so the confirmation status does not tell them apart. They include numbers added to email accounts. Upgrading does not remove them, change passwords or end sessions.
+
+List the accounts that have a number. Run the commands here in one shell, from the stack directory.
+
+```sh
+key=$(grep '^SERVICE_ROLE_KEY=' .env | cut -d= -f2-)
+port=$(grep '^API_GW_HTTP_PORT=' .env | cut -d= -f2-)
+docker compose exec -T db psql -U postgres -c "select id, phone, email, raw_app_meta_data->>'provider' as signed_up_with, created_at from auth.users where coalesce(phone, '') <> '' order by created_at"
+```
+
+For each account, confirm that the owner of the number is the person who set it up. Being able to receive its codes now is not enough. If you cannot confirm it:
+
+- **Signed up with `phone`:** delete the account. This also removes its sign-ins and bots and cannot be undone, so back up first.
+
+  ```sh
+  curl -X DELETE "http://127.0.0.1:$port/auth/v1/admin/users/ACCOUNT_ID" -H "apikey: $key" -H "Authorization: Bearer $key"
+  ```
+
+- **Signed up with `email`:** remove the number and end the account's sessions.
+
+  ```sh
+  docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 -v id=ACCOUNT_ID <<'SQL'
+  begin;
+  update auth.users set phone = null, phone_confirmed_at = null, phone_change = '', phone_change_token = '' where id = :'id';
+  delete from auth.identities where user_id = :'id' and provider = 'phone';
+  delete from auth.sessions where user_id = :'id';
+  commit;
+  SQL
+  ```
+
+If you keep an account and someone else may know its password, set a new one. This also ends its sessions, and the owner signs in again with a text message code, which needs an SMS provider.
+
+```sh
+curl -X PUT "http://127.0.0.1:$port/auth/v1/admin/users/ACCOUNT_ID" -H "apikey: $key" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d "{\"password\":\"$(openssl rand -hex 24)\"}"
+```
+
+Bots and webhook links of a kept account keep working, so remove any its owner did not create. An access token issued earlier works until it expires (`JWT_EXPIRY`, one hour by default).
 
 ## Interrupted setup
 
