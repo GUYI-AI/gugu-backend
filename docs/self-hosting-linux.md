@@ -73,6 +73,10 @@ On an isolated test stack, use the backend checkout’s `@supabase/supabase-js` 
 2. Read the six-digit code for that address in the private test inbox. With external SMTP, check the actual mailbox instead.
 3. Call [verifyOtp](https://supabase.com/docs/reference/javascript/auth-verifyotp) with the same email, the code and type `email`. Confirm the session with `auth.getUser()` and compare the returned user ID, then call `auth.signOut()`. Keep the code, keys and session out of logs. A local inbox check does not test external delivery.
 
+## Template secrets
+
+A first installation generates every secret. If an existing `.env` still has a value copied from `.env.example` for the database, API, S3, dashboard or encryption keys, setup stops and names the keys without changing the stack. Replace each named value with a new one of the same length, for example from `openssl rand -hex`, and rerun setup. Replace the S3 pair in any client of the Storage S3 endpoint as well.
+
 ## Interrupted setup
 
 - **Port busy.** Before `.env` exists, pass a different port on the command line. After it exists, omit the port flags to keep its values. To change them, update `API_GW_HTTP_PORT`, `GUGU_INBOX_PORT` and the matching URLs there.

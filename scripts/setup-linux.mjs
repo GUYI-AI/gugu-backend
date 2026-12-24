@@ -57,6 +57,13 @@ function validateSettings(text) {
   for (const key of ['POSTGRES_PASSWORD', 'JWT_SECRET', 'ANON_KEY', 'SERVICE_ROLE_KEY']) {
     if (!settings[key] || settings[key] === sample[key]) throw new Error('Initialize the stack with unique keys before installing Gugu')
   }
+  // The template's values are public. An installation keeps its own secrets, so refuse instead of replacing them.
+  const unchanged = ['S3_PROTOCOL_ACCESS_KEY_ID', 'S3_PROTOCOL_ACCESS_KEY_SECRET', 'DASHBOARD_PASSWORD', 'SECRET_KEY_BASE',
+    'REALTIME_DB_ENC_KEY', 'VAULT_ENC_KEY', 'PG_META_CRYPTO_KEY'].filter(key => settings[key] && settings[key] === sample[key])
+  if (unchanged.length) {
+    throw new Error('The stack .env still has the template values for ' + unchanged.join(', ') +
+      '. Replace them with new values of the same length, for example from openssl rand -hex, and rerun setup.')
+  }
   return settings
 }
 if (!existsSync(envFile)) {
