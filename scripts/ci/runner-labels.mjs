@@ -15,7 +15,7 @@ import {pathToFileURL} from 'node:url'
 import {parseDocument} from 'yaml'
 
 export const hosted = 'ubuntu-24.04'
-export const community = 'gugu-supabase-ci'
+export const community = 'gugu-backend-ci'
 // Every other event either can be caused by anyone (an issue, a discussion, a fork, a star) or acts on an outside pull
 // request, and runs the default branch's file with the repository's secrets. A new trigger is admitted here first.
 export const allowedTriggers = ['push', 'pull_request', 'workflow_dispatch', 'schedule', 'workflow_call']
