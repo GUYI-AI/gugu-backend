@@ -55,6 +55,14 @@ async function login() {
   }
   throw Error('No confirmation email')
 }
+async function phoneSignUp(refusal) {
+  const client = createClient(origin, config().VITE_SUPABASE_ANON_KEY, {auth:{autoRefreshToken:false,persistSession:false}})
+  const digits = '1555' + String(Date.now()).slice(-7)
+  const { data, error } = await client.auth.signUp({phone:'+' + digits, password:randomUUID()})
+  assert.equal(data.session, null, 'A phone number must not sign in before its code is checked')
+  assert.match(String(error?.message), refusal)
+  assert.equal(sql(`SELECT count(*) FROM auth.users WHERE phone='${digits}'`), '0')
+}
 async function result(p, stage) {
   const {data,error}=await p
   check(!error, stage + ' failed: ' + error?.code)
@@ -144,6 +152,10 @@ assert.equal(sql("SELECT current_user || ':' || rolsuper::text FROM pg_roles WHE
 assert.equal(sql("SELECT count(*) FROM vault.secrets WHERE name IN ('attachments_gc_url','attachments_gc_key')"),'2')
 assert.equal(sql("SELECT settings->>'file_max_bytes' FROM chat.file_transfer_limits WHERE scope='global'"),'26214400')
 await ready(origin+'/auth/v1/health')
+await phoneSignUp(/Phone signups are disabled/)
+// An installation made before these settings has the template's values. The upgrade below must still ask for a code.
+const envFile = path.join(stack, '.env')
+writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(/^(ENABLE_PHONE_(?:SIGNUP|AUTOCONFIRM))=.*$/gm, '$1=true'))
 const accounts=[]
 try {
   accounts.push(await login())
@@ -171,6 +183,9 @@ try {
     console.log(next, 'preserved the custom limit and client settings and filled the missing limit.')
     await verify(accounts[1])
     await verifyDocuments(accounts[1])
+    await ready(origin+'/auth/v1/health')
+    // Phone sign-in stays on as configured, with no SMS provider to deliver the code.
+    await phoneSignUp(/Unable to get SMS provider/)
     assert.equal(config().VITE_GUGU_FILES_URL, 'https://docs.example.org/files')
     assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT 'another_extension' = ANY(hooks.capabilities())"), 't')
     assert.equal(sql("SELECT 'custom_extension' = ANY(hooks.capabilities())"), 't')

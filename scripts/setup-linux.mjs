@@ -72,6 +72,8 @@ if (!existsSync(envFile)) {
     API_GW_HTTP_PORT: apiPort, GUGU_INBOX_PORT: inboxPort, SUPABASE_PUBLIC_URL: publicUrl,
     API_EXTERNAL_URL: publicUrl + '/auth/v1', SITE_URL: publicUrl,
     SMTP_HOST: 'gugu-inbox', SMTP_PORT: 1025, SMTP_USER: '', SMTP_PASS: '', SMTP_SENDER_NAME: 'Gugu',
+    // Phone sign-in needs an SMS provider, so it starts off. Turning it on is the operator's choice.
+    ENABLE_PHONE_SIGNUP: 'false', ENABLE_PHONE_AUTOCONFIRM: 'false',
   }
   let config = example
   for (const [key, value] of Object.entries(defaults)) {
@@ -113,6 +115,9 @@ ${files}
 ` : ''}  auth:
     container_name: !reset null
     environment:
+      # A phone number always takes a text message code, whatever .env says. The template turns this off,
+      # and existing installations still carry its setting.
+      GOTRUE_SMS_AUTOCONFIRM: "false"
       GOTRUE_MAILER_OTP_LENGTH: "6"
       GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://gugu-templates/otp.html
       GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://gugu-templates/otp.html

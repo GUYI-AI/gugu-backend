@@ -73,6 +73,10 @@ On an isolated test stack, use the backend checkout’s `@supabase/supabase-js` 
 2. Read the six-digit code for that address in the private test inbox. With external SMTP, check the actual mailbox instead.
 3. Call [verifyOtp](https://supabase.com/docs/reference/javascript/auth-verifyotp) with the same email, the code and type `email`. Confirm the session with `auth.getUser()` and compare the returned user ID, then call `auth.signOut()`. Keep the code, keys and session out of logs. A local inbox check does not test external delivery.
 
+## Phone sign-in
+
+New installations have phone sign-in off. Setup always requires a text message code for a phone number, on new and existing installations. To turn phone sign-in on, see [phone number sign-in](self-hosting.md#phone-number-sign-in-optional). Rerunning setup does not remove existing accounts. After upgrading, check **Authentication → Users** (or the `auth.users` table) for phone accounts you do not expect.
+
 ## Interrupted setup
 
 - **Port busy.** Before `.env` exists, pass a different port on the command line. After it exists, omit the port flags to keep its values. To change them, update `API_GW_HTTP_PORT`, `GUGU_INBOX_PORT` and the matching URLs there.
