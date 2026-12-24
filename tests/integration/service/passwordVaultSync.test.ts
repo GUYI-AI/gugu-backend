@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createClient } from '@supabase/supabase-js'
 import { Client } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
 
@@ -265,4 +266,32 @@ it('every write tells the owner\'s devices the new revision on their private eve
   const rows = await hints()
   expect(rows.at(-1)).toMatchObject({ event: 'vault', payload: { revision }, private: true })
   expect(rows.map(row => Number(row.payload.revision))).toEqual([...rows.keys()].map(index => index + 1))
+})
+
+it('a stale write is answered once over the Data API: 409 PT409', async () => {
+  await db.query('ROLLBACK')
+  const endpoint = process.env.GUGU_INTEGRATION_SUPABASE_URL ?? ''
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(endpoint).hostname)) throw new Error('Vault API tests require the fixture API')
+  const options = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }, db: { schema: 'identity' } }
+  const admin = createClient(endpoint, process.env.GUGU_INTEGRATION_SERVICE_ROLE_KEY!, options)
+  const client = createClient(endpoint, process.env.VITE_SUPABASE_ANON_KEY!, options)
+  const email = `${randomUUID()}@vault.invalid`, password = randomUUID()
+  const created = await admin.auth.admin.createUser({ email, password, email_confirm: true })
+  expect(created.error).toBeNull()
+  const user = created.data.user!.id
+  try {
+    const desktop = randomUUID()
+    await device(desktop, user)
+    expect((await client.auth.signInWithPassword({ email, password })).error).toBeNull()
+    expect((await client.rpc('password_vault_initialize', { p_device_id: desktop, p_public_key: key(), p_sealed_key: blob('vk'),
+      p_entry: JSON.parse(await entry(1)) })).error).toBeNull()
+    // PostgREST runs a 40001 again without limit; a stale version never becomes current by running it again.
+    const stale = await client.rpc('password_vault_delete', { p_device_id: desktop, p_item_id: randomUUID(), p_expected_version: 1 })
+      .abortSignal(AbortSignal.timeout(3000))
+    expect({ status: stale.status, code: stale.error?.code, message: stale.error?.message })
+      .toEqual({ status: 409, code: 'PT409', message: 'PASSWORD_VAULT_STALE: item changed' })
+  } finally {
+    await client.auth.signOut()
+    await admin.auth.admin.deleteUser(user)
+  }
 })
