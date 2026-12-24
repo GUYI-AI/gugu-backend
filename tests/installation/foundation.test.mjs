@@ -63,6 +63,14 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
         assert.equal(await check(), true)
       } finally { await db.query('ROLLBACK') }
     })
+    await t.test('every cascade from a message finds its rows by index', async () => {
+      // Without one, each deleted message reads the whole referencing table, and erasing an account outlasts its request.
+      assert.deepEqual(await query(`SELECT c.conrelid::regclass::text AS unindexed FROM pg_constraint c
+        WHERE c.contype='f' AND c.conparentid=0 AND c.confrelid='chat.messages'::regclass AND c.confdeltype IN ('c','n','d')
+          AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=c.conrelid AND i.indisvalid
+            AND i.indkey[0]=c.conkey[1]
+            AND (i.indpred IS NULL OR pg_get_expr(i.indpred,i.indrelid) ~ '^[(][a-z_]+ IS NOT NULL[)]$'))`), [])
+    })
     await t.test('private extension surface, public capabilities and installation limits', () => checkExtensionSurface(query, releases))
     await t.test('the installed backend accepts what 0.3.2 clients publish for a provider directory row', async () => {
       await query(`SELECT identity.assistant_panel_validate('integrations','catalog:amap','${JSON.stringify(releasedDirectoryRow)}'::jsonb)`)
