@@ -193,7 +193,7 @@ describe('inbox pull, messages_view and message row policy: cost bounded by retu
         'reply_to_message_id', 'reply_to_sender_user_id', 'reply_to_sender_name', 'reply_to_content', 'deleted_at', 'deleted_for_user_ids',
         'retracted_at', 'created_at', 'forwarded_from_message_id', 'thread_root_id', 'edited_at', 'is_whisper', 'is_thread_root',
         'client_message_id', 'is_imported_history_root', 'via_app', 'file_item_id', 'file_version', 'sent_by_agent', 'agent_sender', 'file_blob_id',
-        'file_metadata', 'send_group_id', 'send_group_size', 'annotations', 'via_webhook', 'via_webhook_name', 'ev', 'is_sticker'],
+        'file_metadata', 'send_group_id', 'send_group_size', 'annotations', 'via_webhook', 'via_webhook_name', 'ev', 'is_sticker', 'ai_generated'],
     })
   }))
 })
