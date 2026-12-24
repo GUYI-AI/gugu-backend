@@ -84,7 +84,35 @@ On an isolated test stack, use the backend checkout’s `@supabase/supabase-js` 
 
 ## Template secrets
 
-A first installation generates every secret. If an existing `.env` still has a value copied from `.env.example` for the database, API, S3, dashboard or encryption keys, setup stops and names the keys without changing the stack. Replace each named value with a new one of the same length, for example from `openssl rand -hex`, and rerun setup. Replace the S3 pair in any client of the Storage S3 endpoint as well.
+A first installation generates every secret. When you rerun setup, it stops if `.env` still has the template's value for a key below, names the keys and leaves the stack unchanged. The check runs only when setup runs. An installation you have not upgraded still has whatever values it had, so compare them with `.env.example` now.
+
+Set each such key in the stack's `.env` to the output of its command. Keep these lengths: with a longer `REALTIME_DB_ENC_KEY`, for example, Realtime keeps restarting and setup fails.
+
+| Key | Command |
+|---|---|
+| `S3_PROTOCOL_ACCESS_KEY_ID` | `openssl rand -hex 16` |
+| `S3_PROTOCOL_ACCESS_KEY_SECRET` | `openssl rand -hex 32` |
+| `DASHBOARD_PASSWORD` | `openssl rand -hex 16` |
+| `SECRET_KEY_BASE` | `openssl rand -base64 48` |
+| `REALTIME_DB_ENC_KEY` | `openssl rand -hex 8` |
+| `VAULT_ENC_KEY` | `openssl rand -hex 16` |
+| `PG_META_CRYPTO_KEY` | `openssl rand -base64 24` |
+
+Then rerun setup, and:
+
+- Give clients of the Storage S3 endpoint the new pair.
+- If `.env` has no `REALTIME_DB_ENC_KEY`, or an empty one, Compose uses the template's value and setup does not notice. Set it as above.
+- Setup does not recreate the `dashboard` and `pooler` services, so they keep the old values. If you run the dashboard, run `docker compose --profile dashboard up -d --no-deps --force-recreate studio meta` in the stack directory.
+- If you run the pooler, or ran it before, it can no longer read what it stored under the old `VAULT_ENC_KEY`, and connections through it time out. In the stack directory, remove its stored tenant and recreate it. It stores the tenant again when it starts.
+
+  ```sh
+  tenant=$(grep '^POOLER_TENANT_ID=' .env | cut -d= -f2-)
+  docker compose exec -T db psql -U supabase_admin -d _supabase -v ON_ERROR_STOP=1 -v tenant="$tenant" <<'SQL'
+  delete from _supavisor.users where tenant_external_id = :'tenant';
+  delete from _supavisor.tenants where external_id = :'tenant';
+  SQL
+  docker compose --profile pooler up -d --no-deps --force-recreate supavisor
+  ```
 
 ## Connect from other devices
 
