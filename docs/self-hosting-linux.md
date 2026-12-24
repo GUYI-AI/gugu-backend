@@ -82,6 +82,38 @@ On an isolated test stack, use the backend checkout’s `@supabase/supabase-js` 
 - **Missing `.env`.** Setup can generate keys only when `volumes/db/data` is absent or confirmed empty and no other installation markers are present. A partial restore or a directory the installer cannot inspect also stops initialization. Restore the original `.env` for an existing database. Keep its permissions and data intact. For a new installation use a separate stack directory.
 - **"This installation stopped before it completed the first public release."** That installation cannot be continued by a newer source. It never finished, so it holds no usable data: reset the database (a new, empty stack), then run setup again.
 
+## Template secrets
+
+A first installation generates every secret. When you rerun setup, it stops if `.env` still has the template's value for a key below, names the keys and leaves the stack unchanged. The check runs only when setup runs. An installation you have not upgraded still has whatever values it had, so compare them with `.env.example` now.
+
+Set each such key in the stack's `.env` to the output of its command. Keep these lengths: with a longer `REALTIME_DB_ENC_KEY`, for example, Realtime keeps restarting and setup fails.
+
+| Key | Command |
+|---|---|
+| `S3_PROTOCOL_ACCESS_KEY_ID` | `openssl rand -hex 16` |
+| `S3_PROTOCOL_ACCESS_KEY_SECRET` | `openssl rand -hex 32` |
+| `DASHBOARD_PASSWORD` | `openssl rand -hex 16` |
+| `SECRET_KEY_BASE` | `openssl rand -base64 48` |
+| `REALTIME_DB_ENC_KEY` | `openssl rand -hex 8` |
+| `VAULT_ENC_KEY` | `openssl rand -hex 16` |
+| `PG_META_CRYPTO_KEY` | `openssl rand -base64 24` |
+
+Then rerun setup, and:
+
+- Give clients of the Storage S3 endpoint the new pair.
+- If `.env` has no `REALTIME_DB_ENC_KEY`, or an empty one, Compose uses the template's value and setup does not notice. Set it as above.
+- Setup does not recreate the `dashboard` and `pooler` services, so they keep the old values. If you run the dashboard, run `docker compose --profile dashboard up -d --no-deps --force-recreate studio meta` in the stack directory.
+- If you run the pooler, or ran it before, it can no longer read what it stored under the old `VAULT_ENC_KEY`, and connections through it time out. In the stack directory, remove its stored tenant and recreate it. It stores the tenant again when it starts.
+
+  ```sh
+  tenant=$(grep '^POOLER_TENANT_ID=' .env | cut -d= -f2-)
+  docker compose exec -T db psql -U supabase_admin -d _supabase -v ON_ERROR_STOP=1 -v tenant="$tenant" <<'SQL'
+  delete from _supavisor.users where tenant_external_id = :'tenant';
+  delete from _supavisor.tenants where external_id = :'tenant';
+  SQL
+  docker compose --profile pooler up -d --no-deps --force-recreate supavisor
+  ```
+
 ## Connect from other devices
 
 Configure an [HTTPS reverse proxy](https://supabase.com/docs/guides/self-hosting/self-hosted-proxy-https) with WebSocket support to forward the public API to the loopback API port. Keep the other ports private. In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Keep Supabase's email rate limits appropriate for your provider.

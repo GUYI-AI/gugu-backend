@@ -57,6 +57,19 @@ function validateSettings(text) {
   for (const key of ['POSTGRES_PASSWORD', 'JWT_SECRET', 'ANON_KEY', 'SERVICE_ROLE_KEY']) {
     if (!settings[key] || settings[key] === sample[key]) throw new Error('Initialize the stack with unique keys before installing Gugu')
   }
+  // The template's values are public. An installation keeps its own secrets, so refuse instead of replacing them.
+  // The commands of the template's own generate-keys.sh: services refuse to start with some other lengths.
+  const generate = {
+    S3_PROTOCOL_ACCESS_KEY_ID: 'openssl rand -hex 16', S3_PROTOCOL_ACCESS_KEY_SECRET: 'openssl rand -hex 32',
+    DASHBOARD_PASSWORD: 'openssl rand -hex 16', SECRET_KEY_BASE: 'openssl rand -base64 48',
+    REALTIME_DB_ENC_KEY: 'openssl rand -hex 8', VAULT_ENC_KEY: 'openssl rand -hex 16', PG_META_CRYPTO_KEY: 'openssl rand -base64 24',
+  }
+  const unchanged = Object.keys(generate).filter(key => settings[key] && settings[key] === sample[key])
+  if (unchanged.length) {
+    throw new Error('The stack .env still has the template values for ' + unchanged.join(', ') +
+      '. Read "Template secrets" in docs/self-hosting-linux.md, set each key to the output of its command and rerun setup.\n' +
+      unchanged.map(key => `  ${key}: ${generate[key]}`).join('\n'))
+  }
   return settings
 }
 if (!existsSync(envFile)) {
