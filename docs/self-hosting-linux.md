@@ -73,10 +73,6 @@ On an isolated test stack, use the backend checkout’s `@supabase/supabase-js` 
 2. Read the six-digit code for that address in the private test inbox. With external SMTP, check the actual mailbox instead.
 3. Call [verifyOtp](https://supabase.com/docs/reference/javascript/auth-verifyotp) with the same email, the code and type `email`. Confirm the session with `auth.getUser()` and compare the returned user ID, then call `auth.signOut()`. Keep the code, keys and session out of logs. A local inbox check does not test external delivery.
 
-## Template secrets
-
-A first installation generates every secret. If an existing `.env` still has a value copied from `.env.example` for the database, API, S3, dashboard or encryption keys, setup stops and names the keys without changing the stack. Replace each named value with a new one of the same length, for example from `openssl rand -hex`, and rerun setup. Replace the S3 pair in any client of the Storage S3 endpoint as well.
-
 ## Interrupted setup
 
 - **Port busy.** Before `.env` exists, pass a different port on the command line. After it exists, omit the port flags to keep its values. To change them, update `API_GW_HTTP_PORT`, `GUGU_INBOX_PORT` and the matching URLs there.
@@ -85,6 +81,10 @@ A first installation generates every secret. If an existing `.env` still has a v
 - **Key generation stopped.** Normal failure discards the staged settings. If setup reports `.gugu-init` or an original Compose backup, first confirm no installer is running. Keep existing `.env` and data in place. Move the private staging directory and any backup to a private location outside the stack. If publication failed before `.env` was created, restore the saved Compose file as `docker-compose.yml` before retrying. If `.env` exists, keep the matching Compose file and verify the pair before retrying. Never use a staged file as `.env`.
 - **Missing `.env`.** Setup can generate keys only when `volumes/db/data` is absent or confirmed empty and no other installation markers are present. A partial restore or a directory the installer cannot inspect also stops initialization. Restore the original `.env` for an existing database. Keep its permissions and data intact. For a new installation use a separate stack directory.
 - **"This installation stopped before it completed the first public release."** That installation cannot be continued by a newer source. It never finished, so it holds no usable data: reset the database (a new, empty stack), then run setup again.
+
+## Template secrets
+
+A first installation generates every secret. If an existing `.env` still has a value copied from `.env.example` for the database, API, S3, dashboard or encryption keys, setup stops and names the keys without changing the stack. Replace each named value with a new one of the same length, for example from `openssl rand -hex`, and rerun setup. Replace the S3 pair in any client of the Storage S3 endpoint as well.
 
 ## Connect from other devices
 
