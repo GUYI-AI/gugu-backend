@@ -17,7 +17,8 @@ export const later = [
   '20261222170000_whisper_owner_party',
   '20261224030000_whisper_reply_calls_recipient_only',
   '20261224040000_drop_replaced_rollback_tables',
-  '20261224050000_file_transfer_import_lookup']
+  '20261224050000_file_transfer_import_lookup',
+  '20261224110000_remove_group_support']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
