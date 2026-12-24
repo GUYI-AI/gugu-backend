@@ -10,7 +10,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/files-core packages/files-core
 COPY services/files services/files
 # 只装这个包的运行依赖,按根上的锁文件,导出成一个自带 node_modules 的独立目录。
-RUN pnpm --filter @gugu-supabase/files deploy --prod --legacy /out
+RUN pnpm --filter @gugu-backend/files deploy --prod --legacy /out
 
 FROM ${NODE_IMAGE}
 ENV NODE_ENV=production
