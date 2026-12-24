@@ -75,7 +75,7 @@ The installer sets up email sign-in only. To let people sign in with a phone num
 1. In Supabase Auth, turn the phone provider on and configure an SMS provider (or a Send SMS hook).
 2. Set the function secret `SERVER_LOGIN_PHONE_COUNTRY_CODE` to the country code, without `+`, that a number typed without one gets (for example `86`): `supabase secrets set SERVER_LOGIN_PHONE_COUNTRY_CODE=86`. The machine sign-in page then takes a phone number or an email. Unset, it takes email only.
 
-Auth stores a phone account with no email. The machine sign-in flow needs one to mint a session, so the first time such an account signs a machine in, `server-login` gives it the placeholder `u-<user id>@machine.gugu.invalid`. It receives no mail and clients should not show it as the person's email.
+Auth stores a phone account with no email. The machine sign-in flow needs one to mint a session, so the first time such an account signs a machine in, `server-login` gives it a placeholder `u-<random>@machine.gugu.invalid`. It receives no mail and clients should not show it as the person's email.
 
 ## 5. Run the client from source
 

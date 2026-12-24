@@ -19,8 +19,8 @@ afterAll(async () => { await db?.end() })
 /** An account made by Auth's phone sign-in: a confirmed number, stored without the "+", and no email. */
 async function phoneUser(email: string | null = null) {
   const user = randomUUID(), session = randomUUID(), phone = `86139${user.replace(/\D/g, '').padEnd(8, '0').slice(0, 8)}`
-  await db.query(`INSERT INTO auth.users(id,aud,role,phone,phone_confirmed_at,email,email_confirmed_at,created_at)
-    VALUES($1,'authenticated','authenticated',$2,now(),$3::text,CASE WHEN $3::text IS NULL THEN NULL ELSE now() END,now())`, [user, phone, email])
+  await db.query(`INSERT INTO auth.users(id,aud,role,phone,phone_confirmed_at,email,email_confirmed_at,raw_app_meta_data,created_at)
+    VALUES($1,'authenticated','authenticated',$2,now(),$3::text,CASE WHEN $3::text IS NULL THEN NULL ELSE now() END,'{"provider":"phone"}',now())`, [user, phone, email])
   await db.query('INSERT INTO auth.sessions(id,user_id,created_at,updated_at) VALUES($1,$2,now(),now())', [session, user])
   await db.query('UPDATE account_deletion_private.access SET test_only=true,test_user_id=$1', [user])
   return { user, session, phone }
@@ -41,12 +41,17 @@ async function operation(action: string, args: Record<string, string | number | 
 const address = async (user: string) => (await db.query('SELECT account_deletion_private.sign_in_address(u) a FROM auth.users u WHERE id=$1', [user])).rows[0].a
 
 describe('account deletion for an account that signs in with a phone number (20261225010000)', () => {
-  it('takes the confirmed number first, else the confirmed email, else nothing', async () => {
+  it('takes what the account was made with, and never the placeholder', async () => {
     const f = await phoneUser('u-alias@machine.gugu.invalid')
     expect(await address(f.user)).toBe(f.phone)
-    await db.query('UPDATE auth.users SET phone_confirmed_at=NULL, email=$2 WHERE id=$1', [f.user, `${f.user}@Mixed.invalid`])
-    expect(await address(f.user)).toBe(`${f.user}@mixed.invalid`)
-    await db.query('UPDATE auth.users SET email_confirmed_at=NULL WHERE id=$1', [f.user])
+    const email = `${f.user}@Mixed.invalid`
+    await db.query('UPDATE auth.users SET email=$2 WHERE id=$1', [f.user, email])
+    expect(await address(f.user)).toBe(f.phone) // an email attached to a phone account
+    await db.query(`UPDATE auth.users SET raw_app_meta_data='{"provider":"email"}' WHERE id=$1`, [f.user])
+    expect(await address(f.user)).toBe(email.toLowerCase()) // a number attached to an email account
+    await db.query(`UPDATE auth.users SET email='u-alias2@machine.gugu.invalid' WHERE id=$1`, [f.user])
+    expect(await address(f.user)).toBe(f.phone)
+    await db.query('UPDATE auth.users SET phone_confirmed_at=NULL, email_confirmed_at=NULL WHERE id=$1', [f.user])
     expect(await address(f.user)).toBeNull()
     for (const role of ['anon', 'authenticated', 'service_role']) {
       expect((await db.query(`SELECT has_function_privilege($1,'account_deletion_private.sign_in_address(auth.users)','EXECUTE') a`, [role])).rows[0].a).toBe(false)
@@ -65,6 +70,13 @@ describe('account deletion for an account that signs in with a phone number (202
     expect((await legacy('verified', { p_request_id: challenge.p_request_id, p_lease_token: attempt.lease_token })).error).toBe('authorization_expired')
     await db.query('ROLLBACK TO SAVEPOINT changed_number')
     expect((await legacy('verified', { p_request_id: challenge.p_request_id, p_lease_token: attempt.lease_token })).request.state).toBe('processing')
+  })
+
+  it('keeps an email account on its email after a number is attached', async () => {
+    const f = await phoneUser(), email = `${f.user}@kept.invalid`
+    await db.query(`UPDATE auth.users SET raw_app_meta_data='{"provider":"email"}', email=$2, email_confirmed_at=now() WHERE id=$1`, [f.user, email])
+    expect((await legacy('begin', legacyArgs(f, f.phone))).ok).toBe(false)
+    expect((await legacy('begin', legacyArgs(f, email))).ok).toBe(true)
   })
 
   it('registers the device, seals it and sends the code for the operation flow', async () => {

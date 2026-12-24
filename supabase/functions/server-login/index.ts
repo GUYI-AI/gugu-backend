@@ -186,7 +186,9 @@ async function handlePoll(req: Request): Promise<Response> {
       // 手机号账号没有邮箱,而 generate_link 只收邮箱:给它补一个谁也收不到信的地址(只在 auth.users 里)。
       // 放在这里是因为两条批准路(approveAs、SSH 的 grant)都要经过 poll。
       if (user.user && !email && user.user.phone_confirmed_at) {
-        const aliased = await client.auth.admin.updateUserById(row.user_id!, { email: `u-${row.user_id}@machine.gugu.invalid`, email_confirm: true })
+        // 地址用随机数:按账号 id 拼的话,别人能先拿它注册占住。
+        const aliased = await client.auth.admin.updateUserById(row.user_id!, { email: `u-${crypto.randomUUID()}@machine.gugu.invalid`, email_confirm: true })
+        if (aliased.error) log('alias_error', { user_id: row.user_id, http_status: aliased.error.status })
         email = aliased.data.user?.email
       }
       if (userError || !email) {
@@ -404,7 +406,7 @@ async function handlePage(req: Request): Promise<Response> {
 
   // 邮箱,或(开了手机号的部署)带「+区号」的手机号;两者靠 '@' 区分。
   const email = signInAddress(String(form.get('email') ?? ''), countryCode)
-  const byPhone = Boolean(email) && !email.includes('@')
+  const byPhone = Boolean(countryCode && email) && !email.includes('@')
   const emailForm = (error: string) => emailStep(view, userCode, error, Boolean(countryCode))
   const otpBody = byPhone ? { phone: email } : { email }
   if (action === 'send-code') {

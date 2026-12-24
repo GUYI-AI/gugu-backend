@@ -1,13 +1,19 @@
--- Account deletion proves who is asking with the address the person signs in with. An installation that turns Auth's phone
--- sign-in on has accounts with a confirmed phone number and no email: for them that address is the phone number, and every
--- check that compared the email's digest compares the number's. For an account without a confirmed phone nothing changes.
+-- Account deletion proves who is asking with a code sent to an address of theirs. An installation that turns Auth's phone
+-- sign-in on has accounts made with a phone number and no email: for them that address is the number, and every check that
+-- compared the email's digest compares the number's. An account made any other way keeps its email even once a number is
+-- attached to it: attaching one takes only a session, so it must not take over the proof.
 -- Rollback: ops/rollback-sign-in-by-phone.sql
 SET LOCAL lock_timeout = '5s';
 
 CREATE FUNCTION account_deletion_private.sign_in_address(u auth.users) RETURNS text
 LANGUAGE sql STABLE SET search_path = '' AS $$
-    SELECT CASE WHEN u.phone_confirmed_at IS NOT NULL AND u.phone <> '' THEN u.phone
-                WHEN u.email_confirmed_at IS NOT NULL THEN lower(u.email) END
+    -- app_metadata.provider is what the account was made with: Auth sets it once and the user cannot change it.
+    -- The placeholder server-login gives a phone account is not an address anyone reads.
+    SELECT CASE
+        WHEN u.raw_app_meta_data->>'provider' = 'phone' AND u.phone_confirmed_at IS NOT NULL AND u.phone <> '' THEN u.phone
+        WHEN u.email_confirmed_at IS NOT NULL AND u.email NOT LIKE '%@machine.gugu.invalid' THEN lower(u.email)
+        WHEN u.phone_confirmed_at IS NOT NULL AND u.phone <> '' THEN u.phone
+    END
 $$;
 REVOKE ALL ON FUNCTION account_deletion_private.sign_in_address(auth.users) FROM PUBLIC, anon, authenticated, service_role;
 

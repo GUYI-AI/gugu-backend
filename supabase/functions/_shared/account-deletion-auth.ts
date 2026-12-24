@@ -2,7 +2,8 @@ import type { AccountAuth, Caller } from './account-deletion-operation-core.ts';
 
 interface Settings { url: string; anonKey: string; serviceKey: string; fetch?: typeof fetch }
 // The address that proves who is asking, the same one the database compares (account_deletion_private.sign_in_address):
-// the confirmed phone number where the account has one, else its email. A number has no '@'.
+// an account made with a phone number proves by that number, any other by its email, by a number only when it has no
+// email. A number has no '@'.
 const isPhone = (address: string) => !address.includes('@');
 const otpBody = (address: string) => isPhone(address) ? { phone: address } : { email: address };
 export function accountDeletionAuth(settings: Settings): AccountAuth {
@@ -36,7 +37,9 @@ export function accountDeletionAuth(settings: Settings): AccountAuth {
       const found = await call('/auth/v1/user', 'GET', settings.anonKey, token, undefined, 5_000);
       if (found.status >= 500) throw new Error('authentication_unavailable');
       const id = sessionId(token), user = found.data;
-      const address = user?.phone && user.phone_confirmed_at ? user.phone : user?.email_confirmed_at ? user.email : null;
+      const phone = user?.phone_confirmed_at && user.phone ? user.phone : null;
+      const email = user?.email_confirmed_at && user.email && !user.email.endsWith('@machine.gugu.invalid') ? user.email : null;
+      const address = user?.app_metadata?.provider === 'phone' ? phone ?? email : email ?? phone;
       return found.ok && typeof user?.id === 'string' && typeof address === 'string' && address && id
         ? { id: user.id, email: address, sessionId: id } : null;
     },
