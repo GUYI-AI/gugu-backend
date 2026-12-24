@@ -1,5 +1,5 @@
 {
-  "name": "@gugu-supabase/files",
+  "name": "@gugu-backend/files",
   "private": true,
   "description": "工作区文件服务:Hocuspocus + Yjs,一个文件 = chat.workspace_items 一行",
   "type": "module",

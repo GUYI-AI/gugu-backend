@@ -8,9 +8,9 @@ import {parse} from 'yaml'
 import {check, chosenRunner, expressionChoices} from '../../scripts/ci/runner-labels.mjs'
 
 const workflows = fileURLToPath(new URL('../../.github/workflows', import.meta.url))
-const shared = `\${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}`
+const shared = `\${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-backend-ci"]') || 'ubuntu-24.04' }}`
 // Before forks were routed: a fork's own push took the self-hosted label it does not have.
-const unguarded = `\${{ (vars.SB_CI_RUNNER == 'hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON('["self-hosted","gugu-supabase-ci"]') }}`
+const unguarded = `\${{ (vars.SB_CI_RUNNER == 'hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || fromJSON('["self-hosted","gugu-backend-ci"]') }}`
 
 function run(t, text) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'runner-labels-'))
@@ -25,7 +25,7 @@ test('the repository workflows run on the community label or a hosted runner onl
 })
 
 test('the shared expression chooses between the hosted runner and the community label', () => {
-  assert.deepEqual(expressionChoices(shared), [['self-hosted', 'gugu-supabase-ci'], 'ubuntu-24.04'])
+  assert.deepEqual(expressionChoices(shared), [['self-hosted', 'gugu-backend-ci'], 'ubuntu-24.04'])
 })
 
 test('accepts the community label, a hosted runner, the shared expression and a local reusable workflow', t => {
@@ -35,7 +35,7 @@ test('accepts the community label, a hosted runner, the shared expression and a 
   assert.deepEqual(run(t, 'on: push\njobs:\n  a:\n    uses: ./.github/workflows/other.yml\n'), [])
 })
 
-const community = ['self-hosted', 'gugu-supabase-ci']
+const community = ['self-hosted', 'gugu-backend-ci']
 const official = {github: {repository: 'GUYI-AI/gugu-backend', event_name: 'push'}, vars: {}}
 const fork = {github: {repository: 'someone/gugu-backend', event_name: 'push'}, vars: {}}
 const pullRequest = (repository, head) => ({github: {repository, event_name: 'pull_request', event: {pull_request: {head: {repo: {full_name: head}}}}}, vars: {}})
@@ -51,15 +51,15 @@ test('the shared expression takes the self-hosted label only in the official rep
 })
 
 test('refuses a job that would wait in a fork for the self-hosted label', t => {
-  const waits = where => [`ci.yml jobs.a: ${where} would wait for gugu-supabase-ci, which only GUYI-AI/gugu-backend has`]
+  const waits = where => [`ci.yml jobs.a: ${where} would wait for gugu-backend-ci, which only GUYI-AI/gugu-backend has`]
   assert.deepEqual(job(t, unguarded), waits("a fork's own push"))
-  for (const runsOn of ['[self-hosted, gugu-supabase-ci]', `["self-hosted", "gugu-supabase-ci"]`]) assert.deepEqual(job(t, runsOn), waits("a fork's own push"), runsOn)
-  assert.deepEqual(job(t, `\${{ github.repository == 'GUYI-AI/gugu-backend' && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}`), waits('a pull request from another repository'))
+  for (const runsOn of ['[self-hosted, gugu-backend-ci]', `["self-hosted", "gugu-backend-ci"]`]) assert.deepEqual(job(t, runsOn), waits("a fork's own push"), runsOn)
+  assert.deepEqual(job(t, `\${{ github.repository == 'GUYI-AI/gugu-backend' && fromJSON('["self-hosted","gugu-backend-ci"]') || 'ubuntu-24.04' }}`), waits('a pull request from another repository'))
 })
 
 test('refuses organization runners and a bare self-hosted', t => {
   assert.deepEqual(job(t, '[self-hosted, macOS, ARM64, other-repo-ci]'), ['ci.yml jobs.a: label not allowed: macOS, ARM64, other-repo-ci'])
-  assert.deepEqual(job(t, 'self-hosted'), ['ci.yml jobs.a: self-hosted without gugu-supabase-ci'])
+  assert.deepEqual(job(t, 'self-hosted'), ['ci.yml jobs.a: self-hosted without gugu-backend-ci'])
   assert.deepEqual(job(t, `\${{ vars.X == 'hosted' && 'ubuntu-24.04' || 'gugu-ci' }}`), ['ci.yml jobs.a: label not allowed: gugu-ci'])
   assert.deepEqual(job(t, `\${{ fromJSON('["self-hosted","other-repo-ci"]') }}`), ['ci.yml jobs.a: label not allowed: other-repo-ci'])
 })
