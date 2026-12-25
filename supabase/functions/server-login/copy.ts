@@ -121,7 +121,7 @@ export const en: PageCopy = {
   brand: 'Gugu · Server sign-in',
   steps: { check: 'Check machine', email: 'Verify email', phone: 'Verify identity', sms: 'Verify phone', done: 'Done', label: 'Progress' },
   machine: { name: 'Machine', system: 'System', user: 'System user', from: 'Requested from', at: 'Requested at', code: 'Code' },
-  time: { justNow: 'just now', ago: '{n} min ago', left: '{n} min left', over: 'expired' },
+  time: { justNow: 'just now', ago: '{n} min ago', left: 'This code is valid for {n} more min.', over: 'This code has expired.' },
   deny: { button: 'Not me, deny', busy: 'Denying…' },
   warning: `Allow only if you <b>just</b> installed Gugu server or ran <code>gugu-server login</code> on this machine yourself.
 Deny any link or code someone else sent you. Once allowed, this machine can run agents as you and use your credits.`,
@@ -141,8 +141,9 @@ Deny any link or code someone else sent you. Once allowed, this machine can run 
     phoneOrEmail: 'Your Gugu phone number or email',
     send: 'Send code',
     sending: 'Sending…',
-    validFor: (time) => `Code validity: ${time}.`,
-    fifteenMinutes: '15 min',
+    // The time the script fills in is the whole sentence here (`time.left`, `time.over`).
+    validFor: (time) => time,
+    fifteenMinutes: 'This code is valid for 15 min.',
     needEmail: 'Enter your email.',
     needPhoneOrEmail: 'Enter your phone number or email.',
     tooOften: 'Too many requests. Wait a minute and try again.',

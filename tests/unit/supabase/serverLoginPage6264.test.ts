@@ -159,6 +159,12 @@ describe('server-login page language', () => {
     for (const html of pages(zh)) expect(html).toContain('<html lang="zh-CN">')
   })
 
+  it('says how long the code lasts in one sentence, before and after the script fills it in', () => {
+    expect(emailStep(en, view, 'ABCD-EFGH')).toMatch(/<p class="note"><time [^>]*data-left>This code is valid for 15 min\.<\/time><\/p>/)
+    expect([en.time.left, en.time.over]).toEqual(['This code is valid for {n} more min.', 'This code has expired.'])
+    expect(emailStep(zh, view, 'ABCD-EFGH')).toMatch(/短码有效期：<time [^>]*data-left>15 分钟<\/time>。/)
+  })
+
   it('takes the first language of the browser it has, in the order the browser prefers', () => {
     expect(pageCopy('zh-CN,zh;q=0.9,en;q=0.8')).toBe(zh)
     expect(pageCopy('en-US,en;q=0.9,zh-CN;q=0.8')).toBe(en)
