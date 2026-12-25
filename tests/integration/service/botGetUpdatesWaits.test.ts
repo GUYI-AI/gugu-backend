@@ -120,6 +120,29 @@ describe('getUpdates with a timeout over Realtime', () => {
     await poll(bot, { timeout: 1, offset: answer.body.result[0].update_id + 1 })
   })
 
+  it('of a new bot\'s first two waits at the same moment, the second takes the first one\'s place and signals it', async () => {
+    const [bot] = bots, second = new Client({ connectionString: process.env.GUGU_INTEGRATION_DATABASE_URL })
+    const wait = (client: Client, id: string, more = {}) => client.query('SELECT chat.bot_api_call($1,$2,$3) AS r',
+      [bot.token, 'getUpdates', { wait: id, seconds: 20, ...more }]).then(({ rows }) => rows[0].r as Envelope)
+    const signals = async () => (await db.query("SELECT 1 FROM realtime.messages WHERE topic=$1 AND payload->>'bot'=$2", [TOPIC, bot.agent_user_id])).rowCount
+    const a = randomUUID(), b = randomUUID()
+    await second.connect()
+    try {
+      await db.query('DELETE FROM chat.bot_polls WHERE agent_user_id=$1', [bot.agent_user_id])
+      const before = await signals()
+      await db.query('BEGIN')
+      expect(await wait(db, a)).toEqual({ ok: true, result: [] })
+      // The first has not committed: the second finds no wait of it yet, and must not settle that before it has.
+      const later = wait(second, b)
+      await pause(300)
+      await db.query('COMMIT')
+      expect(await later).toEqual({ ok: true, result: [] })
+      expect(await signals()).toBe(before! + 1)
+      expect(await wait(db, a, { again: true })).toMatchObject({ ok: false, error_code: 409 })
+      expect(await wait(db, b, { again: true })).toEqual({ ok: true, result: [] })
+    } finally { await second.end() }
+  })
+
   it('switching the bot off ends its wait at once, with 403', async () => {
     const [, bot] = bots, waiting = poll(bot, { timeout: 20 })
     await pause(700)

@@ -54,7 +54,6 @@ CREATE OR REPLACE FUNCTION chat_private.bot_api_get_updates(p_bot text, p_home t
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
     v_poll chat.bot_polls%ROWTYPE;
-    v_polled boolean;
     v_offset bigint;
     v_limit integer;
     v_chat text;
@@ -71,13 +70,14 @@ BEGIN
     v_offset := NULLIF(p_args->>'offset', '')::bigint;
     v_limit := LEAST(GREATEST(COALESCE(NULLIF(p_args->>'limit', '')::integer, 100), 1), 100);
 
+    -- The row is there before it is locked: of two first calls at once, the second waits here and sees the first's wait.
+    INSERT INTO chat.bot_polls (agent_user_id, polled_at) VALUES (p_bot, now()) ON CONFLICT DO NOTHING;
     SELECT * INTO v_poll FROM chat.bot_polls p WHERE p.agent_user_id = p_bot FOR UPDATE;
-    v_polled := FOUND;
     -- A wait looking again: it still stands only while no later one has taken its place.
     IF v_again AND v_poll.wait_id IS DISTINCT FROM v_wait THEN
         RETURN chat_private.bot_api_error(409, 'Conflict: terminated by other getUpdates request; make sure that only one bot instance is running');
     END IF;
-    IF v_polled AND v_offset > 0 THEN
+    IF v_offset > 0 THEN
         -- In seq order within each chat: a read position stops below a wake still unread.
         FOR v_chat, v_confirmed IN SELECT m.chat_id, m.id FROM chat.messages m
                                     WHERE m.id = ANY (v_poll.returned) AND m.ingest_seq < v_offset ORDER BY m.chat_id, m.seq LOOP
