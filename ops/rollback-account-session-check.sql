@@ -1,0 +1,53 @@
+-- Undo 20261225120000_account_session_check: the functions as before, no request gate unless an extension set its own.
+-- Run in one transaction as postgres, then delete the release's row from gugu_install.releases.
+SET LOCAL lock_timeout = '5s';
+
+DO $gate$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, pg_catalog.unnest(s.setconfig) c
+        WHERE s.setrole = 'authenticator'::regrole AND c = 'pgrst.db_pre_request=identity.request_gate') THEN
+        ALTER ROLE authenticator RESET pgrst.db_pre_request;
+    END IF;
+END $gate$;
+NOTIFY pgrst, 'reload config';
+
+DROP TRIGGER files_sign_in_ended ON auth.sessions;
+DROP TRIGGER files_account_access_changed ON auth.users;
+DROP FUNCTION chat.files_notify_access_change();
+
+CREATE OR REPLACE FUNCTION identity.user_is_live(p_user_id text) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog'
+    AS $_$
+DECLARE owner_id text; item identity.users;
+BEGIN
+  SELECT * INTO item FROM identity.users WHERE id=p_user_id;
+  IF NOT FOUND OR item.removed_at IS NOT NULL THEN RETURN false; END IF;
+  owner_id:=CASE WHEN item.type='agent' THEN item.owner_user_id ELSE item.id END;
+  IF owner_id~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    RETURN hooks.principal_live(owner_id::uuid);
+  END IF;
+  RETURN true;
+END $_$;
+GRANT EXECUTE ON FUNCTION identity.user_is_live(text) TO service_role, gugu_files, authenticated;
+
+CREATE OR REPLACE FUNCTION chat.files_authorize(p_item_id uuid, p_user_id text, p_as_user_id text, p_auth_session text) RETURNS TABLE(chat_id text, epoch integer, content_type text, kind text, actor_id text, actor_name text, team_session_required boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog'
+    AS $_$
+DECLARE actor uuid; policy record;
+BEGIN
+  IF p_user_id!~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN RETURN; END IF;
+  actor:=p_user_id::uuid;
+  SELECT * INTO STRICT policy FROM hooks.file_session(actor, p_auth_session);
+  IF policy.allowed IS NULL OR policy.session_required IS NULL THEN
+    RAISE EXCEPTION 'hooks.file_session must return non-null flags' USING ERRCODE = '22004';
+  END IF;
+  IF NOT policy.allowed THEN RETURN; END IF;
+  RETURN QUERY SELECT f.*, policy.session_required FROM chat.files_authorize(p_item_id,p_user_id,p_as_user_id) f;
+END $_$;
+GRANT EXECUTE ON FUNCTION chat.files_authorize(uuid, text, text, text) TO gugu_files;
+
+DROP FUNCTION identity.request_gate();
+DROP FUNCTION identity.account_session_is_valid(uuid, text);
+DROP FUNCTION identity.account_is_enabled(uuid);
