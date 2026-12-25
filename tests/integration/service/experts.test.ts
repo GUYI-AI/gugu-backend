@@ -323,10 +323,14 @@ describe('experts', () => {
     expect(await refused(f.stranger, SKILLS, [f.agent, id])).toBe('42501')
   }))
 
-  it('an agent removed from the account neither installs, updates nor removes its experts', async () => fixture(async (f) => {
+  it('an agent removed from the account neither reads nor changes its experts', async () => fixture(async (f) => {
     const [{ id }] = await as<{ id: string }>(f.agent, INSTALL, ['ppt', '1.0.0', marketExpert()])
     await db.query('UPDATE identity.users SET removed_at = now() WHERE id = $1', [f.agent])
     expect(await refused(f.agent, 'SELECT identity.remove_expert($1)', [id])).toBe('42501')
+    expect(await refused(f.agent, 'SELECT identity.set_expert_avatar($1,NULL)', [id])).toBe('42501')
+    expect(await readable(f.agent, id)).toBe(false)
+    expect(await readable(f.owner, id)).toBe(true)
+    expect(await as(f.agent, 'SELECT expert_id FROM identity.expert_skills WHERE expert_id = $1', [id])).toEqual([])
     for (const market of ['ppt', 'other']) expect(await refused(f.agent, INSTALL, [market, '1.1.0', marketExpert()])).toBe('42501')
     expect((await db.query('SELECT market_id, market_version, retired_at FROM identity.experts WHERE owner_user_id = $1', [f.owner])).rows)
       .toEqual([{ market_id: 'ppt', market_version: '1.0.0', retired_at: null }])
