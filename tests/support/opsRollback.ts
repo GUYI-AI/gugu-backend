@@ -20,6 +20,8 @@ async function runOpsRollback(db: Database, file: string, execution?: Step['exec
   const source = script(file)
   if (execution === 'standalone') return db.query(source)
   const sql = source.replace(/^COMMIT;$/m, '').replace(/^BEGIN;$/m, '')
+  // The operator runs a rollback after the writes before it committed: run what a commit would, so ALTER TABLE is allowed.
+  await db.query('SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED')
   if (execution === 'once') return db.query(sql)
   // The operator retries a refused all-at-once lock. Never retry another SQL error.
   for (let attempt = 1; ; attempt++) {

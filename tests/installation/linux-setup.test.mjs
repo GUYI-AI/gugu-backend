@@ -208,6 +208,18 @@ test('cached startup, layer IDs and private Docker diagnostics never become imag
   }
 })
 
+test('a refused download is explained in our own words', () => {
+  const reason = line => {
+    const progress = imageProgress({}, assert.fail)
+    for (const each of ['gugu-inbox Error private.example/image', line, 'db Interrupted']) progress.line(each)
+    return progress.failure()
+  }
+  assert.match(reason('Error response from daemon: toomanyrequests: Data limit exceeded'), /^ An image registry refused a download: too many/)
+  assert.match(reason('failed to register layer: write /private: no space left on device'), /^ The disk is full\. [^/]+$/)
+  assert.match(reason('Get "https://private.example/v2/": net/http: TLS handshake timeout'), /^ An image registry could not be reached\. [^/]+$/)
+  assert.equal(reason('Error private'), '')
+})
+
 test('startup diagnosis reports only known service states and numeric exit codes', () => {
   assert.equal(serviceStatus([
     'db|running|healthy|0', 'realtime|restarting||1', 'auth|running|unhealthy|0', 'storage|created||0',
