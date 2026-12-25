@@ -50,7 +50,7 @@ The file service is then started without `FILES_JWKS_URL`. An edge without `SUPA
 
 ## 让客户端打开协作文档
 
-1. 配好上面的数据库角色和验签公钥后，从仓库执行 `pnpm --filter @gugu-supabase/files start`。默认业务端口 18320 和管理端口 18321 都只监听回环。在服务所在机器检查 `http://127.0.0.1:18321/healthz`，确认 `ok`、`db`、`listener` 均为 true。管理端口只供内部使用。
+1. 配好上面的数据库角色和验签公钥后，从仓库执行 `pnpm --filter @gugu-backend/files start`。默认业务端口 18320 和管理端口 18321 都只监听回环。在服务所在机器检查 `http://127.0.0.1:18321/healthz`，确认 `ok`、`db`、`listener` 均为 true。管理端口只供内部使用。
 2. 默认地址为后端地址加 `/files`。在自己的 HTTPS 网关同时转发不带尾斜杠的 `/files` 和以 `/files/` 开头的请求。去掉前缀，保留查询参数、认证和 WebSocket 升级头。客户端连接 `/files` 时上游收到 `/`，读 `/files/<id>` 时上游收到 `/<id>`。避免把 WebSocket 请求重定向到另一条路径。
 3. 若无法在后端同一域名提供这两条路由，可用独立的 HTTPS 地址。将 `VITE_GUGU_FILES_URL` 写入所选后端的客户端构建配置，重新打包桌面端、网页和手机端。桌面端还可以在启动时用 `GUGU_FILES_URL` 覆盖打包值。需要读取文档的 Edge Functions 也要设置 `GUGU_FILES_URL`。填写完整业务根地址，不含文件 ID 或凭据。使用默认地址时无需设置。
 4. 服务可用后，在自己部署的 `hooks.capabilities()` 返回数组中加入 `collab_files`，保留原有能力和权限。用 `SELECT public.capabilities();` 验证。重启客户端，点开群内的文本文件，核对内容并在另一端验证编辑同步。普通附件传输不依赖这项能力。

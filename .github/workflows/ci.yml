@@ -49,7 +49,7 @@ jobs:
   # and outside pull requests off the label.
   # runner-offline.yml cancels the runs waiting on the label when the runner is offline.
   migration-source:
-    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-backend-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       base: ${{ steps.base.outputs.sha }}
@@ -80,7 +80,7 @@ jobs:
         run: node scripts/ci/application-owner-baseline.mjs --snapshot release/production-object-owners.json
   migration-versions:
     needs: migration-source
-    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-backend-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -113,7 +113,7 @@ jobs:
   # a credential gets a `gitleaks:allow` comment or one fingerprint line in .gitleaksignore. It catches a
   # credential committed by mistake; it is no boundary against a pull request, which runs its own copy of this file.
   gitleaks:
-    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-backend-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -152,7 +152,7 @@ jobs:
   unit:
     needs: [migration-source, migration-versions]
     if: always()
-    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-backend-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - name: Require the migration version check to pass
@@ -193,7 +193,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 770d159e459cf31634428fc2660defaf007fe942
+          ref: 6ac6d2ab9f2a3703c2991a4cd734d87075e49a07
           path: .local/first
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -219,7 +219,7 @@ jobs:
           fi
   integration:
     needs: migration-source
-    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-supabase-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.repository == 'GUYI-AI/gugu-backend' && vars.SB_CI_RUNNER != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","gugu-backend-ci"]') || 'ubuntu-24.04' }}
     # The slowest supported runner succeeds in 13-22 minutes; runs there have passed 25 (cut off, true length unknown).
     # Revisit the limit once complete timings exist.
     timeout-minutes: 35

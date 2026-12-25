@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/github-script@v8
         env:
-          LABEL: gugu-supabase-ci
+          LABEL: gugu-backend-ci
         with:
           # The Actions API answers 502 now and then; retry instead of ending the check on one.
           retries: 3
