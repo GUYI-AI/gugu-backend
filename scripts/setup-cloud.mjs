@@ -27,7 +27,12 @@ export async function installCloud({ ref, token }) {
   }
   async function cli(args) {
     try { return await exec(path.join(root, 'node_modules/.bin/supabase'), args, { cwd: root, env: { ...process.env, SUPABASE_ACCESS_TOKEN: token }, maxBuffer: 8 * 1024 * 1024 }) }
-    catch (error) { throw new Error('Supabase CLI ' + args[0] + ' failed (exit ' + (error.code ?? 'unknown') + '); credentials were not printed') }
+    catch (error) {
+      // stderr only: on stdout the CLI prints the project keys.
+      const reason = String(error.stderr ?? '').replaceAll(token, '[redacted]').replace(/\bsbp?_[\w-]+|\beyJ[\w.-]+/g, '[redacted]').trim().slice(-2000)
+      const command = args.slice(0, args.findIndex((arg) => arg.startsWith('--'))).join(' ')
+      throw new Error('Supabase CLI ' + command + ' failed (exit ' + (error.code ?? error.signal ?? 'unknown') + '): ' + (reason || 'it gave no reason'))
+    }
   }
 
   await api('')
@@ -57,8 +62,6 @@ export async function installCloud({ ref, token }) {
   const keys = JSON.parse((await cli(['projects', 'api-keys', '--project-ref', ref, '--output', 'json'])).stdout)
   const anon = keys.find((key) => key.name === 'anon' && typeof key.api_key === 'string')?.api_key
   if (!anon) throw new Error('Project has no supported public anon key; no client configuration was written')
-  const service = keys.find((key) => key.name === 'service_role' && typeof key.api_key === 'string')?.api_key
-  if (!service) throw new Error('Project has no supported server key; attachment GC is not configured')
-  await configureAttachments(query, publicUrl, service)
+  await configureAttachments(query, publicUrl)
   return { publicUrl, anon }
 }

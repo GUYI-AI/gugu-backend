@@ -93,19 +93,19 @@ it('shares the remaining budget with staging and stops when the consumer is revo
   await expect(handleGc(g.deps, 'kick')).rejects.toMatchObject({ status: 503 })
   expect(g.remove).not.toHaveBeenCalled()
 })
-it('configures only the server URL and capability, rejecting omitted or invalid controls', async () => {
+it('configures only the server URL and controls, rejecting omitted or invalid controls', async () => {
   const rpc = vi.fn<AttachmentsDeps['serviceRpc']>(async () => ({ data: { configured: true }, error: null }))
-  await configureAttachmentGc(rpc, 'http://kong:8000/', 'synthetic-service-capability', {
+  await configureAttachmentGc(rpc, 'http://kong:8000/', {
     enabled: false, batch_limit: 5, endpoint: 'https://foreign.invalid', p_key: 'foreign', limit: 500,
   })
   expect(rpc).toHaveBeenCalledExactlyOnceWith('configure_file_blob_gc', {
-    p_endpoint: 'http://kong:8000/functions/v1/attachments/gc', p_key: 'synthetic-service-capability', p_enabled: false, p_batch_limit: 5,
+    p_endpoint: 'http://kong:8000/functions/v1/attachments/gc', p_key: '', p_enabled: false, p_batch_limit: 5,
   })
   for (const body of [{}, { enabled: 'false', batch_limit: 5 }, { enabled: false, batch_limit: 500 }]) {
-    await expect(configureAttachmentGc(rpc, 'http://kong:8000', 'synthetic', body)).rejects.toMatchObject({ status: 400 })
+    await expect(configureAttachmentGc(rpc, 'http://kong:8000', body)).rejects.toMatchObject({ status: 400 })
   }
   rpc.mockResolvedValue({ data: null, error: { message: 'sensitive-fixture-canary' } })
-  await expect(configureAttachmentGc(rpc, 'http://kong:8000', 'synthetic', { enabled: false, batch_limit: 5 }))
+  await expect(configureAttachmentGc(rpc, 'http://kong:8000', { enabled: false, batch_limit: 5 }))
     .rejects.toMatchObject({ message: 'Attachment GC configuration failed' })
 })
 it('retries a failed release once and logs only when both attempts fail', async () => {
