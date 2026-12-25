@@ -12,7 +12,7 @@ export const installReleases = async () => ({ applied: [], versions: ['v1'] })`,
 }
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('/scripts/setup.mjs') && Object.hasOwn(stubs, specifier)) {
+    if (context.parentURL?.endsWith('/scripts/setup-cloud.mjs') && Object.hasOwn(stubs, specifier)) {
       return { url: 'data:text/javascript,' + encodeURIComponent(stubs[specifier]), shortCircuit: true }
     }
     return next(specifier, context)
