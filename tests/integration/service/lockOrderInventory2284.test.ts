@@ -26,7 +26,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 // column's dependencies, what a trigger's WHEN says, function
 // bodies outside the namespaces below, order across events or row-by-row interleaving, an INSERT whose conflict
 // does nothing (its AFTER INSERT row triggers do not fire; the walk takes them), which conversation a line or a row
-// belongs to, a client's direct write to a table, and SQL built at run time and run with
+// belongs to, a client's direct write to a table (its own INSERT of a message has a case of its own), and SQL built at run time and run with
 // EXECUTE (its writes are not seen at all; the column rule says nothing about them).
 // The walk is static and approximate; a hit is read by hand before it is fixed.
 interface Client {
@@ -347,6 +347,24 @@ describe('#2284 lock order inventory', () => {
     expect(found(`IF a THEN ${ROW} ELSE ${LOCK} END IF;`)).toBe(false)
     expect(found(`IF a THEN ${ROW} RETURN; END IF; ${LOCK}`)).toBe(false)
     expect(found(`IF a THEN ${ROW} RETURN QUERY SELECT 1; END IF; ${LOCK}`)).toBe(true)
+  })
+
+  it("a client's own message insert asks for the line first, and its checks on system notices lock nothing", () => {
+    // A direct write is no function: its insert triggers, in firing order, stand for one.
+    const fired = (triggersOf.get('chat.messages') ?? []).filter(t => t.events.includes('I'))
+    const checks = ['chat.messages_take_annotations', 'chat_private.guard_human_dm_message']
+    expect(fired.map(t => t.fn)).toEqual(expect.arrayContaining(checks))
+    for (const check of checks) expect(events(check).filter(e => e.kind !== 'EXIT').map(e => e.trail)).toEqual([])
+    const insert = (triggers: Trigger[]) => {
+      const name = 'sample.client_insert'
+      fns.set(name, { bodies: [`BEGIN ${triggers.map(t => t.conditional ? `IF a THEN PERFORM ${t.fn}(); END IF;` : `PERFORM ${t.fn}();`).join(' ')} END;`], api: true, trigger: false })
+      try { return { first: events(name)[0], found: rowBeforeLine(name) } } finally { fns.delete(name); memo.delete(name) }
+    }
+    const { first, found } = insert(fired)
+    expect(first?.kind).toBe('LINE')
+    expect(found).toBeNull()
+    // Without the trigger that takes the line, the same walk finds the reversed order.
+    expect(insert(fired.filter(t => t.fn !== 'chat.lock_message_line')).found).not.toBeNull()
   })
 
   it('no API function locks a row a message insert locks before the conversation line', () => {
