@@ -27,9 +27,9 @@ export const later = [
   '20261225080000_resolve_reads_one_snapshot',
   '20261225081000_phone_sign_in_and_terms_consent_removed',
   '20261225083000_number_changes_together',
-  '20261225090000_messages_sender_chat_index',
-  '20261225090100_agent_rows_follow_conversations',
-  '20261225093000_document_lease_key']
+  '20261225093000_document_lease_key',
+  '20261225095000_messages_sender_chat_index',
+  '20261225095100_agent_rows_follow_conversations']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`

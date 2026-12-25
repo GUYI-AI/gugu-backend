@@ -2,11 +2,12 @@
 -- a request links it to. Rows of people are unchanged.
 --
 -- The policy only names identity.agent_visible, so a later change to the rule replaces the function and leaves the
--- policy alone. On Supabase a policy statement locks 24 tables of Auth, Storage and Realtime as well as its own table.
--- lock_timeout is therefore below deadlock_timeout (1 s): when the locks are not free, this release fails with 55P03 and
--- changes nothing, and no sign-in is chosen as a deadlock victim. Run the installer again when that happens.
+-- policy alone. On Supabase a policy statement locks 23 tables of Auth, Storage and Realtime as well as its own table,
+-- and requests lock some of them in another order. So a try gives up quickly and lets them pass: it waits 40 ms at most
+-- for each table, 0.96 s for all 24. At most 10 tries, 0.2 to 0.5 s apart. After the last one the release fails with
+-- 55P03 and changes nothing: run the installer again.
 -- Rollback: ops/rollback-agent-rows-follow-conversations.sql
-SET LOCAL lock_timeout = '200ms';
+SET LOCAL lock_timeout = '40ms';
 
 CREATE FUNCTION identity.agent_visible(p_agent_user_id text)
 RETURNS boolean
@@ -42,5 +43,16 @@ $$;
 REVOKE ALL ON FUNCTION identity.agent_visible(text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION identity.agent_visible(text) TO authenticated;
 
-ALTER POLICY users_select_all ON identity.users
-    USING (type <> 'agent' OR owner_user_id = (SELECT auth.uid()::text) OR identity.agent_visible(id));
+DO $policy$
+BEGIN
+    FOR try IN 1..10 LOOP
+        BEGIN
+            ALTER POLICY users_select_all ON identity.users
+                USING (type <> 'agent' OR owner_user_id = (SELECT auth.uid()::text) OR identity.agent_visible(id));
+            RETURN;
+        EXCEPTION WHEN lock_not_available THEN
+            IF try = 10 THEN RAISE; END IF;
+        END;
+        PERFORM pg_catalog.pg_sleep(0.2 + pg_catalog.random() * 0.3);
+    END LOOP;
+END $policy$;
