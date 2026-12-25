@@ -68,8 +68,25 @@ UPDATE gugu_install.releases SET digest='${foundationDigest}' WHERE version='fou
 COMMIT;`)
 }
 
-/** query runs a complete SQL request on one connection. */
-export async function installFoundation(query) {
+// @@@one-search-partition - the foundation gives message search eight partitions, for a server with many groups. Each has a
+// PGroonga index that takes about 55 MB from its first message, so a few messages in many groups fill a small database.
+// While the table is new and empty, one partition takes their place. The parent gives it the same columns and indexes.
+const oneSearchPartition = `DO $partitions$
+DECLARE p regclass;
+BEGIN
+  FOR p IN SELECT inhrelid::regclass FROM pg_inherits WHERE inhparent = 'chat.message_search_docs'::regclass LOOP
+    EXECUTE 'DROP TABLE ' || p;
+  END LOOP;
+  CREATE TABLE chat.message_search_docs_0 PARTITION OF chat.message_search_docs FOR VALUES WITH (modulus 1, remainder 0);
+  GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE chat.message_search_docs_0 TO service_role;
+END $partitions$;`
+
+/**
+ * query runs a complete SQL request on one connection. searchPartitions (8 or 1) is chosen here once, for a new
+ * installation; an installed database keeps what it has.
+ */
+export async function installFoundation(query, { searchPartitions = 8 } = {}) {
+  if (![1, 8].includes(searchPartitions)) throw new Error('Message search has 1 or 8 partitions')
   const [state] = await query(`SELECT current_setting('server_version_num')::integer AS version,
     to_regnamespace('identity') IS NOT NULL AS has_identity,
     to_regnamespace('billing') IS NOT NULL AS has_billing,
@@ -97,12 +114,15 @@ DO $fresh$ BEGIN
   END IF;
 END $fresh$;
 ${foundationSql}
+${searchPartitions === 1 ? oneSearchPartition : ''}
 CREATE TABLE gugu_install.releases(version text PRIMARY KEY,digest text NOT NULL,installed_at timestamptz NOT NULL DEFAULT now());
 REVOKE ALL ON gugu_install.releases FROM PUBLIC,anon,authenticated;
 INSERT INTO gugu_install.releases(version,digest) VALUES('foundation-v1','${foundationDigest}');
 COMMIT;`)
   const [result] = await query("SELECT digest FROM gugu_install.releases WHERE version='foundation-v1'", true)
   if (result?.digest !== foundationDigest) throw new Error('Foundation installation could not be verified')
+  // PGroonga keeps the files of a dropped index until it is asked to clean up.
+  if (searchPartitions === 1) await query('SELECT extensions.pgroonga_vacuum()')
   return { installed: true, digest: foundationDigest }
 }
 
