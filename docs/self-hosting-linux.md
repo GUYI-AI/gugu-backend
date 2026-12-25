@@ -75,7 +75,7 @@ On an isolated test stack, use the backend checkout’s `@supabase/supabase-js` 
 
 ## Phone sign-in
 
-When setup generates `.env`, phone sign-in starts off. A `.env` prepared beforehand keeps the template's `ENABLE_PHONE_SIGNUP=true`. Either way, setup requires a text message code for a phone number. To turn phone sign-in on, see [phone number sign-in](self-hosting.md#phone-number-sign-in-optional).
+When setup generates `.env`, phone sign-in starts off. A `.env` prepared beforehand keeps the template's `ENABLE_PHONE_SIGNUP=true`. Either way, setup requires a text message code for a phone number.
 
 ### Check phone numbers accepted before the upgrade
 

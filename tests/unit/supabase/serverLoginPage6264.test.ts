@@ -8,7 +8,6 @@ import {
   normalizeUserCode,
   otpStep,
   requestState,
-  signInAddress,
   type LoginView,
 } from '../../../supabase/functions/server-login/page'
 import { en, pageCopy, zh } from '../../../supabase/functions/server-login/copy'
@@ -107,44 +106,16 @@ describe('server-login 请求此刻在哪一步(确认页与咕咕 App 共用)',
   })
 })
 
-describe('server-login where phone sign-in is on', () => {
-  it('reads what was typed as an email or a phone number with its country code', () => {
-    expect(signInAddress(' Me@X.y ', '86')).toBe('me@x.y')
-    expect(signInAddress('138 0013-8000', '86')).toBe('+8613800138000')
-    expect(signInAddress('+852 6123 4567', '86')).toBe('+85261234567')
-    for (const typed of ['', 'alice', '12345', '+86 abc']) expect(signInAddress(typed, '86')).toBe('')
-  })
-
-  it('takes email only where it is off, exactly as typed', () => {
-    expect(signInAddress(' 13800138000 ', '')).toBe('13800138000')
-    expect(emailStep(zh, view, 'ABCD-EFGH')).toContain('type="email"')
-    expect(emailStep(zh, view, 'ABCD-EFGH')).not.toContain('手机号')
-  })
-
-  it('asks for either, and speaks of the text message once a number was used', () => {
-    const first = emailStep(zh, view, 'ABCD-EFGH', undefined, true)
-    expect(first).toContain('你的咕咕登录手机号或邮箱')
-    expect(first).toContain('type="text"')
-    const second = otpStep(zh, view, 'ABCD-EFGH', '+8613800138000', { resent: true })
-    expect(second).toContain('aria-current="step"><span>2</span>短信验证')
-    expect(second).toContain('输入短信里的验证码')
-    expect(second).toContain('最新的那条短信')
-    expect(second).toContain('换一个手机号')
-  })
-})
-
 describe('server-login page language', () => {
   const pages = (copy: typeof zh) => {
     const total = { limit: 'total', used: 3, max: 3 } as const
     const tunnel = { limit: 'tunnel', used: 3, max: 3 } as const
     return [
       codeEntryStep(copy), codeEntryStep(copy, 'x', copy.codeEntry.notFound), codeEntryStep(copy, '', copy.codeEntry.gone),
-      ...[false, true].flatMap((phone) => [
-        emailStep(copy, view, 'ABCD-EFGH', copy.signIn.notSent(phone), phone),
-        otpStep(copy, view, 'ABCD-EFGH', phone ? '+8613800138000' : 'me@x.y', { resent: true, error: copy.otp.wrong(phone) }),
-      ]),
+      emailStep(copy, view, 'ABCD-EFGH', copy.signIn.notSent),
+      otpStep(copy, view, 'ABCD-EFGH', 'me@x.y', { resent: true, error: copy.otp.wrong }),
       otpStep(copy, { ...view, machine: {} }, 'ABCD-EFGH', 'me@x.y', { error: copy.signIn.tooOften }),
-      emailStep(copy, view, 'ABCD-EFGH', copy.signIn.needEmail), emailStep(copy, view, 'ABCD-EFGH', copy.signIn.needPhoneOrEmail),
+      emailStep(copy, view, 'ABCD-EFGH', copy.signIn.needEmail),
       ...(['approved', 'alreadyApproved', 'denied', 'expired', 'failed', 'error', 'machineLimit'] as const).map((kind) => finalPage(copy, kind)),
       finalPage(copy, 'machineLimit', 'gpu-01', total), finalPage(copy, 'machineLimit', 'gpu-01', tunnel),
     ]

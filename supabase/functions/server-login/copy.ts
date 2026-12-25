@@ -8,7 +8,7 @@ export type PageCopy = {
   htmlLang: string
   siteName: string
   brand: string
-  steps: { check: string; email: string; phone: string; sms: string; done: string; label: string }
+  steps: { check: string; email: string; done: string; label: string }
   machine: { name: string; system: string; user: string; from: string; at: string; code: string }
   /** Read by the script in the page; `{n}` is a number of minutes. */
   time: { justNow: string; ago: string; left: string; over: string }
@@ -17,14 +17,14 @@ export type PageCopy = {
   warning: string
   codeEntry: { title: string; heading: string; /** HTML. */ body: string; label: string; next: string; notFound: string; gone: string }
   signIn: {
-    title: string; heading: string; email: string; phoneOrEmail: string; send: string; sending: string
+    title: string; heading: string; email: string; send: string; sending: string
     validFor: (time: string) => string; fifteenMinutes: string
-    needEmail: string; needPhoneOrEmail: string; tooOften: string; notSent: (phone: boolean) => string
+    needEmail: string; tooOften: string; notSent: string
   }
   otp: {
-    heading: (phone: boolean) => string; sentTo: (address: string) => string; resent: (phone: boolean) => string
+    heading: string; sentTo: (address: string) => string; resent: string
     label: string; allow: (host: string) => string; allowing: string; thisMachine: string
-    resend: string; change: (phone: boolean) => string; wrong: (phone: boolean) => string
+    resend: string; change: string; wrong: string
   }
   machineLimit: (refusal: MachineLimitRefusal | null | undefined) => string
   thisServer: string
@@ -39,7 +39,7 @@ export const zh: PageCopy = {
   htmlLang: 'zh-CN',
   siteName: '咕咕',
   brand: '咕咕 · 服务器登录',
-  steps: { check: '核对机器', email: '邮箱验证', phone: '身份验证', sms: '短信验证', done: '完成', label: '进度' },
+  steps: { check: '核对机器', email: '邮箱验证', done: '完成', label: '进度' },
   machine: { name: '机器名', system: '系统', user: '系统用户', from: '从这个地址发起', at: '发起时间', code: '短码' },
   time: { justNow: '刚刚', ago: '{n} 分钟前', left: '还剩 {n} 分钟', over: '已过期' },
   deny: { button: '不是我发起的，拒绝', busy: '正在拒绝…' },
@@ -58,27 +58,25 @@ export const zh: PageCopy = {
     title: '允许一台服务器登录',
     heading: '一台服务器请求登录你的咕咕账号',
     email: '你的咕咕登录邮箱',
-    phoneOrEmail: '你的咕咕登录手机号或邮箱',
     send: '发送验证码',
     sending: '正在发送…',
     validFor: (time) => `短码有效期：${time}。`,
     fifteenMinutes: '15 分钟',
     needEmail: '请填写邮箱。',
-    needPhoneOrEmail: '请填写手机号或邮箱。',
     tooOften: '发送太频繁，请稍等一分钟再试。',
-    notSent: (phone) => `验证码没发出去：这个${phone ? '手机号' : '邮箱'}可能还没有咕咕账号。`,
+    notSent: '验证码没发出去：这个邮箱可能还没有咕咕账号。',
   },
   otp: {
-    heading: (phone) => `输入${phone ? '短信' : '邮箱'}里的验证码`,
+    heading: '输入邮箱里的验证码',
     sentTo: (address) => `验证码已发到 ${address}。`,
-    resent: (phone) => `已重新发送，请查收最新的那${phone ? '条短信' : '封邮件'}。`,
+    resent: '已重新发送，请查收最新的那封邮件。',
     label: '验证码',
     allow: (host) => `允许 ${host} 登录`,
     allowing: '正在确认…',
     thisMachine: '这台机器',
     resend: '没收到？重新发送',
-    change: (phone) => `换一个${phone ? '手机号' : '邮箱'}`,
-    wrong: (phone) => `验证码不对或已过期。检查最新那${phone ? '条短信' : '封邮件'}，或点「没收到？重新发送」。`,
+    change: '换一个邮箱',
+    wrong: '验证码不对或已过期。检查最新那封邮件，或点「没收到？重新发送」。',
   },
   // 与客户端 packages/core/src/cloud/machineLimit.ts 同一套措辞。
   machineLimit: (refusal) => {
@@ -119,7 +117,7 @@ export const en: PageCopy = {
   htmlLang: 'en',
   siteName: 'Gugu',
   brand: 'Gugu · Server sign-in',
-  steps: { check: 'Check machine', email: 'Verify email', phone: 'Verify identity', sms: 'Verify phone', done: 'Done', label: 'Progress' },
+  steps: { check: 'Check machine', email: 'Verify email', done: 'Done', label: 'Progress' },
   machine: { name: 'Machine', system: 'System', user: 'System user', from: 'Requested from', at: 'Requested at', code: 'Code' },
   time: { justNow: 'just now', ago: '{n} min ago', left: 'This code is valid for {n} more min.', over: 'This code has expired.' },
   deny: { button: 'Not me, deny', busy: 'Denying…' },
@@ -138,28 +136,26 @@ Deny any link or code someone else sent you. Once allowed, this machine can run 
     title: 'Allow a server to sign in',
     heading: 'A server wants to sign in to your Gugu account',
     email: 'Your Gugu email',
-    phoneOrEmail: 'Your Gugu phone number or email',
     send: 'Send code',
     sending: 'Sending…',
     // The time the script fills in is the whole sentence here (`time.left`, `time.over`).
     validFor: (time) => time,
     fifteenMinutes: 'This code is valid for 15 min.',
     needEmail: 'Enter your email.',
-    needPhoneOrEmail: 'Enter your phone number or email.',
     tooOften: 'Too many requests. Wait a minute and try again.',
-    notSent: (phone) => `The code was not sent. This ${phone ? 'phone number' : 'email'} may not have a Gugu account.`,
+    notSent: 'The code was not sent. This email may not have a Gugu account.',
   },
   otp: {
-    heading: (phone) => `Enter the code from your ${phone ? 'text message' : 'email'}`,
+    heading: 'Enter the code from your email',
     sentTo: (address) => `A verification code was sent to ${address}.`,
-    resent: (phone) => `Sent again. Use the code in the latest ${phone ? 'text message' : 'email'}.`,
+    resent: 'Sent again. Use the code in the latest email.',
     label: 'Verification code',
     allow: (host) => `Allow ${host}`,
     allowing: 'Confirming…',
     thisMachine: 'this machine',
     resend: 'Didn’t get it? Send again',
-    change: (phone) => `Use another ${phone ? 'phone number' : 'email'}`,
-    wrong: (phone) => `The code is wrong or expired. Check the latest ${phone ? 'text message' : 'email'}, or send it again.`,
+    change: 'Use another email',
+    wrong: 'The code is wrong or expired. Check the latest email, or send it again.',
   },
   machineLimit: (refusal) => {
     if (refusal?.limit === 'tunnel') {
