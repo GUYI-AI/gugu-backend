@@ -151,6 +151,22 @@ describe('adding an agent', () => {
     await report(ids.ann, ids.a2, true)
     expect(await call(ids.ann, CHECK, [ids.group, [ids.a2], ids.ann])).toMatchObject({ answer: 'confirm', own_agents: [{ id: ids.a1 }] })
   })
+  it("counts an agent the person cannot see: another member's, awaiting approval", async () => {
+    await seat(ids.cat)
+    await asServer(async () => {
+      await database.query('UPDATE chat.chats SET agent_join_approval = true, creator_user_id = $2 WHERE id = $1', [ids.group, ids.ben])
+      await database.query(`UPDATE chat.chat_members SET role='member' WHERE chat_id=$1`, [ids.group])
+      await database.query(`INSERT INTO chat.chat_members (chat_id,user_id,role) VALUES ($1,$2,'owner')`, [ids.group, ids.ben])
+    })
+    await report(ids.ann, ids.a1, true)
+    expect(await call(ids.ann, CHECK, [ids.group, [ids.a1], ids.ann])).toEqual({ answer: 'allow' })
+    expect(await call(ids.cat, ADD_OLD, [ids.group, ids.c1, ids.cat])).toMatchObject({ status: 'pending_approval' })
+    // identity.users leaves out the rows of agents the caller may not read, without an error.
+    expect(await call(ids.ann, '(SELECT count(*)::int FROM identity.users WHERE id = $1)', [ids.c1])).toBe(0)
+    expect(await call(ids.ann, CHECK, [ids.group, [ids.a1], ids.ann])).toEqual({ answer: 'confirm', own_agents: [], others_agents: true })
+    expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
+    expect(await call(ids.ann, ADD, [ids.group, ids.a1, ids.ann, true])).toMatchObject({ status: 'pending_approval' })
+  })
   it('judges a topic by its source group', async () => {
     await seat(ids.ben)
     const topic = randomUUID()

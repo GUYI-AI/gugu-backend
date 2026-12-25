@@ -21,6 +21,14 @@ const view: LoginView = {
 }
 
 describe('server-login 确认页', () => {
+  // The command is `gugu-server` or `gugu-server-beta`, by the server's channel. The terminal prints the right one.
+  it('names no command', () => {
+    for (const copy of [zh, en]) {
+      const said = [copy.warning, copy.codeEntry.body, copy.final.expired.body, copy.final.failed.body, copy.final.machineLimit('box', '').body]
+      expect(said.filter((text) => /gugu-server|<code>/.test(text))).toEqual([])
+    }
+  })
+
   it('短码容忍大小写、空格、横线', () => {
     expect(normalizeUserCode(' abcd efgh ')).toBe('ABCD-EFGH')
     expect(normalizeUserCode('ABCD-EFG')).toBe('')
@@ -66,7 +74,7 @@ describe('server-login 确认页', () => {
     expect(finalPage(zh, 'approved', 'gpu-01')).toContain('gpu-01 会在几秒内完成登录')
     expect(finalPage(zh, 'approved', 'gpu-01')).toContain('aria-current="step"><span>3</span>完成')
     expect(finalPage(zh, 'denied')).toContain('那台机器不会登上你的账号')
-    expect(finalPage(zh, 'expired')).toContain('<code>gugu-server login</code>')
+    expect(finalPage(zh, 'expired')).toContain('回到服务器终端，按里面的提示重新登录')
   })
 
   it('机器上限:只在碰到时说,说清是哪条上限、用了几台、下一步去哪', () => {
@@ -142,5 +150,13 @@ describe('server-login page language', () => {
     expect(pageCopy('en;q=0.5, zh-TW;q=0.9')).toBe(zh)
     expect(pageCopy('fr-FR,fr;q=0.9,zh;q=0.4')).toBe(zh)
     for (const other of ['fr-FR,fr;q=0.9', '*', '', null]) expect(pageCopy(other)).toBe(en)
+  })
+
+  it('styles the title of a page that could not go on as a title, not as the caution box', () => {
+    for (const kind of ['expired', 'failed', 'machineLimit'] as const) {
+      const shown = finalPage(en, kind, 'box')
+      expect(shown).toContain('<h1 class="warn">')
+      expect(shown).not.toMatch(/(^|[}\s,])\.warn\{/m)
+    }
   })
 })
