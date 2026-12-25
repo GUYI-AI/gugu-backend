@@ -28,7 +28,8 @@ export const later = [
   '20261225081000_phone_sign_in_and_terms_consent_removed',
   '20261225083000_number_changes_together',
   '20261225093000_document_lease_key', // Two release names, not a key and its value. gitleaks:allow
-  '20261225100000_attachment_gc_key',
+  '20261225100000_attachment_gc_key', // As above. gitleaks:allow
+  '20261225101000_expert_market',
   '20261225102000_provision_without_command_key',
   '20261225102100_erasure_while_others_send']
 
