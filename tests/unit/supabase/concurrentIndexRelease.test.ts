@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { installReleases, releaseFromFile, releases } from '../../../scripts/foundation.mjs'
 
-// No published release builds an index concurrently now; this one stands for the next.
+// Stands for the next release that builds an index concurrently.
 const index = releaseFromFile('20980101000000_probe_concurrent.sql',
   '-- gugu:transaction off\nCREATE INDEX CONCURRENTLY IF NOT EXISTS probe_idx ON chat.messages (id);\n')
 releases.push(index)
