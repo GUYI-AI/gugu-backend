@@ -59,7 +59,8 @@ BEGIN
   IF owner_id~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
     -- A banned or deleted account is not live, nor are its agents. An identity with no sign-in account has nothing to
     -- ban: removed_at alone decides it.
-    IF NOT identity.account_is_enabled(owner_id::uuid) AND EXISTS (SELECT 1 FROM auth.users u WHERE u.id=owner_id::uuid) THEN
+    -- Asked here in full: this runs once per row, and a call to account_is_enabled cannot be inlined.
+    IF EXISTS (SELECT 1 FROM auth.users u WHERE u.id=owner_id::uuid AND (u.deleted_at IS NOT NULL OR u.banned_until>now())) THEN
       RETURN false;
     END IF;
     RETURN hooks.principal_live(owner_id::uuid);
