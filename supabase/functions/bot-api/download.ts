@@ -26,7 +26,7 @@ export function botFiles(deps: {
       fetch: (input) => deps.fetch(input),
       documentNow: documentNowVia(filesServiceUrl((key) => key === 'SUPABASE_URL' ? url : env(key)),
         `Bearer ${env('SUPABASE_SERVICE_ROLE_KEY')}`, bot),
-      legacyDocumentLink: legacyDocumentLinkVia((key) => key === 'SUPABASE_URL' ? url : env(key)),
+      legacyDocumentLink: legacyDocumentLinkVia((key) => key === 'SUPABASE_URL' ? url : env(key), serviceRpc),
     }
     await documentsAsInstalled(read, deps.capabilities)
     return read

@@ -28,6 +28,7 @@ import { AuthUnavailable, bearerUser } from '../_shared/bearer-user.ts'
 import { magiclinkMinter } from '../_shared/magiclink.ts'
 import { logDbCode } from '../_shared/log-db-code.ts'
 import { logErrorType } from '../_shared/log-error-type.ts'
+import { publishableKey, secretKey } from '../_shared/project-keys.ts'
 import { pageCopy, type PageCopy } from './copy.ts'
 import {
   codeEntryStep,
@@ -45,8 +46,8 @@ const POLL_INTERVAL_SECONDS = 5
 const USER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // 去掉 0/O/1/I,念得出、抄得对
 
 const supabaseUrl = () => Deno.env.get('SUPABASE_URL')!
-const serviceKey = () => Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-const anonKey = () => Deno.env.get('SUPABASE_ANON_KEY')!
+const serviceKey = () => secretKey((name) => Deno.env.get(name))
+const anonKey = () => publishableKey((name) => Deno.env.get(name))
 const admin = () => createClient(supabaseUrl(), serviceKey(), { auth: { persistSession: false } })
 
 function randomUserCode(): string {

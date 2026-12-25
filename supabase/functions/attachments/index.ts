@@ -28,8 +28,9 @@ import { handleUsageImport,handleStorageInventory,handleFileResolve,handleSignFo
 import { handleProjectFiles } from '../_shared/project-file-transfer-core.ts'
 import { configureAttachmentGc } from '../_shared/attachment-gc-config.ts'
 import { handleDocumentImport, WORKSPACE_TEXT_MAX_BYTES, workspaceTextKind } from '../_shared/document-import-core.ts'
-import { documentTextResponse, legacyDocumentLeaseKey, readDocumentLease } from '../_shared/legacy-document-lease.ts'
+import { documentTextResponse, workerDocumentLeaseKey, readDocumentLease } from '../_shared/legacy-document-lease.ts'
 import { documentNowVia, documentsAsInstalled as documentsOf, filesServiceUrl, legacyDocumentLinkVia } from '../_shared/document-service.ts'
+import { publishableKey, secretKey } from '../_shared/project-keys.ts'
 
 const env = (key: string): string => Deno.env.get(key)?.trim() ?? ''
 
@@ -46,7 +47,7 @@ const BUCKET_READS: BucketReads = new Map()
 
 /** Without the document service, documents are read-only and read from their row (document-service.ts). */
 const documentsAsInstalled = (deps: AttachmentsDeps) => documentsOf(deps, async () =>
-  await createClient(env('SUPABASE_URL'), env('SUPABASE_ANON_KEY'), { auth: { persistSession: false, autoRefreshToken: false } }).rpc('capabilities'))
+  await createClient(env('SUPABASE_URL'), publishableKey(env), { auth: { persistSession: false, autoRefreshToken: false } }).rpc('capabilities'))
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { ...CORS, 'content-type': 'application/json', 'cache-control': 'no-store' } })
@@ -68,8 +69,6 @@ type RequestTiming = {
 function elapsedMs(startedAt: number): number {
   return Math.round(performance.now() - startedAt)
 }
-
-const REQUIRED = ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY']
 
 // Only operation names handled here or by handleProjectFiles may reach the logger.
 const LOGGED_ROUTES = new Set([
@@ -93,18 +92,18 @@ function sameSecret(a: string, b: string): boolean {
 
 function depsFor(authorization: string, storage: AttachmentStorageConfig, timing: RequestTiming): AttachmentsDeps {
   const url = env('SUPABASE_URL')
-  const asUser = createClient(url, env('SUPABASE_ANON_KEY'), {
+  const asUser = createClient(url, publishableKey(env), {
     db: { schema: 'chat' },
     global: { headers: { Authorization: authorization } },
     auth: { persistSession: false, autoRefreshToken: false },
   })
-  const asService = createClient(url, env('SUPABASE_SERVICE_ROLE_KEY'), { db: { schema: 'chat' }, auth: { persistSession: false } })
+  const asService = createClient(url, secretKey(env), { db: { schema: 'chat' }, auth: { persistSession: false } })
   const signStorage=storageSigner(asService,url,env,'public')
   const files = filesServiceUrl(env)
   const documentNow = documentNowVia(files, authorization)
   return {
     // @@@legacy-shim: a released client's link to a text document's text (`document-text` below).
-    legacyDocumentLink: legacyDocumentLinkVia(env),
+    legacyDocumentLink: legacyDocumentLinkVia(env, async (fn, args) => await asService.rpc(fn, args)),
     documentReplacement: async (item, actor, body) => {
       const response = await fetch(`${files}/${item}/replace`, { method: 'POST',
         headers: { Authorization: authorization, 'X-Gugu-As-Agent': actor, 'content-type': 'application/json' },
@@ -160,11 +159,11 @@ function depsFor(authorization: string, storage: AttachmentStorageConfig, timing
  * with it, as none comes with a signed object link.
  */
 async function documentText(request: Request): Promise<Response> {
-  const key = await legacyDocumentLeaseKey(env('SUPABASE_SERVICE_ROLE_KEY'))
+  const asService = createClient(env('SUPABASE_URL'), secretKey(env), { db: { schema: 'chat' }, auth: { persistSession: false } })
+  const key = await workerDocumentLeaseKey(async (fn, args) => await asService.rpc(fn, args))
   const lease = await readDocumentLease(key, new URL(request.url).searchParams.get('t') ?? '', Date.now())
   if (lease === 'invalid') return new Response('invalid', { status: 403 })
   if (lease === 'expired') return new Response('expired', { status: 403 })
-  const asService = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { db: { schema: 'chat' }, auth: { persistSession: false } })
   const { data, error } = await asService.from('workspace_items').select('kind,inline_text').eq('id', lease.item).maybeSingle()
   if (error) throw new Error(`could not read document ${lease.item}: ${error.message}`)
   return documentTextResponse(lease, data?.kind === 'document' ? data.inline_text ?? '' : null, request.headers.get('Range'))
@@ -173,7 +172,8 @@ async function documentText(request: Request): Promise<Response> {
 async function handleRequest(request: Request, route: string, timing: RequestTiming): Promise<Response> {
   if (request.method === 'GET' && route === 'document-text') return documentText(request)
   if (request.method !== 'POST') return json({ error: 'invalid', message: 'POST only' }, 405)
-  const missing = REQUIRED.filter((key) => !env(key))
+  const missing = Object.entries({ SUPABASE_URL: env('SUPABASE_URL'), SUPABASE_ANON_KEY: publishableKey(env), SUPABASE_SERVICE_ROLE_KEY: secretKey(env) })
+    .filter(([, value]) => !value).map(([name]) => name)
   if (missing.length) {
     log('not_configured', { missing })
     return json({ error: 'not_configured', message: `attachments storage is not configured: ${missing.join(', ')}` }, 503)
@@ -239,7 +239,7 @@ async function handleRequest(request: Request, route: string, timing: RequestTim
       const result = await handleGc(deps, 'kick', async (remaining, guard) => {
         // Community Storage also lists its staging prefix, which catches copies the ledger no longer names.
         if (storage.kind === 'oss') return
-        const service = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { db: { schema: 'chat' }, auth: { persistSession: false } })
+        const service = createClient(env('SUPABASE_URL'), secretKey(env), { db: { schema: 'chat' }, auth: { persistSession: false } })
         const { data: expired, error } = await service.rpc('attachment_expired_staging', { p_bucket: storage.bucket })
         if (error) throw new Error('Could not list expired staging uploads')
         for (const row of ((expired ?? []) as Array<{ name: string }>).slice(0, remaining)) {
