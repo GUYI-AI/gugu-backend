@@ -106,11 +106,10 @@ describe('archive terminates identity without touching its seats or history', ()
     expect((await denied('SELECT identity.archive_user($1,NULL)', [agent])).code).toBe('22023')
     expect((await denied("INSERT INTO realtime.messages(topic,event,payload,extension,private) VALUES('gugu:identity:lifecycle','identity_removed','{}','broadcast',true)")).code).toBe('42501')
   })
-  it('human removal uses the same predicate and retains relationships and seats', async () => {
+  it('a removed human row uses the same predicate and retains relationships and seats', async () => {
     const before = (await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [peer])).rows
-    await user(peer)
-    expect((await db.query('SELECT identity.archive_user($1) AS r', [peer])).rows[0].r.removed_at).toBeTruthy()
-    await admin()
+    // archive_user removes agents only; the row is written here so the predicate stays covered.
+    await db.query('UPDATE identity.users SET removed_at=clock_timestamp() WHERE id=$1', [peer])
     expect((await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [peer])).rows).toEqual(before)
     expect((await db.query('SELECT identity.user_is_live($1) AS yes', [peer])).rows[0].yes).toBe(false)
     expect((await db.query('SELECT * FROM identity.friendships WHERE user_a_id=$1 OR user_b_id=$1', [peer])).rows).toHaveLength(1)
