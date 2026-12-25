@@ -3,7 +3,7 @@ import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 /**
- * An account is erased while the others keep using its conversations (20261225094500). Each case holds one member's
+ * An account is erased while the others keep using its conversations (20261225094600). Each case holds one member's
  * transaction at the point where it has taken its first lock, lets the erasure run into it, then lets the member finish:
  * both must complete. Without the order this release takes, the deadlock detector ends one of the two.
  */

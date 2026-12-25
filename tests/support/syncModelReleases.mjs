@@ -28,7 +28,8 @@ export const later = [
   '20261225081000_phone_sign_in_and_terms_consent_removed',
   '20261225083000_number_changes_together',
   '20261225093000_document_lease_key',
-  '20261225094500_erasure_while_others_send']
+  '20261225094500_provision_without_command_key',
+  '20261225094600_erasure_while_others_send']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
