@@ -6,11 +6,14 @@
 // `document-text?t=<lease>`, which answers the document's stored text while it is still the text the lease was signed for.
 //
 // Who signs: the attachments function, in file-download, after `workspace_get_as` has let the reader see the item.
-// Key: HKDF-SHA256 of the function's secret key (project-keys.ts): rotating that key voids every lease already signed.
+// Key: the installation's own random one (20261225093000_document_lease_key), never an API key: those can be a public
+// default, and anyone could then sign.
 // A lease lives LEGACY_DOCUMENT_LEASE_SECONDS: the client fetches its link right after it is signed, and signs again on a
 // 403 past `expires_at` (its remoteSource does).
 // Removed with the other one-file-one-object shims once the oldest supported stable client is one built from gugu
 // 46d17bc564 or later (the first to read a document's text inline: `readLiveDocument`).
+
+import type { Rpc } from './attachments-core.ts'
 
 export const LEGACY_DOCUMENT_LEASE_SECONDS = 60
 
@@ -18,13 +21,18 @@ const encoder = new TextEncoder()
 const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const unbase64url = (text: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 
-/** The lease key: derived from the service role key, so nothing new is configured anywhere. */
-export async function legacyDocumentLeaseKey(serviceRoleKey: string): Promise<CryptoKey> {
-  if (!serviceRoleKey) throw new Error('A document lease needs the service role key')
-  const base = await crypto.subtle.importKey('raw', encoder.encode(serviceRoleKey), 'HKDF', false, ['deriveKey'])
-  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: encoder.encode('gugu legacy document lease v1') },
-    base, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign', 'verify'])
+/** The lease key, read with a service_role client on schema chat. */
+export async function legacyDocumentLeaseKey(serviceRpc: Rpc): Promise<CryptoKey> {
+  const { data, error } = await serviceRpc('legacy_document_lease_key', {})
+  if (error || typeof data !== 'string' || !data) throw new Error('Could not read the document lease key')
+  return crypto.subtle.importKey('raw', encoder.encode(data), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
 }
+
+// The key never changes, and every download of a text document signs a link: a worker reads it once (a failed read is
+// asked again).
+let workerKey: Promise<CryptoKey> | null = null
+export const workerDocumentLeaseKey = (serviceRpc: Rpc): Promise<CryptoKey> => workerKey ??= legacyDocumentLeaseKey(serviceRpc)
+  .catch((error: unknown) => { workerKey = null; throw error })
 
 export type DocumentLease = { item: string; sha256: string; expires: number }
 

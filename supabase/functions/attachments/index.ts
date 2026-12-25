@@ -28,7 +28,7 @@ import { handleUsageImport,handleStorageInventory,handleFileResolve,handleSignFo
 import { handleProjectFiles } from '../_shared/project-file-transfer-core.ts'
 import { configureAttachmentGc } from '../_shared/attachment-gc-config.ts'
 import { handleDocumentImport, WORKSPACE_TEXT_MAX_BYTES, workspaceTextKind } from '../_shared/document-import-core.ts'
-import { documentTextResponse, legacyDocumentLeaseKey, readDocumentLease } from '../_shared/legacy-document-lease.ts'
+import { documentTextResponse, workerDocumentLeaseKey, readDocumentLease } from '../_shared/legacy-document-lease.ts'
 import { documentNowVia, documentsAsInstalled as documentsOf, filesServiceUrl, legacyDocumentLinkVia } from '../_shared/document-service.ts'
 import { publishableKey, secretKey } from '../_shared/project-keys.ts'
 
@@ -103,7 +103,7 @@ function depsFor(authorization: string, storage: AttachmentStorageConfig, timing
   const documentNow = documentNowVia(files, authorization)
   return {
     // @@@legacy-shim: a released client's link to a text document's text (`document-text` below).
-    legacyDocumentLink: legacyDocumentLinkVia(env),
+    legacyDocumentLink: legacyDocumentLinkVia(env, async (fn, args) => await asService.rpc(fn, args)),
     documentReplacement: async (item, actor, body) => {
       const response = await fetch(`${files}/${item}/replace`, { method: 'POST',
         headers: { Authorization: authorization, 'X-Gugu-As-Agent': actor, 'content-type': 'application/json' },
@@ -159,11 +159,11 @@ function depsFor(authorization: string, storage: AttachmentStorageConfig, timing
  * with it, as none comes with a signed object link.
  */
 async function documentText(request: Request): Promise<Response> {
-  const key = await legacyDocumentLeaseKey(secretKey(env))
+  const asService = createClient(env('SUPABASE_URL'), secretKey(env), { db: { schema: 'chat' }, auth: { persistSession: false } })
+  const key = await workerDocumentLeaseKey(async (fn, args) => await asService.rpc(fn, args))
   const lease = await readDocumentLease(key, new URL(request.url).searchParams.get('t') ?? '', Date.now())
   if (lease === 'invalid') return new Response('invalid', { status: 403 })
   if (lease === 'expired') return new Response('expired', { status: 403 })
-  const asService = createClient(env('SUPABASE_URL'), secretKey(env), { db: { schema: 'chat' }, auth: { persistSession: false } })
   const { data, error } = await asService.from('workspace_items').select('kind,inline_text').eq('id', lease.item).maybeSingle()
   if (error) throw new Error(`could not read document ${lease.item}: ${error.message}`)
   return documentTextResponse(lease, data?.kind === 'document' ? data.inline_text ?? '' : null, request.headers.get('Range'))
@@ -172,7 +172,7 @@ async function documentText(request: Request): Promise<Response> {
 async function handleRequest(request: Request, route: string, timing: RequestTiming): Promise<Response> {
   if (request.method === 'GET' && route === 'document-text') return documentText(request)
   if (request.method !== 'POST') return json({ error: 'invalid', message: 'POST only' }, 405)
-  const missing = Object.entries({ SUPABASE_URL: env('SUPABASE_URL'), SUPABASE_PUBLISHABLE_KEYS: publishableKey(env), SUPABASE_SECRET_KEYS: secretKey(env) })
+  const missing = Object.entries({ SUPABASE_URL: env('SUPABASE_URL'), SUPABASE_ANON_KEY: publishableKey(env), SUPABASE_SERVICE_ROLE_KEY: secretKey(env) })
     .filter(([, value]) => !value).map(([name]) => name)
   if (missing.length) {
     log('not_configured', { missing })
