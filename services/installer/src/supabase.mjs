@@ -77,6 +77,8 @@ export function createSupabase({ clientId, clientSecret, redirectUri, api = 'htt
     setMail: (token, ref, mail) => call(token, '/v1/projects/' + ref + '/config/auth', 'PATCH', {
       smtp_host: mail.host, smtp_port: String(mail.port), smtp_user: mail.user, smtp_pass: mail.pass,
       smtp_admin_email: mail.from, smtp_sender_name: 'Gugu',
+      // Set through this API, custom SMTP keeps the built-in sender's 2 emails an hour; the dashboard sets 30.
+      rate_limit_email_sent: 30,
     }),
   }
 }

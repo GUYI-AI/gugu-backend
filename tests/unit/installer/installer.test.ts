@@ -70,7 +70,7 @@ describe('the installer page\'s server', () => {
     expect(await me.act('mail', mailForm)).toMatchObject({ view: 'code', to: 'person@team.test', error: null })
     expect((await me.act('code', { code: codes[0] })).view).toBe('run')
     expect(await me.settled()).toMatchObject({ view: 'done', address: `https://${fake.projects[0].id}.supabase.co`, revoked: true })
-    expect(fake.mail).toEqual({ smtp_host: 'smtp.resend.com', smtp_port: '465', smtp_user: 'resend', smtp_pass: 'mail-key-secret', smtp_admin_email: 'no-reply@team.test', smtp_sender_name: 'Gugu' })
+    expect(fake.mail).toEqual({ smtp_host: 'smtp.resend.com', smtp_port: '465', smtp_user: 'resend', smtp_pass: 'mail-key-secret', smtp_admin_email: 'no-reply@team.test', smtp_sender_name: 'Gugu', rate_limit_email_sent: 30 })
     expect(fake.grants.size).toBe(0)
     expect(me.jar.has('gugu_project')).toBe(false)
   })
