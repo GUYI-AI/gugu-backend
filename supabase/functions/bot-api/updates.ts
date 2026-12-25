@@ -4,6 +4,8 @@
 // hundred waiting bots are one connection and one channel, and no wait holds a database connection.
 // Realtime drops what is over its max_events_per_second (100 unless set, for the whole project, one event per worker a
 // signal reaches). A wait whose signal was lost ends at its time, empty; the bot's next call reads the message.
+// Good for about 20 bots waiting at once: from 30, most of them get a 503 when the function container restarts. Above 20,
+// hold the waits in an always-running service instead (docs/bot-updates-waiting.md: the readings, and how to count).
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2.110.9'
 
 export interface Wait {

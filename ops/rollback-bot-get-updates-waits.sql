@@ -1,6 +1,6 @@
 -- Rollback of 20261225113000_bot_get_updates_waits.sql: chat_private.bot_api_get_updates as 20261220190000_bots_as_agents
 -- defined it, and the signal's functions, triggers and columns dropped. Roll back the bot-api edge function of this release
--- with it: against this database its waits are paced at 30 seconds (429) and never signalled. No message is lost either way:
+-- first: against this database its waits are paced at 30 seconds (429) and never signalled. No message is lost either way:
 -- what a bot has confirmed (chat.message_deliveries, chat.bot_polls.returned) is untouched.
 BEGIN;
 SET LOCAL lock_timeout = '5s';

@@ -39,6 +39,9 @@ Re-running only accepts an installation with matching versions and digests; an u
 
 Topics share the files and App data of their source chat; see [topic resource containers](docs/topic-resources.md).
 
+Bots can wait for messages (`getUpdates` with a timeout); see [bots waiting for messages](docs/bot-updates-waiting.md) for how
+many that holds for and the order to deploy it in.
+
 A concurrent index or the validation of a large constraint is its own release, run outside a transaction; see
 [releases that run outside a transaction](docs/concurrent-index-releases.md).
 
