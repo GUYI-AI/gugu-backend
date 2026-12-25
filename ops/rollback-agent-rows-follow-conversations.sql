@@ -5,14 +5,14 @@ SET LOCAL lock_timeout = '40ms';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261225095100_agent_rows_follow_conversations')
-       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261225095100_agent_rows_follow_conversations') THEN
-        RAISE EXCEPTION '20261225095100_agent_rows_follow_conversations rollback requires its release and no later release';
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261225104100_agent_rows_follow_conversations')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261225104100_agent_rows_follow_conversations') THEN
+        RAISE EXCEPTION '20261225104100_agent_rows_follow_conversations rollback requires its release and no later release';
     END IF;
 END $order$;
 
 ALTER POLICY users_select_all ON identity.users USING (true);
 DROP FUNCTION identity.agent_visible(text);
 
-DELETE FROM gugu_install.releases WHERE version = '20261225095100_agent_rows_follow_conversations';
+DELETE FROM gugu_install.releases WHERE version = '20261225104100_agent_rows_follow_conversations';
 COMMIT;

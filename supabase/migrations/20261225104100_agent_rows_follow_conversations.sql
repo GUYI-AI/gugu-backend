@@ -15,10 +15,11 @@ LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path TO ''
 AS $$
     SELECT
-        -- It sits, or has spoken, in a conversation the caller can read: old messages keep the name of an agent that left.
+        -- It has a seat, or has spoken, in a conversation the caller can read. An archived or removed agent keeps its seat;
+        -- one that left has none, and keeps its name where it spoke.
         EXISTS (
             SELECT 1
-              FROM (SELECT seat.chat_id FROM chat.active_members seat WHERE seat.user_id = p_agent_user_id
+              FROM (SELECT seat.chat_id FROM chat.chat_members seat WHERE seat.user_id = p_agent_user_id
                     UNION ALL
                     SELECT DISTINCT m.chat_id FROM chat.messages m WHERE m.sender_user_id = p_agent_user_id) place
               JOIN chat.chats c ON c.id = place.chat_id

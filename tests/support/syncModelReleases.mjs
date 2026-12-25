@@ -29,8 +29,8 @@ export const later = [
   '20261225083000_number_changes_together',
   '20261225093000_document_lease_key', // Two release names, not a key and its value. gitleaks:allow
   '20261225100000_attachment_gc_key',
-  '20261225095000_messages_sender_chat_index',
-  '20261225095100_agent_rows_follow_conversations']
+  '20261225104000_messages_sender_chat_index',
+  '20261225104100_agent_rows_follow_conversations']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
