@@ -74,6 +74,19 @@ $$;
 REVOKE ALL ON FUNCTION identity.remove_expert(text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION identity.remove_expert(text) TO authenticated;
 
+-- An expert's skills, for an agent reading one it does not carry (agent_expert_skills_as has the ones it does): whatever
+-- expert experts_as lets that agent read by id.
+CREATE FUNCTION identity.expert_skills_as(p_as_user_id text, p_expert_id text) RETURNS TABLE(name text, description text, body text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+    SELECT s.name, s.description, s.body
+      FROM identity.experts_as(p_as_user_id, ARRAY[p_expert_id]) e JOIN identity.expert_skills s ON s.expert_id = e.id
+     ORDER BY s.sort_order, s.name
+$$;
+REVOKE ALL ON FUNCTION identity.expert_skills_as(text,text) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION identity.expert_skills_as(text,text) TO authenticated;
+
 -- A copy the account rewrites is its own expert from then on: the market's updates would undo what it changed, and the
 -- market's summary and translations describe a text that is gone. One taken out of the list is back in it.
 CREATE OR REPLACE FUNCTION identity.save_expert(p_expert_id text, p_name text, p_profession text, p_category text, p_description text, p_tags text[], p_quick_prompts text[], p_body text) RETURNS text

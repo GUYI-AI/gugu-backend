@@ -314,6 +314,15 @@ describe('experts', () => {
     expect(await copyOf(f.owner, 'ppt')).toEqual([])
   }))
 
+  it('an agent reads the skills of any expert it can read, carried or not; another account\'s has none for it', async () => fixture(async (f) => {
+    const SKILLS = 'SELECT name, description, body FROM identity.expert_skills_as($1,$2)'
+    const [{ id }] = await as<{ id: string }>(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert()])
+    const skills = [{ name: 'deck-check', description: 'Check a deck', body: '# deck-check' }]
+    for (const caller of [f.agent, f.owner]) expect(await as(caller, SKILLS, [f.agent, id])).toEqual(skills)
+    expect(await as(f.strangerAgent, SKILLS, [f.strangerAgent, id])).toEqual([])
+    expect(await refused(f.stranger, SKILLS, [f.agent, id])).toBe('42501')
+  }))
+
   it('an agent removed from the account neither installs, updates nor removes its experts', async () => fixture(async (f) => {
     const [{ id }] = await as<{ id: string }>(f.agent, INSTALL, ['ppt', '1.0.0', marketExpert()])
     await db.query('UPDATE identity.users SET removed_at = now() WHERE id = $1', [f.agent])

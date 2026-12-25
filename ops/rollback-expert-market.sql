@@ -13,6 +13,7 @@ END $order$;
 
 DROP FUNCTION identity.install_market_expert(text,text,jsonb);
 DROP FUNCTION identity.remove_expert(text);
+DROP FUNCTION identity.expert_skills_as(text,text);
 
 CREATE OR REPLACE FUNCTION identity.save_expert(p_expert_id text, p_name text, p_profession text, p_category text, p_description text, p_tags text[], p_quick_prompts text[], p_body text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
