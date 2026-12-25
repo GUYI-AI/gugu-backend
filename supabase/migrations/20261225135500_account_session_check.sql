@@ -76,12 +76,11 @@ DECLARE actor uuid; policy record;
 BEGIN
   IF p_user_id!~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN RETURN; END IF;
   actor:=p_user_id::uuid;
-  IF NOT identity.account_session_is_valid(actor, p_auth_session) THEN RETURN; END IF;
   SELECT * INTO STRICT policy FROM hooks.file_session(actor, p_auth_session);
   IF policy.allowed IS NULL OR policy.session_required IS NULL THEN
     RAISE EXCEPTION 'hooks.file_session must return non-null flags' USING ERRCODE = '22004';
   END IF;
-  IF NOT policy.allowed THEN RETURN; END IF;
+  IF NOT policy.allowed OR NOT identity.account_session_is_valid(actor, p_auth_session) THEN RETURN; END IF;
   RETURN QUERY SELECT f.*, policy.session_required FROM chat.files_authorize(p_item_id,p_user_id,p_as_user_id) f;
 END $_$;
 GRANT EXECUTE ON FUNCTION chat.files_authorize(uuid, text, text, text) TO gugu_files;

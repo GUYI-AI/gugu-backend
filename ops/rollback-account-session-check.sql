@@ -1,6 +1,16 @@
--- Undo 20261225120000_account_session_check: the functions as before, no request gate unless an extension set its own.
--- Run in one transaction as postgres, then delete the release's row from gugu_install.releases.
+-- Rollback of 20261225135500_account_session_check.sql: identity.user_is_live and chat.files_authorize as before it, its
+-- triggers and functions dropped, and PostgREST's pre-request reset if it is still this release's. A gate an extension
+-- set itself is kept; an extension whose gate or triggers call these functions rolls back first.
+BEGIN;
 SET LOCAL lock_timeout = '5s';
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
+DO $order$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261225135500_account_session_check')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261225135500_account_session_check') THEN
+        RAISE EXCEPTION '20261225135500_account_session_check rollback requires its release and no later release';
+    END IF;
+END $order$;
 
 DO $gate$
 BEGIN
@@ -51,3 +61,7 @@ GRANT EXECUTE ON FUNCTION chat.files_authorize(uuid, text, text, text) TO gugu_f
 DROP FUNCTION identity.request_gate();
 DROP FUNCTION identity.account_session_is_valid(uuid, text);
 DROP FUNCTION identity.account_is_enabled(uuid);
+
+DELETE FROM gugu_install.releases WHERE version = '20261225135500_account_session_check';
+NOTIFY pgrst, 'reload schema';
+COMMIT;
