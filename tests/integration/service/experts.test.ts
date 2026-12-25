@@ -248,9 +248,70 @@ describe('experts', () => {
     expect(listed.map((row) => row.id)).not.toContain(f.outsider)
     expect(await as(f.agent, 'SELECT expert_id FROM identity.agent_expert_as($1)', [f.agent])).toEqual([{ expert_id: f.outsider }])
     expect(await as(f.agent, 'SELECT id, body FROM identity.experts_as($1,$2)', [f.agent, [f.outsider]])).toEqual([{ id: f.outsider, body: '# body' }])
-    // Only the platform's are retired: an account deletes its own.
-    const [{ id: own }] = await as<{ id: string }>(f.agent, SAVE, saveArgs(null))
-    await expect(db.query('UPDATE identity.experts SET retired_at = now() WHERE id = $1', [own])).rejects.toMatchObject({ code: '23514' })
+  }))
+
+  it('an account takes its own expert out of the list; the agent carrying it keeps it, and saving it again brings it back', async () => fixture(async (f) => {
+    const REMOVE = 'SELECT identity.remove_expert($1)'
+    const [{ id }] = await as<{ id: string }>(f.agent, SAVE, saveArgs(null))
+    await as(f.agent, 'SELECT identity.use_expert($1,$2)', [f.agent, id])
+    for (const viewer of [f.stranger, f.strangerAgent]) expect(await refused(viewer, REMOVE, [id])).toBe('42501')
+    expect(await refused(f.owner, REMOVE, [f.lead])).toBe('42501')
+    const listed = async () => (await as<{ id: string }>(f.agent, 'SELECT id FROM identity.experts_as($1)', [f.agent])).some((row) => row.id === id)
+    expect(await listed()).toBe(true)
+    await as(f.owner, REMOVE, [id])
+    expect(await listed()).toBe(false)
+    expect(await as(f.owner, 'SELECT retired_at IS NOT NULL AS removed FROM identity.experts WHERE id = $1', [id])).toEqual([{ removed: true }])
+    expect(await as(f.agent, 'SELECT id FROM identity.experts_as($1,$2)', [f.agent, [id]])).toEqual([{ id }])
+    await as(f.agent, SAVE, saveArgs(id))
+    expect(await listed()).toBe(true)
+  }))
+
+  const INSTALL = 'SELECT identity.install_market_expert($1,$2,$3::jsonb) AS id'
+  const marketExpert = (name = 'Slides', skills: unknown = [{ name: 'deck-check', description: 'Check a deck', body: '# deck-check' }]) => JSON.stringify({
+    name, profession: 'Presentations', category: 'content', description: 'Makes a deck', tags: TAGS, quickPrompts: PROMPTS, body: '# ' + name,
+    summary: 'Outline first', avatar: 'https://example.test/market/media/a.webp', localized: { 'en-US': { name } }, skills })
+  const copyOf = async (owner: string, market: string) => (await db.query(
+    'SELECT id, name, body, summary, avatar, localized, market_id, market_version FROM identity.experts WHERE owner_user_id = $1 AND market_id = $2', [owner, market])).rows
+
+  it('a market expert is installed as the account\'s copy; installing again replaces that copy in place', async () => fixture(async (f) => {
+    const [{ id }] = await as<{ id: string }>(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert()])
+    expect(await copyOf(f.owner, 'ppt')).toEqual([{ id, name: 'Slides', body: '# Slides', summary: 'Outline first', avatar: 'https://example.test/market/media/a.webp', localized: { 'en-US': { name: 'Slides' } }, market_id: 'ppt', market_version: '1.0.0' }])
+    await as(f.agent, 'SELECT identity.use_expert($1,$2)', [f.agent, id])
+    expect(await as(f.agent, 'SELECT name FROM identity.agent_expert_skills_as($1)', [f.agent])).toEqual([{ name: 'deck-check' }])
+    // The update, made by the account's agent: the agent carrying it reads the new version, and a skill it dropped is gone.
+    expect(await as(f.agent, INSTALL, ['ppt', '1.1.0', marketExpert('Slides 2', [])])).toEqual([{ id }])
+    expect(await copyOf(f.owner, 'ppt')).toMatchObject([{ id, name: 'Slides 2', market_version: '1.1.0' }])
+    expect(await as(f.agent, 'SELECT name FROM identity.agent_expert_skills_as($1)', [f.agent])).toEqual([])
+    // One account, one install, whoever of it made it and however often.
+    expect((await db.query("SELECT user_id::text, app_publisher FROM chat.app_installs WHERE app_id = 'expert:ppt'")).rows).toEqual([{ user_id: f.owner, app_publisher: 'gugu' }])
+    // Another account has its own copy.
+    const [{ id: theirs }] = await as<{ id: string }>(f.stranger, INSTALL, ['ppt', '1.0.0', marketExpert()])
+    expect(theirs).not.toBe(id)
+    expect(await readable(f.stranger, id)).toBe(false)
+  }))
+
+  it('a removed market expert comes back as the same expert; one the account rewrites is its own and the market\'s is installed beside it', async () => fixture(async (f) => {
+    const [{ id }] = await as<{ id: string }>(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert()])
+    await as(f.owner, 'SELECT identity.remove_expert($1)', [id])
+    expect(await as(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert()])).toEqual([{ id }])
+    expect((await db.query('SELECT retired_at FROM identity.experts WHERE id = $1', [id])).rows).toEqual([{ retired_at: null }])
+    await as(f.agent, SAVE, saveArgs(id, 'Mine now'))
+    expect((await db.query('SELECT name, summary, localized, market_id, market_version FROM identity.experts WHERE id = $1', [id])).rows)
+      .toEqual([{ name: 'Mine now', summary: null, localized: {}, market_id: null, market_version: null }])
+    const [{ id: fresh }] = await as<{ id: string }>(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert()])
+    expect(fresh).not.toBe(id)
+    expect((await db.query('SELECT name FROM identity.experts WHERE id = $1', [id])).rows).toEqual([{ name: 'Mine now' }])
+  }))
+
+  it('an install refuses what a save refuses, a bad market id or version, and a caller without an account', async () => fixture(async (f) => {
+    expect(await refused(f.owner, INSTALL, ['Bad Id', '1.0.0', marketExpert()])).toBe('23514')
+    expect(await refused(f.owner, INSTALL, ['ppt', 'one', marketExpert()])).toBe('23514')
+    expect(await refused(f.owner, INSTALL, [null, '1.0.0', marketExpert()])).toBe('22023')
+    expect(await refused(f.owner, INSTALL, ['ppt', null, marketExpert()])).toBe('22023')
+    expect(await refused(f.owner, INSTALL, ['ppt', '1.0.0', '{}'])).toBe('23502')
+    expect(await refused(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert('Slides', [{ name: 'Not Kebab', description: 'd', body: 'b' }])])).toBe('23514')
+    expect(await refused(randomUUID(), INSTALL, ['ppt', '1.0.0', marketExpert()])).toBe('42501')
+    expect(await copyOf(f.owner, 'ppt')).toEqual([])
   }))
 
   it('the market offers ten presets, in this order, and no teams', async () => {
