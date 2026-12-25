@@ -1,4 +1,4 @@
--- The four functions return to their earlier bodies. Webhooks, bindings and tasks that a removal already ended stay
+-- The five functions return to their earlier bodies. Webhooks, bindings and tasks that a removal already ended stay
 -- ended. Stops the release only when nothing later is installed.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -248,6 +248,93 @@ $function$
 ;
 REVOKE ALL ON FUNCTION identity.set_agent_model_selection(p_agent_user_id text, p_selection jsonb) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION identity.set_agent_model_selection(p_agent_user_id text, p_selection jsonb) TO authenticated;
+
+CREATE OR REPLACE FUNCTION identity.remove_device(p_device_id text, p_cascade boolean DEFAULT false) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'identity', 'chat', 'public', 'pg_catalog'
+    AS $$
+DECLARE
+    v_me UUID := auth.uid();
+    v_device identity.gugu_devices%ROWTYPE;
+    v_agent_ids TEXT[];
+    v_agent_id TEXT;
+BEGIN
+    IF v_me IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated';
+    END IF;
+
+    IF NULLIF(p_device_id, '') IS NULL THEN
+        RAISE EXCEPTION 'Device is required';
+    END IF;
+
+    SELECT * INTO v_device
+      FROM identity.gugu_devices
+     WHERE device_id = p_device_id
+       AND user_id = v_me
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Device is not owned by current user';
+    END IF;
+
+    SELECT coalesce(array_agg(id ORDER BY id), ARRAY[]::TEXT[])
+      INTO v_agent_ids
+      FROM identity.users
+     WHERE device_id = p_device_id
+       AND type = 'agent'
+       AND owner_user_id = v_me::text AND removed_at IS NULL;
+
+    IF coalesce(array_length(v_agent_ids, 1), 0) > 0 AND NOT p_cascade THEN
+        -- 客户端按 DEVICE_HAS_AGENTS 前缀识别「拦」态（列出 agent 走 UI 查询，不在错误里塞明细）。
+        RAISE EXCEPTION 'DEVICE_HAS_AGENTS: % agent(s) bound to this device', array_length(v_agent_ids, 1);
+    END IF;
+
+    FOREACH v_agent_id IN ARRAY v_agent_ids LOOP
+        PERFORM identity.remove_owned_agent(v_agent_id);
+    END LOOP;
+
+
+    PERFORM set_config('identity.device_removal_device_id', p_device_id, true);
+    UPDATE identity.users SET device_id = NULL
+      WHERE device_id = p_device_id AND type = 'agent'
+        AND owner_user_id = v_me::text AND removed_at IS NOT NULL;
+    PERFORM set_config('identity.device_removal_device_id', '', true);
+
+    IF EXISTS (SELECT 1 FROM identity.users WHERE device_id = p_device_id) THEN
+        RAISE EXCEPTION 'DEVICE_HAS_REFERENCES: device still referenced by users';
+    END IF;
+
+    DELETE FROM identity.runtime_instances
+     WHERE device_id = p_device_id
+       AND owner_user_id = v_me;
+
+    DELETE FROM identity.gugu_devices
+     WHERE device_id = p_device_id
+       AND user_id = v_me;
+
+    IF v_device.capabilities ->> 'host_kind' = 'server' THEN
+        INSERT INTO identity.gugu_device_removals (device_id, user_id, removed_at)
+        VALUES (p_device_id, v_me, now())
+        ON CONFLICT (device_id, user_id) DO UPDATE SET removed_at = EXCLUDED.removed_at;
+
+        -- 吊销它的登录。绝不吊销发起移除的这一端自己的会话。
+        IF v_device.auth_session_id IS NOT NULL
+           AND v_device.auth_session_id IS DISTINCT FROM identity.current_jwt_session_id() THEN
+            BEGIN
+                DELETE FROM auth.sessions
+                 WHERE id = v_device.auth_session_id
+                   AND user_id = v_me;
+            EXCEPTION WHEN insufficient_privilege THEN
+                -- 吊销不了也不让移除失败:①③ 仍然生效,server 看到 DEVICE_REMOVED 就自己退出登录。
+                RAISE WARNING 'remove_device: cannot revoke auth session % (insufficient privilege)', v_device.auth_session_id;
+            END;
+        END IF;
+    END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION identity.remove_device(text, boolean) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION identity.remove_device(text, boolean) TO authenticated;
 
 DELETE FROM gugu_install.releases WHERE version = '20261225130000_identity_removal_ends_access';
 NOTIFY pgrst, 'reload schema';

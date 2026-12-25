@@ -10,6 +10,7 @@ const replaced = [
   'chat.send_friend_message_as_owner(text,text,text,text)',
   'chat.send_friend_file_as_owner(text,text,text,text,text,text)',
   'identity.set_agent_model_selection(text,jsonb)',
+  'identity.remove_device(text,boolean)',
 ]
 let db: Client
 let owner: string, friend: string, agent: string, other: string, device: string, group: string
@@ -42,8 +43,8 @@ async function post(token: string) {
   await admin()
   return rows[0].r as { ok: boolean, error?: string }
 }
-async function hook(maker: string) {
-  const [row] = await asOwner('SELECT id,token FROM chat.group_webhook_create($1,$2,$3,$4)', [group, 'hook', [], maker])
+async function hook(maker: string, to: string[] = []) {
+  const [row] = await asOwner('SELECT id,token FROM chat.group_webhook_create($1,$2,$3,$4)', [group, 'hook', to, maker])
   return row as { id: string, token: string }
 }
 const stored = async (id: string) => (await db.query('SELECT token,disabled_at FROM chat.group_webhooks WHERE id=$1', [id])).rows[0]
@@ -145,6 +146,8 @@ describe('identity removal', () => {
     expect((await db.query("SELECT 1 FROM gugu_install.releases WHERE version='20261225130000_identity_removal_ends_access'")).rows).toEqual([])
     expect((await db.query("SELECT prosrc LIKE '%group_webhooks%' AS new_body FROM pg_proc WHERE oid=$1::regprocedure", [replaced[0]])).rows)
       .toEqual([{ new_body: false }])
+    expect((await db.query("SELECT prosrc LIKE '%group_webhooks%' AS new_body FROM pg_proc WHERE oid=$1::regprocedure", [replaced[4]])).rows)
+      .toEqual([{ new_body: false }])
   })
 
   async function access() {
@@ -170,16 +173,28 @@ describe('identity removal beside a webhook post', () => {
     await db.query('DELETE FROM auth.users WHERE id=ANY($1::uuid[])', [[owner, friend]])
   })
 
-  it('waits for the post in progress, and both finish', async () => {
+  it('removing the agent waits for the post in progress, and both finish', async () => {
+    const after = await besideAPost('SELECT identity.archive_user($1,true)', agent)
+    expect(after.disabled_at).not.toBeNull()
+  })
+
+  // The posts name an agent, so each one also writes a command for the computer it lives on.
+  it('removing the computer waits for the post in progress, and both finish', async () => {
+    const after = await besideAPost('SELECT identity.remove_device($1,true)', device)
+    expect(after.disabled_at).not.toBeNull()
+    expect((await db.query('SELECT 1 FROM identity.gugu_devices WHERE device_id=$1', [device])).rows).toEqual([])
+  })
+
+  async function besideAPost(removalSql: string, target: string) {
     await db.query('BEGIN')
-    const made = await hook(agent)
+    const made = await hook(agent, [agent])
     await db.query('COMMIT')
     for (const client of [posting, removing]) await client.query("BEGIN; SET LOCAL statement_timeout='10s'")
     // The first thing a post does is hold its webhook's row; the rest of it runs after the removal has started.
     await posting.query('SELECT 1 FROM chat.group_webhooks WHERE id=$1 FOR UPDATE', [made.id])
     await signedIn(removing)
     const pid = (removing as unknown as { processID: number }).processID
-    const removal = removing.query('SELECT identity.archive_user($1,true)', [agent]).then(() => removing.query('COMMIT'))
+    const removal = removing.query(removalSql, [target]).then(() => removing.query('COMMIT'))
     removal.catch(() => undefined)
     await expect.poll(async () => (await db.query('SELECT cardinality(pg_blocking_pids($1)) AS n', [pid])).rows[0].n,
       { timeout: 5000 }).toBeGreaterThan(0)
@@ -189,6 +204,6 @@ describe('identity removal beside a webhook post', () => {
     await removal
     const after = await stored(made.id)
     expect(after.token).not.toBe(made.token)
-    expect(after.disabled_at).not.toBeNull()
-  })
+    return after
+  }
 })
