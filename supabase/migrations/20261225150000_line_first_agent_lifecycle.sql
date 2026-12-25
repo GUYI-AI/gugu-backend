@@ -61,10 +61,12 @@ BEGIN
     END IF;
 
     -- @@@line-first - the computer and the line of the group it goes into, as a message to an agent takes them, before the
-    -- rows of its owner that a new agent writes (its number, what an extension counts per owner).
+    -- rows of its owner that a new agent writes (its number, what an extension counts per owner). Only a group the caller is
+    -- in, or an id no chat has yet: the line of any other chat is not theirs to hold.
     PERFORM 1 FROM identity.gugu_devices d WHERE d.device_id = p_device_id AND d.user_id = v_owner::uuid FOR KEY SHARE;
     IF p_group_name IS NOT NULL THEN
-        PERFORM chat.lock_lines(ARRAY[NULLIF(p_group_chat_id, ''), NULLIF(p_new_group_id, '')]);
+        PERFORM chat.lock_lines(ARRAY(SELECT asked.id FROM unnest(ARRAY[p_group_chat_id, p_new_group_id]) AS asked(id)
+            WHERE asked.id <> '' AND (chat.is_chat_member(asked.id, v_owner) OR NOT EXISTS (SELECT 1 FROM chat.chats c WHERE c.id = asked.id))));
     END IF;
 
     -- 幂等:这个 id 已经铸过就直接沿用。客户端拿着本机预生成的 id 先把会话起起来,这一发在后台跑 ——
@@ -230,7 +232,9 @@ DECLARE minted record; joined jsonb; existing_owned_agent boolean;
 BEGIN
     -- @@@line-first - the computer and the chat's line, before the rows of its owner that a new agent writes.
     PERFORM 1 FROM identity.gugu_devices d WHERE d.device_id = p_device_id AND d.user_id = auth.uid() FOR KEY SHARE;
-    IF NULLIF(btrim(p_chat_id),'') IS NOT NULL THEN PERFORM chat.lock_lines(ARRAY[p_chat_id]); END IF;
+    -- Only a chat the caller is in (a topic: its group); any other is refused by add_group_agent_v2 below.
+    PERFORM chat.lock_lines(ARRAY(SELECT c.id FROM chat.chats c
+        WHERE c.id = p_chat_id AND chat.is_chat_member(COALESCE(c.source_chat_id, c.id), auth.uid()::text)));
 
     SELECT EXISTS (
         SELECT 1 FROM identity.users u
@@ -268,7 +272,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM chat.chats c WHERE c.id = p_chat_id AND c.kind = 'group') THEN
         RAISE EXCEPTION 'bots are created in a group' USING ERRCODE = '22023', HINT = 'not_a_group';
     END IF;
-    PERFORM chat.lock_lines(ARRAY[p_chat_id]); -- @@@line-first: the line before the rows of its owner that a new agent writes
+    IF chat.is_chat_member(p_chat_id, v_owner) THEN -- anyone else is refused by add_group_agent_v2 below
+        PERFORM chat.lock_lines(ARRAY[p_chat_id]); -- @@@line-first: the line before the rows of its owner that a new agent writes
+    END IF;
     INSERT INTO identity.users (id, type, display_name, owner_user_id, mycel_id)
     VALUES (v_bot, 'agent', v_name, v_owner, nextval('identity.mycel_id_seq'));
     v_token := identity.mint_bot_token(v_bot, p_chat_id);

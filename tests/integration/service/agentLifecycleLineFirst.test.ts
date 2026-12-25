@@ -206,6 +206,44 @@ describe('the one crossing left: a chat joined during the wait, whose line someo
   })
 })
 
+describe('a creation holds the line of a chat its caller is in, and of no other', () => {
+  /** Whether the line of `chat` is held once the new agent waits for its owner's counted row, and what the call says. */
+  const whileCreating = async (owner: string, chat: string, run: Call) => {
+    const [holder, client, probe] = [await open(), await open(), await open()]
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT 1 FROM public.agent_line_counts WHERE owner=$1 FOR UPDATE', [owner])
+      const pid = await pidOf(client)
+      let said: string | undefined
+      const running = run(client).then(answer => (said = answer))
+      await waits(pid, () => said)
+      const { rows } = await probe.query<{ free: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended('chat:line:' || $1, 0)) free", [chat])
+      await holder.query('COMMIT')
+      return { held: !rows[0]!.free, said: await running }
+    } finally { await Promise.all([holder, client, probe].map(each => each.end())) }
+  }
+
+  it.each([
+    ['in a chat', create, 'joined', 'P0001 actor_not_member'],
+    ['in a project group', createInProject, 'active', 'foreign'],
+    ['as a group bot', createBot, 'joined', 'P0001 actor_not_member'],
+  ] as const)('%s', async (_, born, member, outsider) => {
+    const w = await world(), other = await world()
+    expect(await whileCreating(w.owner, w.group, born(w))).toEqual({ held: true, said: member })
+    expect(await whileCreating(w.owner, other.group, born({ ...w, group: other.group }))).toEqual({ held: false, said: outsider })
+  })
+
+  it('in a topic the caller is not in yet, of a group the caller is in', async () => {
+    const w = await world(), member = await world(), client = await open()
+    try {
+      await admin.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES ($1,$2,'member')", [w.group, member.owner])
+      expect(await openTopic(w)(client)).toBe('opened')
+      const topic = (await admin.query<{ id: string }>('SELECT id FROM chat.chats WHERE source_chat_id=$1', [w.group])).rows[0]!.id
+      expect(await whileCreating(member.owner, w.group, create(member, member.device, topic))).toEqual({ held: true, said: 'joined' })
+    } finally { await client.end() }
+  })
+})
+
 describe('removing a computer', () => {
   it('beside the archive of an agent in the group of its second agent', async () => {
     const w = await world(), old = await device(w.owner)
