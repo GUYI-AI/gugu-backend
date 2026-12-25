@@ -25,10 +25,11 @@ AS $$
              WHERE (SELECT true FROM chat.active_members mine
                      WHERE mine.chat_id = ANY (ARRAY[c.id, c.source_chat_id])
                        AND mine.user_id = (SELECT auth.uid()::text) LIMIT 1))
-        -- A request links it to the caller: to join a group they manage, inviting them, or a contact request they sent.
+        -- A request links it to the caller: to join (or bring an agent into) a group they manage,
+        -- inviting them, or a contact request they sent.
         OR EXISTS (
             SELECT 1 FROM chat.group_join_requests r
-             WHERE r.requester_user_id = p_agent_user_id
+             WHERE p_agent_user_id IN (r.requester_user_id, r.requested_by_user_id)
                AND (SELECT mine.role IN ('owner', 'admin') FROM chat.active_members mine
                      WHERE mine.chat_id = r.chat_id AND mine.user_id = (SELECT auth.uid()::text))
             UNION ALL

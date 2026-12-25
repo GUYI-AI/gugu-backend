@@ -110,10 +110,12 @@ describe('reading an agent\'s row', () => {
     await onlyViewerReads(agent)
   })
   rule('a request links the agent to whoever has to see it', async () => {
-    const joins = await newAgent('Joins'), invites = await newAgent('Invites'), asked = await newAgent('Asked')
+    const joins = await newAgent('Joins'), helper = await newAgent('Helper'), invites = await newAgent('Invites'), asked = await newAgent('Asked')
     const managed = await newChat('group', [viewer, outsider])
-    await db.query('INSERT INTO chat.group_join_requests(chat_id,requester_user_id,requested_by_user_id) VALUES ($1,$2,$3)', [managed, joins, owner])
-    await onlyViewerReads(joins) // outsider is an ordinary member of that group
+    await db.query('INSERT INTO chat.group_join_requests(chat_id,requester_user_id,requested_by_user_id) VALUES ($1,$2,$3)', [managed, joins, helper])
+    // outsider is an ordinary member of that group; the helper asked on the other agent's behalf
+    await onlyViewerReads(joins)
+    await onlyViewerReads(helper)
     const [a, b] = [owner, viewer].sort()
     await db.query('INSERT INTO identity.friendships(id,user_a_id,user_b_id) VALUES ($1,$2,$3)', [randomUUID(), a, b])
     await as(owner, 'SELECT chat.request_agent_friend_contact(p_agent_user_id => $1, p_friend_user_id => $2, p_message => $3)', [invites, viewer, 'hi'])
