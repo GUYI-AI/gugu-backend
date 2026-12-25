@@ -5,6 +5,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2.110.9'
 import { initWasm, Resvg } from './resvg/index.mjs'
 import { RESVG_WASM_BASE64 } from './resvg/wasm.ts'
 import { handleFace } from '../_shared/agent-face-core.ts'
+import { secretKey } from '../_shared/project-keys.ts'
 
 /** The PNG's edge in pixels: a stamp shows it at about 20 px, so this stays sharp at 3x. */
 const FACE_PX = 64
@@ -16,7 +17,7 @@ function env(name: string): string {
   return value
 }
 
-const identity = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), {
+const identity = createClient(env('SUPABASE_URL'), secretKey((name) => Deno.env.get(name)), {
   auth: { persistSession: false, autoRefreshToken: false },
   db: { schema: 'identity' },
 })

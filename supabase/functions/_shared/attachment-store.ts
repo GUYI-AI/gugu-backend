@@ -8,6 +8,7 @@ import { Refusal } from './attachments-core.ts'
 import { fileServiceInspector } from './file-inspection.ts'
 import type { AttachmentObjectStorage } from './object-storage.ts'
 import { ossDirectSigner } from './oss-direct-url.ts'
+import { secretKey } from './project-keys.ts'
 
 /** Unset variables read as ''. */
 export type Env = (key: string) => string
@@ -44,7 +45,7 @@ export function attachmentObjects(storage: AttachmentStorageConfig, config: {
       bucketReads,
       inspector: fileServiceInspector({ url: env('GUGU_FILES_INSPECT_URL'), secret: env('GUGU_FILES_INSPECT_SECRET'), fetch: (input, init) => fetch(input, init) }) })
     : supabaseObjectStorage({
-      url, serviceKey: env('SUPABASE_SERVICE_ROLE_KEY'), bucket: storage.bucket,
+      url, serviceKey: secretKey(env), bucket: storage.bucket,
       fetch: (input, init) => fetch(input, init),
       publicUrl: env('GUGU_PUBLIC_SUPABASE_URL') || url,
       signDownload: (key, seconds) => signStorage(storage.bucket, key, seconds),

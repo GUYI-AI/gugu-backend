@@ -1,0 +1,2 @@
+# Two release names on one line, read as a key and its value. The line itself now carries gitleaks:allow.
+b936a4aad035a97e9e4394c62be2bd28a9ce32a7:tests/support/syncModelReleases.mjs:generic-api-key:30

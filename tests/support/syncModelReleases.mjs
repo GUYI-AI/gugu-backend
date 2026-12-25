@@ -27,6 +27,15 @@ export const later = [
   '20261225080000_resolve_reads_one_snapshot',
   '20261225081000_phone_sign_in_and_terms_consent_removed',
   '20261225083000_number_changes_together',
+  '20261225093000_document_lease_key', // Two release names, not a key and its value. gitleaks:allow
+  '20261225100000_attachment_gc_key', // As above. gitleaks:allow
+  '20261225101000_expert_market',
+  '20261225101500_expert_account_live',
+  '20261225102000_provision_without_command_key',
+  '20261225102100_erasure_while_others_send',
+  '20261225104000_messages_sender_chat_index',
+  '20261225104100_agent_rows_follow_conversations',
+  '20261225110000_invite_policy',
   '20261225113000_bot_get_updates_waits']
 
 export function rollbackFile(name) {

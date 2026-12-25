@@ -16,6 +16,7 @@ const ready = { status: 'ready', bucket_id: 'oss', object_name: 'ab/abc', downlo
   expires_at: '2026-12-18T00:01:00Z', content_type: 'text/plain', size_bytes: 5 }
 // chat.bot_api_call as the service client answers it: '_file_call' {fn, args}, the member's call made as the bot.
 const fileCalls = (answers: Record<string, unknown>, sent: unknown[] = []) => async (fn: string, args: Record<string, unknown>) => {
+  if (fn === 'legacy_document_lease_key') return { data: 'lease-key', error: null }
   if (fn !== 'bot_api_call') return { data: {}, error: null }
   sent.push(args)
   const call = (args.p_args as { fn: string }).fn
