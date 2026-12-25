@@ -21,6 +21,22 @@ BEGIN
 END $gate$;
 NOTIFY pgrst, 'reload config';
 
+-- Dropping the two triggers locks the sign-in tables; a sign-in writes one while it holds the other, in either order, so
+-- never wait for one while holding the other (as the release did).
+DO $lock$
+DECLARE give_up timestamptz := pg_catalog.clock_timestamp() + interval '5 seconds';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE auth.users IN ACCESS EXCLUSIVE MODE;
+            LOCK TABLE auth.sessions IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF pg_catalog.clock_timestamp() >= give_up THEN RAISE; END IF;
+        END;
+        PERFORM pg_catalog.pg_sleep(0.02);
+    END LOOP;
+END $lock$;
 DROP TRIGGER files_sign_in_ended ON auth.sessions;
 DROP TRIGGER files_account_access_changed ON auth.users;
 DROP FUNCTION chat.files_notify_access_change();

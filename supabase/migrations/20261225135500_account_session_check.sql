@@ -98,7 +98,23 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION chat.files_notify_access_change() FROM PUBLIC, anon, authenticated, service_role;
 
--- These two hold a lock on the sign-in tables until the installation commits.
+-- @@@sign-in-table-locks - the two triggers below lock the sign-in tables until the installation commits. A sign-in
+-- writes one of them while it holds the other, in either order (a password sign-in: sessions then users; a renewal:
+-- users then sessions), so no order of taking them is safe: never wait for one while holding the other.
+DO $lock$
+DECLARE give_up timestamptz := pg_catalog.clock_timestamp() + interval '5 seconds';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE auth.users IN SHARE ROW EXCLUSIVE MODE;
+            LOCK TABLE auth.sessions IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF pg_catalog.clock_timestamp() >= give_up THEN RAISE; END IF;
+        END;
+        PERFORM pg_catalog.pg_sleep(0.02);
+    END LOOP;
+END $lock$;
 CREATE TRIGGER files_sign_in_ended AFTER DELETE ON auth.sessions
     FOR EACH ROW EXECUTE FUNCTION chat.files_notify_access_change();
 CREATE TRIGGER files_account_access_changed AFTER UPDATE OF banned_until, deleted_at ON auth.users
