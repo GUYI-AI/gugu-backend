@@ -33,13 +33,15 @@ left.code = left.mail
 
 /** What went wrong, for the form it belongs to. */
 function reason({ code }) {
-  const domain = escape(text.mail.from.split('@')[1])
+  const domain = escape(text.mail.from.split('@')[1]), other = text.mail.provider === 'Other'
   const known = {
     full: [t('你的免费项目已经有 2 个，满了。去 Supabase 暂停一个，或把这个组织升级到付费版，再点下一步。', 'You already have 2 free projects, which is the limit. Pause one in Supabase or upgrade this organization, then continue.') + ' ' + link('https://supabase.com/dashboard/projects', '打开 Supabase', 'Open Supabase')],
     mail_domain: [t(`${domain} 还没有在发信服务里验证通过。验证好了再点一次。`, `${domain} is not verified with your email service yet. Verify it, then try again.`)],
-    mail_auth: [t('登录不上发信服务。检查密钥有没有复制完整。', 'The email service refused the sign-in. Check that the whole key was copied.')],
+    mail_auth: [other ? t('登录不上发信服务。检查登录名和密码。', 'The email service refused the sign-in. Check the username and password.')
+      : t('登录不上发信服务。检查密钥有没有复制完整。', 'The email service refused the sign-in. Check that the whole key was copied.')],
     mail_refused: [t('发信服务拒收了这封信。检查发件邮箱和收件邮箱。', 'The email service refused this message. Check both email addresses.')],
-    mail_connect: [t('连不上发信服务器。检查服务器地址和端口。', 'Could not reach the mail server. Check the server and port.')],
+    mail_connect: [other ? t('连不上发信服务器。检查服务器地址和端口。', 'Could not reach the mail server. Check the server and port.')
+      : t('暂时连不上发信服务，过一会儿再试。', 'The email service cannot be reached right now. Try again in a while.')],
     mail_limit: [t('测试信发得太多了，过一天再试。', 'Too many test emails. Try again in a day.')],
     code_wrong: [t('数字不对，看看最新的那封。', 'That code is not right. Check the newest email.')],
     code_spent: [t('试的次数太多，请重新发一封测试信。', 'Too many attempts. Send a new test email.')],
@@ -87,7 +89,7 @@ ${wrong ? '' : problem()}<button class="btn">${error ? t('重试', 'Try again') 
     return `<div class="f">${steps(4)}${jobs(run, true)}<div class="note bad" role="alert"><b>${t(`「${jobNames[run.job][0]}」这一步断了`, `“${jobNames[run.job][1]}” was interrupted`)}</b>${t('装好的部分都在。点继续，从断开的地方接着装。', 'What is already installed is safe. Continue from where it stopped.')}</div><button class="btn" type="button" data-act="retry">${t('继续', 'Continue')}</button>${technical(run.error.detail)}</div>`
   },
   expired: () => `<div class="f">${steps(4)}${state.run ? jobs(state.run, true) : ''}<div class="note" role="alert"><b>${t('需要你再同意一次', 'Please approve once more')}</b>${t('我们不保存你的授权，中断后就没有了。再同意一次，会从断开的地方接着装。', 'We do not save your approval, so it was lost when the install stopped. Approve again and it continues from there.')}</div>${approve('打开 Supabase', 'Open Supabase')}</div>`,
-  done: () => `<div class="f">${steps(5)}<div class="addr"><span class="fl">${t('你的服务器地址', 'Your server address')}</span><code>${escape(state.address)}</code><button class="btn" type="button" data-copy>${t('复制地址', 'Copy address')}</button></div>
+  done: () => `<div class="f">${steps(5)}<div class="addr"><span class="fl">${t('你的服务器地址', 'Your server address')}</span><code>${escape(state.address).replace('.supabase.co', '<wbr>.supabase.co')}</code><button class="btn" type="button" data-copy>${t('复制地址', 'Copy address')}</button></div>
 <ol class="need"><li><i>1</i><div><b>${link('https://gugu.nextmind.space/', '下载咕咕', 'Download Gugu')}</b><p>${t('电脑和手机都行，要 0.3.31 或更新的版本。', 'Desktop or phone, version 0.3.31 or later.')}</p></div></li><li><i>2</i><div><b>${t('在登录页点「连接到你自己部署的咕咕」', 'On the sign-in page, choose “Connect to your own Gugu”')}</b><p>${t('粘贴上面的地址，再用邮箱登录。', 'Paste the address above, then sign in with your email.')}</p></div></li><li><i>3</i><div><b>${t('把地址发给同事', 'Send the address to your team')}</b><p>${t('知道地址的人都能注册。人齐了可以', 'Anyone with the address can sign up. Once everyone is in, you can')} ${link('https://supabase.com/dashboard/project/_/auth/providers', '关掉注册', 'turn sign-up off')}${t('。', '.')}</p></div></li></ol>
 ${state.revoked ? `<p class="msg ok">✓ ${t('我们的权限已经收回，之后碰不到你的 Supabase。', 'Our access has been removed. We can no longer reach your Supabase.')}</p>` : `<div class="note" role="alert"><b>${t('还差一步：收回我们的权限', 'One last step: remove our access')}</b>${t('自动收回没有成功。在 Supabase 打开组织设置 → OAuth Apps → Authorized apps，找到 Gugu，点 Revoke access。', 'Removing it automatically did not work. In Supabase, open organization settings → OAuth Apps → Authorized apps, find Gugu and click Revoke access.')} ${link('https://supabase.com/dashboard/org/_/apps', '去收回', 'Open settings')}</div>`}</div>`,
 }

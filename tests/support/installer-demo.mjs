@@ -1,5 +1,6 @@
 // The installer page with everything behind it replaced: node tests/support/installer-demo.mjs, then open http://localhost:8787
-// Any mail settings work and the code is printed here. A project named "full", "break" or "stay" shows that failure.
+// Any mail settings work and the code is printed here. A project named "full", "break" or "stay" shows that failure, and so
+// do the email key "wrong" or "down" and a sender at example.com.
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createInstaller } from '../../services/installer/src/server.mjs'
 import { StepError, createSupabase } from '../../services/installer/src/supabase.mjs'
@@ -10,7 +11,11 @@ const real = createSupabase({ clientId: 'client', clientSecret: 'client-secret',
 const installer = createInstaller({
   origin, log: (event, facts) => console.log(event, facts ?? ''), pause: 1000, check: () => sleep(1000),
   supabase: { ...real, createProject(token, project) { fake.full = project.name === 'full'; fake.revokeFails = project.name === 'stay' ? 9 : 0; return real.createProject(token, project) } },
-  async sendCode(mail, code) { if (/example\.com$/.test(mail.from)) throw new StepError('mail_domain'); console.log('code', code) },
+  async sendCode(mail, code) {
+    const failure = { wrong: 'mail_auth', down: 'mail_connect' }[mail.pass] ?? (/example\.com$/.test(mail.from) && 'mail_domain')
+    if (failure) throw new StepError(failure)
+    console.log('code', code)
+  },
   async install({ ref, onStep }) {
     onStep('database', 0, 1)
     await sleep(3000)

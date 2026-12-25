@@ -8,7 +8,7 @@ Companion to [self-hosting.md](self-hosting.md). Check [current pricing](https:/
 | --- | --- | --- |
 | Active projects | 2 across organizations where you are an owner or administrator | Paused projects do not count |
 | Inactivity | Paused after 1 week | Clients cannot connect until you restore it in the dashboard |
-| Database size | [500 MB per project](https://supabase.com/docs/guides/platform/billing-on-supabase) | A lightly used Cloud installation measured 346 MiB. Search indexes can push a small installation over the free allowance. [Check your usage](#check-database-size). |
+| Database size | [500 MB for the whole organization](https://supabase.com/docs/guides/platform/database-size#fair-use-database-size-restriction) | A lightly used Cloud installation measured 346 MiB. Search indexes can push a small installation over the free allowance. [Check your usage](#check-database-size). |
 | File storage | 1 GB, max 50 MB per file | Attachments and avatars. Gugu's own buckets cap attachments at 25 MB and avatars at 5 MB |
 | Egress | 5 GB + 5 GB cached | Attachment downloads count here |
 | Edge Function invocations | 500,000 / month | Attachment upload, commit and download, server sign-in |
@@ -38,7 +38,7 @@ select round(pg_database_size(current_database()) / 1048576.0, 1) as current_dat
 from pg_database;
 ```
 
-The [plan table](https://supabase.com/docs/guides/platform/billing-on-supabase) lists **500 MB per project**. For [fair-use enforcement](https://supabase.com/docs/guides/platform/database-size#fair-use-database-size-restriction), Supabase sums usage across the organization's projects and considers the daily average over the billing period. Check the organization's usage dashboard for the applicable allowance and actual usage. Sustained excess can lead to HTTP 402 responses. The separate per-project disk limit can put a database into read-only mode.
+The [plan table](https://supabase.com/docs/guides/platform/billing-on-supabase) lists 500 MB per project, but for [fair-use enforcement](https://supabase.com/docs/guides/platform/database-size#fair-use-database-size-restriction), Supabase **adds up the organization's projects** and considers the daily average over the billing period. Check the organization's usage dashboard for the applicable allowance and actual usage. Sustained excess can lead to HTTP 402 responses. The separate per-project disk limit can put a database into read-only mode.
 
 Avoid removing search indexes to save space. Search relies on the partitioned indexes. The migration that installs the search reader checks these indexes when it runs. Once the migration is recorded in the ledger, rerunning setup skips it and its checks. In a separate Docker comparison with the same eight index definitions, the PGroonga `SMALL` and `MEDIUM` flags did not reduce the measured database size.
 
