@@ -1,4 +1,5 @@
 [
+  { "signature": "hooks.accounts_by_email(text)", "returns": "SETOF text" },
   { "signature": "hooks.agent_born(text, text)", "returns": "void" },
   { "signature": "hooks.capabilities()", "returns": "text[]" },
   { "signature": "hooks.file_session(uuid, text)", "returns": "TABLE(allowed boolean, session_required boolean)" },

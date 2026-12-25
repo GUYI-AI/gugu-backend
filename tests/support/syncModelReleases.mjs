@@ -40,7 +40,8 @@ export const later = [
   '20261225125000_search_reads_its_partitions',
   '20261225130000_identity_removal_ends_access',
   '20261225132000_friendship_exempt',
-  '20261225134000_sandbox_rule_required']
+  '20261225134000_sandbox_rule_required',
+  '20261225145000_accounts_by_email']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
