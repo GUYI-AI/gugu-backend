@@ -114,6 +114,13 @@ export function serviceStatus(output) {
   return statuses.join(', ')
 }
 
+// Docker's own message is not repeated: it can name a private registry.
+const pullFailures = [
+  [/toomanyrequests|too many requests|rate limit/i, 'An image registry refused a download: too many anonymous downloads from this network address. Wait a while and rerun setup; images already downloaded are kept.'],
+  [/no space left on device/i, 'The disk is full. Free some space and rerun setup.'],
+  [/TLS handshake timeout|i\/o timeout|connection reset by peer|Client\.Timeout exceeded|no such host/i, 'An image registry could not be reached. Check the network and rerun setup; images already downloaded are kept.'],
+]
+
 // Compose reports pulls by service or image. Only print our known service names.
 export function imageProgress(config, log = console.log) {
   const byImage = new Map()
@@ -122,11 +129,13 @@ export function imageProgress(config, log = console.log) {
     if (image) byImage.set(image, name)
   }
   const pending = new Set()
+  let failure = ''
   const done = new Set()
   // Each up call pulls only the images Compose needs. Never count skipped cache hits.
   const count = () => `Completed pulls: ${done.size}/${done.size + pending.size}.`
   return {
     line(line) {
+      failure = pullFailures.find(([pattern]) => pattern.test(line))?.[1] ?? failure
       const match = /^(Image )?(\S+) (Pulling|Pulled)$/.exec(line.trim())
       if (!match) return
       const name = match[1] ? byImage.get(match[2]) : match[2]
@@ -141,6 +150,8 @@ export function imageProgress(config, log = console.log) {
         log(`Pulled image for ${name}. ${count()}`)
       }
     },
+    /** Why an image could not be downloaded, in our words, or ''. */
+    failure: () => failure && ' ' + failure,
     waiting(seconds, phase) {
       if (pending.size) log(`Still pulling images for ${[...pending].join(', ')} (${seconds}s in this step). ${count()}`)
       else log(`Still starting ${phase} (${seconds}s in this step).`)

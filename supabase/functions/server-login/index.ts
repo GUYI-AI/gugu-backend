@@ -28,6 +28,7 @@ import { AuthUnavailable, bearerUser } from '../_shared/bearer-user.ts'
 import { magiclinkMinter } from '../_shared/magiclink.ts'
 import { logDbCode } from '../_shared/log-db-code.ts'
 import { logErrorType } from '../_shared/log-error-type.ts'
+import { pageCopy, type PageCopy } from './copy.ts'
 import {
   codeEntryStep,
   emailStep,
@@ -35,7 +36,6 @@ import {
   normalizeUserCode,
   otpStep,
   requestState,
-  signInAddress,
   type LoginView,
   type MachineInfo,
   type MachineLimitRefusal,
@@ -48,8 +48,6 @@ const supabaseUrl = () => Deno.env.get('SUPABASE_URL')!
 const serviceKey = () => Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 const anonKey = () => Deno.env.get('SUPABASE_ANON_KEY')!
 const admin = () => createClient(supabaseUrl(), serviceKey(), { auth: { persistSession: false } })
-// Set where Auth has phone sign-in on: the country code a number typed without "+" gets. Unset: the page takes email only.
-const phoneCountryCode = () => Deno.env.get('SERVER_LOGIN_PHONE_COUNTRY_CODE') ?? ''
 
 function randomUserCode(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8))
@@ -182,20 +180,11 @@ async function handlePoll(req: Request): Promise<Response> {
     case 'approved': {
       // 给这个人签一条**一次性**的 magiclink;server 拿它去 GoTrue 换自己的会话链。
       const { data: user, error: userError } = await client.auth.admin.getUserById(row.user_id!)
-      let email = user.user?.email
-      // 手机号账号没有邮箱,而 generate_link 只收邮箱:给它补一个谁也收不到信的地址(只在 auth.users 里)。
-      // 放在这里是因为两条批准路(approveAs、SSH 的 grant)都要经过 poll。
-      if (user.user && !email && user.user.phone_confirmed_at) {
-        // 地址用随机数:按账号 id 拼的话,别人能先拿它注册占住。
-        const aliased = await client.auth.admin.updateUserById(row.user_id!, { email: `u-${crypto.randomUUID()}@machine.gugu.invalid`, email_confirm: true })
-        if (aliased.error) log('alias_error', { user_id: row.user_id, http_status: aliased.error.status })
-        email = aliased.data.user?.email
-      }
-      if (userError || !email) {
+      if (userError || !user.user?.email) {
         log('poll_user_error', { user_id: row.user_id, http_status: userError?.status })
         return json({ error: 'server_error', error_description: 'approved user has no email' }, 500)
       }
-      const minted = await magiclinkMinter({ url: supabaseUrl(), serviceKey: serviceKey() })({ id: row.user_id!, email })
+      const minted = await magiclinkMinter({ url: supabaseUrl(), serviceKey: serviceKey() })({ id: row.user_id!, email: user.user.email })
       if (!minted.tokenHash) {
         log('poll_link_error', { user_id: row.user_id, http_status: minted.httpStatus })
         return json({ error: 'server_error', error_description: 'could not mint a login link' }, 500)
@@ -320,16 +309,16 @@ async function loadView(userCode: string): Promise<LoginView | null> {
 }
 
 /** 这条请求已经走完 / 过期 / 被拒:直接给结局页,❌ 再让人填邮箱。 */
-function unusableRequest(view: LoginView): Response | null {
+function unusableRequest(copy: PageCopy, view: LoginView): Response | null {
   switch (requestState(view)) {
     case 'approved':
-      return html(finalPage('alreadyApproved'))
+      return html(finalPage(copy, 'alreadyApproved'))
     case 'denied':
-      return html(finalPage('denied'))
+      return html(finalPage(copy, 'denied'))
     case 'refused':
-      return html(finalPage('machineLimit', view.machine?.hostname))
+      return html(finalPage(copy, 'machineLimit', view.machine?.hostname))
     case 'expired':
-      return html(finalPage('expired'))
+      return html(finalPage(copy, 'expired'))
     case 'pending':
       return null
   }
@@ -379,65 +368,60 @@ async function gotrue(path: string, body: unknown, accessToken?: string): Promis
   return { ok: response.ok, status: response.status, data }
 }
 
-async function handlePage(req: Request): Promise<Response> {
-  const countryCode = phoneCountryCode()
+async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
   const url = new URL(req.url)
   if (req.method === 'GET') {
     const typed = url.searchParams.get('code')
     // 没带短码(有人把链接截短了、或自己敲地址)⇒ 让他把终端里的短码输进来,❌ 直接报「不存在」。
-    if (typed === null || !typed.trim()) return html(codeEntryStep())
+    if (typed === null || !typed.trim()) return html(codeEntryStep(copy))
     const userCode = normalizeUserCode(typed)
     const view = await loadView(userCode)
-    if (!view) return html(codeEntryStep(typed, '没有找到这个短码。核对一下服务器终端里打出来的那一串（形如 ABCD-EFGH）。'))
-    return unusableRequest(view) ?? html(emailStep(view, userCode, undefined, Boolean(countryCode)))
+    if (!view) return html(codeEntryStep(copy, typed, copy.codeEntry.notFound))
+    return unusableRequest(copy, view) ?? html(emailStep(copy, view, userCode))
   }
   const form = await req.formData()
   const action = String(form.get('action') ?? '')
   const userCode = normalizeUserCode(String(form.get('code') ?? ''))
   const view = await loadView(userCode)
-  if (!view) return html(codeEntryStep('', '这个短码已经失效。回到服务器终端，用最新打出来的链接再打开一次。'))
-  const unusable = unusableRequest(view)
+  if (!view) return html(codeEntryStep(copy, '', copy.codeEntry.gone))
+  const unusable = unusableRequest(copy, view)
   if (unusable) return unusable
 
   if (action === 'deny') {
     await deny(userCode)
-    return html(finalPage('denied'))
+    return html(finalPage(copy, 'denied'))
   }
 
-  // 邮箱,或(开了手机号的部署)带「+区号」的手机号;两者靠 '@' 区分。
-  const email = signInAddress(String(form.get('email') ?? ''), countryCode)
-  const byPhone = Boolean(countryCode && email) && !email.includes('@')
-  const emailForm = (error: string) => emailStep(view, userCode, error, Boolean(countryCode))
-  const otpBody = byPhone ? { phone: email } : { email }
+  const email = String(form.get('email') ?? '').trim().toLowerCase()
   if (action === 'send-code') {
-    if (!email) return html(emailForm(countryCode ? '请填写手机号或邮箱。' : '请填写邮箱。'))
+    if (!email) return html(emailStep(copy, view, userCode, copy.signIn.needEmail))
     // 只给已有的咕咕账号发码:server 登录不是注册入口。
-    const sent = await gotrue('/otp', { ...otpBody, create_user: false })
+    const sent = await gotrue('/otp', { email, create_user: false })
     if (!sent.ok) {
       log('otp_send_error', { http_status: sent.status })
-      const message = sent.status === 429 ? '发送太频繁，请稍等一分钟再试。' : `验证码没发出去：这个${byPhone ? '手机号' : '邮箱'}可能还没有咕咕账号。`
-      return html(form.get('resend') ? otpStep(view, userCode, email, { error: message }) : emailForm(message))
+      const message = sent.status === 429 ? copy.signIn.tooOften : copy.signIn.notSent
+      return html(form.get('resend') ? otpStep(copy, view, userCode, email, { error: message }) : emailStep(copy, view, userCode, message))
     }
-    return html(otpStep(view, userCode, email, { resent: Boolean(form.get('resend')) }))
+    return html(otpStep(copy, view, userCode, email, { resent: Boolean(form.get('resend')) }))
   }
 
   if (action === 'approve') {
     const otp = String(form.get('otp') ?? '').replace(/\s+/g, '')
-    const verified = await gotrue('/verify', { type: byPhone ? 'sms' : 'email', ...otpBody, token: otp })
+    const verified = await gotrue('/verify', { type: 'email', email, token: otp })
     const accessToken = verified.data.access_token as string | undefined
     const userId = (verified.data.user as { id?: string } | undefined)?.id
     if (!verified.ok || !accessToken || !userId) {
-      return html(otpStep(view, userCode, email, { error: `验证码不对或已过期。检查最新那${byPhone ? '条短信' : '封邮件'}，或点「没收到？重新发送」。` }))
+      return html(otpStep(copy, view, userCode, email, { error: copy.otp.wrong }))
     }
     // 这条网页会话只用来确认「是你本人」,确认完立刻作废,❌ 不在用户账号上留一条闲置会话。
     await gotrue('/logout?scope=local', {}, accessToken).catch(() => undefined)
     // 超了机器上限就当场把哪条上限、用了几台说清楚。
     const approval = await approveAs(userCode, userId)
-    if (approval.status === 'refused') return html(finalPage('machineLimit', view.machine?.hostname, approval.refusal))
-    if (approval.status === 'failed') return html(finalPage('failed'))
-    return html(finalPage('approved', view.machine?.hostname))
+    if (approval.status === 'refused') return html(finalPage(copy, 'machineLimit', view.machine?.hostname, approval.refusal))
+    if (approval.status === 'failed') return html(finalPage(copy, 'failed'))
+    return html(finalPage(copy, 'approved', view.machine?.hostname))
   }
-  return html(emailStep(view, userCode, undefined, Boolean(countryCode)))
+  return html(emailStep(copy, view, userCode))
 }
 
 const loginActions = { start: handleStart, poll: handlePoll, grant: handleGrant, view: handleAppView, decide: handleAppDecide }
@@ -447,11 +431,12 @@ Deno.serve(async (req) => {
   const path = new URL(req.url).pathname.replace(/\/+$/, '')
   const appRoute = path.endsWith('/server-login/view') || path.endsWith('/server-login/decide')
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
+  const copy = pageCopy(req.headers.get('accept-language'))
   const route = req.method === 'POST' ? loginRoutes.find(action => path.endsWith('/server-login/' + action)) : undefined
   try {
-    return await (route ? loginActions[route](req) : handlePage(req))
+    return await (route ? loginActions[route](req) : handlePage(req, copy))
   } catch (error) {
     log('unhandled', { route: route ?? 'page', error_type: logErrorType(error) })
-    return appRoute ? json({ error: 'server_error' }, 500) : html(finalPage('error'))
+    return appRoute ? json({ error: 'server_error' }, 500) : html(finalPage(copy, 'error'))
   }
 })
