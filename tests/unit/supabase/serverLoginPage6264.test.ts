@@ -151,4 +151,12 @@ describe('server-login page language', () => {
     expect(pageCopy('fr-FR,fr;q=0.9,zh;q=0.4')).toBe(zh)
     for (const other of ['fr-FR,fr;q=0.9', '*', '', null]) expect(pageCopy(other)).toBe(en)
   })
+
+  it('styles the title of a page that could not go on as a title, not as the caution box', () => {
+    for (const kind of ['expired', 'failed', 'machineLimit'] as const) {
+      const shown = finalPage(en, kind, 'box')
+      expect(shown).toContain('<h1 class="warn">')
+      expect(shown).not.toMatch(/(^|[}\s,])\.warn\{/m)
+    }
+  })
 })
