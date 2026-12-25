@@ -19,13 +19,14 @@ let ids: Awaited<ReturnType<typeof seed>>
 
 /**
  * ann searches. `own` signs in with the address; `seat` signs in with another one and an extension says the address is
- * theirs too. The rest are accounts an answer must not bring through: removed, banned, somebody else's agent, ann.
+ * theirs too. The rest are accounts an answer must not bring through: removed, closed (an extension says it is not live),
+ * somebody else's agent, ann.
  */
 async function seed() {
-  const [ann, own, seat, removed, banned, agent] = Array.from({ length: 6 }, () => randomUUID())
+  const [ann, own, seat, removed, closed, agent] = Array.from({ length: 6 }, () => randomUUID())
   const tag = randomUUID().slice(0, 8)
   const address = `work-${tag}@accounts-by-email.invalid`
-  for (const [name, id] of [['ann', ann], ['own', own], ['seat', seat], ['removed', removed], ['banned', banned]] as const) {
+  for (const [name, id] of [['ann', ann], ['own', own], ['seat', seat], ['removed', removed], ['closed', closed]] as const) {
     const email = name === 'own' ? address : `${name}-${tag}@accounts-by-email.invalid`
     await database.query(`INSERT INTO auth.users (id,aud,role,email,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
       VALUES ($1,'authenticated','authenticated',$2,'{"provider":"email","providers":["email"]}','{}',now(),now())`, [id, email])
@@ -35,8 +36,9 @@ async function seed() {
   await database.query(`INSERT INTO identity.users (id,type,display_name,owner_user_id) VALUES ($1,'agent',$2,$3)`,
     [agent, `agent-${tag}`, own])
   await database.query('UPDATE identity.users SET removed_at=now() WHERE id=$1', [removed])
-  await database.query("UPDATE auth.users SET banned_until=now()+interval '1 day' WHERE id=$1", [banned])
-  return { ann: ann!, own: own!, seat: seat!, removed: removed!, banned: banned!, agent: agent!, tag, address }
+  await database.query(`CREATE OR REPLACE FUNCTION hooks.principal_live(p_actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path TO 'pg_catalog' AS $hook$ SELECT p_actor <> '${closed}'::uuid $hook$`)
+  return { ann: ann!, own: own!, seat: seat!, removed: removed!, closed: closed!, agent: agent!, tag, address }
 }
 
 /** The ids `identity.search_users` returns to ann, in its order. */
@@ -54,7 +56,7 @@ async function rows(query: string): Promise<Record<string, unknown>[]> {
 /** What an extension does: replace the hook. `answer` is a query over p_email returning account ids. */
 const extension = (answer: string) => database.query(`CREATE OR REPLACE FUNCTION hooks.accounts_by_email(p_email text)
   RETURNS SETOF text LANGUAGE sql STABLE SET search_path TO 'pg_catalog' AS $hook$ ${answer} $hook$`)
-const everyone = () => [ids.seat, ids.removed, ids.banned, ids.agent, ids.ann].map(id => `SELECT '${id}'::text`).join(' UNION ALL ')
+const everyone = () => [ids.seat, ids.removed, ids.closed, ids.agent, ids.ann].map(id => `SELECT '${id}'::text`).join(' UNION ALL ')
 
 beforeAll(async () => {
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname)) throw new Error('accountsByEmail.test requires a disposable loopback database')
