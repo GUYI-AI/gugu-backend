@@ -132,6 +132,18 @@ describe('a system notice keeps its text', () => {
   }))
 })
 
+it('an agent\'s failed reply stays as an ordinary message when its owner\'s account is erased', () => fixture(async room => {
+  const [failed, said] = [randomUUID(), randomUUID()]
+  await failure(room, 'network', failed)
+  await insert(room.owner, { id: said, chat: room.group, sender: room.agent, type: 'text' })
+  const row = async (id: string) => (await db.query('SELECT content, content_type, sender_user_id, seq, client_message_id FROM chat.messages WHERE id=$1', [id])).rows[0]
+  const [before, beforeSaid] = [await row(failed), await row(said)]
+  expect(before).toMatchObject({ content_type: 'system', sender_user_id: room.agent })
+  await db.query('SELECT identity.erase_human_account($1)', [room.owner])
+  expect(await row(failed)).toEqual({ ...before, content_type: 'text', sender_user_id: null })
+  expect(await row(said)).toEqual({ ...beforeSaid, sender_user_id: null })
+}))
+
 it('a host retrying across the install says each failed reply once; the rollback puts both functions back', () => fixture(async room => {
   const functions = async () => (await db.query(`SELECT pg_get_functiondef(p.oid) d, p.proacl::text acl FROM pg_proc p
     WHERE p.oid IN ('chat.messages_take_annotations()'::regprocedure, 'chat_private.guard_human_dm_message()'::regprocedure) ORDER BY 1`)).rows

@@ -5,7 +5,8 @@
 -- before a client sends it.
 --
 -- Both checks go into functions that chat.messages already runs, so installing this waits for no table and a send in
--- progress is not held up. Notices already stored stay as they are.
+-- progress is not held up. Notices already stored stay as they are; one whose sender's account is erased later is shown
+-- as an ordinary message.
 -- Rollback: ops/rollback-system-notices-server-written.sql
 CREATE OR REPLACE FUNCTION chat.messages_take_annotations() RETURNS trigger
     LANGUAGE plpgsql
@@ -50,7 +51,14 @@ BEGIN
     IF ROW(NEW.content, NEW.content_type, NEW.encrypted_content, NEW.encryption_key_id)
        IS NOT DISTINCT FROM
        ROW(OLD.content, OLD.content_type, OLD.encrypted_content, OLD.encryption_key_id)
-    THEN RETURN NEW; END IF;
+    THEN
+      -- A failed reply whose agent is gone with its account stays as an ordinary message of a sender who is gone.
+      IF NEW.sender_user_id IS NULL AND OLD.sender_user_id IS NOT NULL AND OLD.content_type = 'system'
+         AND chat_private.is_turn_failure(OLD.client_message_id) THEN
+        NEW.content_type := 'text';
+      END IF;
+      RETURN NEW;
+    END IF;
     IF OLD.content_type = 'system' THEN
       RAISE EXCEPTION 'A system notice keeps the text it was written with' USING ERRCODE = '42501', HINT = 'system_notice_server_only';
     END IF;
