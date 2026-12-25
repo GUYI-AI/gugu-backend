@@ -208,6 +208,10 @@ try {
     console.log(next, 'preserved the custom limit and client settings and filled the missing limit.')
     await verify(accounts[1])
     await verifyDocuments(accounts[1])
+    // This stack has both key pairs. Its functions read the older one (_shared/project-keys.ts).
+    assert.ok(parseEnv(readFileSync(envFile, 'utf8')).SUPABASE_PUBLISHABLE_KEY, 'The stack should have a publishable key too')
+    const info = await (await fetch(origin + '/functions/v1/server-info')).json()
+    assert.ok(info.service === 'gugu' && info.anonKey === config().VITE_SUPABASE_ANON_KEY, 'server-info should give the stack\'s anon key')
     await ready(origin+'/auth/v1/health')
     // Phone sign-in stays on as configured, with no SMS provider to deliver the code.
     await phoneSignUp(/Unable to get SMS provider/)
