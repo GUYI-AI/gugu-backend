@@ -5,9 +5,9 @@ SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261225094500_provision_without_command_key')
-       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261225094500_provision_without_command_key') THEN
-        RAISE EXCEPTION '20261225094500_provision_without_command_key rollback requires its release and no later release';
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261225102000_provision_without_command_key')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261225102000_provision_without_command_key') THEN
+        RAISE EXCEPTION '20261225102000_provision_without_command_key rollback requires its release and no later release';
     END IF;
 END $order$;
 
@@ -184,6 +184,6 @@ END;
 $_$;
 GRANT ALL ON FUNCTION identity.provision_taskpage_agent(p_agent_id uuid, p_display_name text, p_name_mode text, p_agent_type text, p_device_id text, p_local_path text, p_group_chat_id text, p_new_group_id text, p_group_name text, p_name_serial_base text) TO authenticated;
 
-DELETE FROM gugu_install.releases WHERE version = '20261225094500_provision_without_command_key';
+DELETE FROM gugu_install.releases WHERE version = '20261225102000_provision_without_command_key';
 NOTIFY pgrst, 'reload schema';
 COMMIT;

@@ -178,7 +178,7 @@ describe('chat event numbers', () => {
       await x.query("INSERT INTO chat.message_reactions(message_id,user_id,emoji) VALUES ($1,$2,'👍')", [reacted.id, b])
       const start = (await head(chat))!.next_ev, heard = (await told(chat)).length
       // A lock on any table x has written would wait here until lock_timeout. Up to this release only: a later one may
-      // have to wait for x (20261225094600 alters the commands table, which every send holds).
+      // have to wait for x (20261225102100 alters the commands table, which every send holds).
       const reached = new Error('past the release under test')
       await installReleases(installer, { onRelease: version => { if (version > '20261225083000_number_changes_together') throw reached } })
         .catch(error => { if (error !== reached) throw error })
