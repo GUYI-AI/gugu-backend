@@ -7,12 +7,13 @@ function realtime() {
   let hear = (_: { payload: { bot: string } }) => {}
   // As realtime-js: removing a channel reports CLOSED to its subscriber before it returns.
   const removeChannel = vi.fn(async () => { joins.at(-1)!.status('CLOSED'); return 'ok' })
-  const client = { realtime: { setAuth: async () => {} }, removeChannel, channel: (topic: string, options: unknown) => {
+  const disconnect = vi.fn(async () => 'ok')
+  const client = { realtime: { setAuth: async () => {}, disconnect }, removeChannel, channel: (topic: string, options: unknown) => {
     const channel = { on: (_type: string, _filter: unknown, listener: typeof hear) => { hear = listener; return channel },
       subscribe: (status: (status: string) => void) => { joins.push({ topic, options, status }); return channel } }
     return channel
   } }
-  return { joins, removeChannel, waits: botWaits(() => client as never), signal: (bot: string) => hear({ payload: { bot } }) }
+  return { joins, removeChannel, disconnect, waits: botWaits(() => client as never), signal: (bot: string) => hear({ payload: { bot } }) }
 }
 const here = () => new AbortController().signal
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
@@ -54,6 +55,29 @@ describe('bot waits', () => {
     rt.joins[0].status('CHANNEL_ERROR'); rt.joins[0].status('SUBSCRIBED')
     expect(await looks).toEqual([true, true])
     expect(rt.joins).toHaveLength(1)
+  })
+
+  it('a channel the server closed is joined again on a new connection, and every wait looks once', async () => {
+    const rt = realtime(), wait = await joined(rt), look = wait.next(Date.now() + 50_000)
+    const connections = rt.disconnect.mock.calls.length
+    rt.joins[0].status('CLOSED'); await settle()
+    expect(rt.joins).toHaveLength(2)
+    expect(rt.disconnect).toHaveBeenCalledTimes(connections + 1)
+    rt.joins[1].status('SUBSCRIBED')
+    expect(await look).toBe(true)
+    const next = wait.next(Date.now() + 50_000); rt.signal('a')
+    expect(await next).toBe(true)
+  })
+
+  it('closed with no one waiting, or closed and not joined again, the next wait joins', async () => {
+    const rt = realtime(); (await joined(rt)).close()
+    rt.joins[0].status('CLOSED'); await settle()
+    expect(rt.joins).toHaveLength(1)
+    await joined(rt)
+    rt.joins[1].status('CLOSED'); await settle()
+    rt.joins[2].status('TIMED_OUT'); await settle()
+    await joined(rt)
+    expect(rt.joins).toHaveLength(4)
   })
 
   it('a first join that fails is an error, never a silent wait, and the next wait joins afresh', async () => {

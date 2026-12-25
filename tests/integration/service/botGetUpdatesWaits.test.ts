@@ -131,6 +131,21 @@ describe('getUpdates with a timeout over Realtime', () => {
     await db.query('UPDATE identity.bot_tokens SET disabled_at=NULL WHERE agent_user_id=$1', [bot.agent_user_id])
   })
 
+  it('a channel Realtime closes is joined again: the wait under way still gets its message at once', async () => {
+    const [bot] = bots, waiting = poll(bot, { timeout: 20 })
+    await pause(700)
+    // As at an expired token: the server says why and closes the channel, which the client does not join again itself.
+    const [channel] = edge.getChannels()
+    void channel.send({ type: 'access_token', access_token: 'not a token' } as never) // never acknowledged
+    for (const end = Date.now() + 5000; edge.getChannels().includes(channel) && Date.now() < end;) await pause(20)
+    expect(edge.getChannels()).not.toContain(channel)
+    await pause(1500)
+    const sent = await say(bot.agent_user_id, 'after the close'), answer = await waiting
+    expect(answer.body.result.map((update) => update.message.text)).toEqual(['after the close'])
+    expect(answer.at - sent).toBeLessThan(1000)
+    await poll(bot, { timeout: 1, offset: answer.body.result[0].update_id + 1 })
+  })
+
   it('a wait holds no database transaction and no lock', async () => {
     const [bot] = bots, waiting = poll(bot, { timeout: 2 })
     await pause(1000)

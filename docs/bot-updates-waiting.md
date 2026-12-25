@@ -14,7 +14,11 @@ Bots that call without a timeout are not counted. A bot that hung up early is co
 ## When to move the waiting out of the edge function
 
 **When more than 20 bots wait at once.** Then hold the waits in an always-running service, such as `services/files`,
-instead. Measured on 4 cores and edge-runtime v1.74.1 and v1.74.3, restarting the function container while every bot was
+instead of the edge function; the database side stays as it is. Nothing raises an alarm at that number: whoever runs the
+installation sees it with the query above, so run it before a large batch of bots is connected and after a restart that
+bots complain about. What bots see beyond it is the 503 below, more of them the more are waiting.
+
+Measured on 4 cores and edge-runtime v1.74.1 and v1.74.3, restarting the function container while every bot was
 waiting, three times per version:
 
 | Bots waiting | Bots that got one 503 after the restart | Longest delay of a message sent around the restart |
@@ -25,11 +29,13 @@ waiting, three times per version:
 | 50 | 40 to 44 | 13.7 s |
 
 At every size no message was lost or handed out twice, no bot got a second 503, and the last 503 came about 12
-seconds after the restart. The 503 comes from the runtime: after a restart it starts one worker per core at a time, and a request that
-finds none free is refused after 10 seconds. A waiting request keeps its worker busy, so more waiting bots mean more
-refusals. In an
-earlier run with 100 bots, before starting a worker was made cheaper (#29), one worker reached its CPU limit after a
-restart and cut off 74 waits at once.
+seconds after the restart. The 503 comes from the runtime: after a restart it starts one worker per core at a time, and a
+request that finds none free is refused after 10 seconds. A waiting request keeps its worker busy, so more waiting bots
+mean more refusals. In an earlier run with 100 bots, before starting a worker was made cheaper (#29), one
+worker reached its CPU limit after a restart and cut off 74 waits at once.
+
+Libraries call again after such a 503 on their own (checked with grammY and python-telegram-bot), and the message is still
+there for that call.
 
 ## Known limits
 

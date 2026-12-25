@@ -23,7 +23,13 @@ export function botWaits(client: () => Pick<SupabaseClient<any, any, any>, 'chan
   const waiting = new Map<string, Set<{ wake: () => void }>>()
   let joined: Promise<void> | null = null
 
+  const lookAgain = () => { for (const waits of waiting.values()) for (const wait of waits) wait.wake() }
+  const listen = () => joined ??= join().catch((error) => { joined = null; throw error })
+
   async function join(): Promise<void> {
+    // A connection of its own each time: Realtime judges an API key by the token its gateway gave the connection, and
+    // closes the channel when that token expires. Joined again on the same connection, it would still be expired.
+    await client().realtime.disconnect()
     await client().realtime.setAuth()
     await new Promise<void>((resolve, reject) => {
       let up = false, failed = false
@@ -33,9 +39,13 @@ export function botWaits(client: () => Pick<SupabaseClient<any, any, any>, 'chan
       }).subscribe((status) => {
         if (status === 'SUBSCRIBED') {
           // Joined again after a drop: what was signalled meanwhile is lost, so every wait looks once.
-          if (up) for (const waits of waiting.values()) for (const wait of waits) wait.wake()
+          if (up) lookAgain()
           up = true
           resolve()
+        } else if (up && status === 'CLOSED') {
+          // Closed by the server, which realtime-js does not join again (a lost connection is CHANNEL_ERROR, and it does).
+          joined = null
+          if (waiting.size > 0) listen().then(lookAgain, () => {}) // failing that, the next wait joins, or says why not
         } else if (!up && !failed) {
           failed = true // removing the channel reports CLOSED here again
           void client().removeChannel(channel)
@@ -46,8 +56,7 @@ export function botWaits(client: () => Pick<SupabaseClient<any, any, any>, 'chan
   }
 
   return async (bot, gone) => {
-    joined ??= join().catch((error) => { joined = null; throw error })
-    await joined
+    await listen()
     let woken = false
     let wake = () => { woken = true }
     const wait = { wake: () => wake() }
