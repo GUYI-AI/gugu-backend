@@ -124,7 +124,7 @@ export async function authAuditIndexPresent(query) {
 
 // Releases that were published earlier and are no longer part of this source. A database that recorded one keeps the
 // ledger row and the objects it created; installation carries on. Only the versions listed here are accepted.
-const movedReleases = new Set(['20261222130000_organization_colleagues'])
+const movedReleases = new Set(['20261222130000_organization_colleagues', '20261225050000_terms_consent'])
 
 /** Verify the whole ledger before doing work, preserving source order even for backfilled versions. */
 export async function pendingReleases(query) {

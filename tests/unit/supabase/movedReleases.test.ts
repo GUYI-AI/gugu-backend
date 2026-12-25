@@ -14,6 +14,19 @@ describe('releases that left this source', () => {
     expect((await installReleases(ledgerOf([moved]))).applied).toEqual([])
   })
 
+  it('installs later releases on a database that recorded the withdrawn consent release', async () => {
+    const consent = '20261225050000_terms_consent'
+    const later = releases.filter((r) => r.version > consent)
+    expect(releases.map((r) => r.version)).not.toContain(consent)
+    expect(later.length).toBeGreaterThan(0)
+    const behind = async (sql: string) =>
+      sql.startsWith('SELECT version,digest')
+        ? [...releases.filter((r) => r.version < consent).map((r) => ({ version: r.version, digest: r.digest })),
+          { version: consent, digest: 'recorded' }]
+        : []
+    expect((await pendingReleases(behind)).map((r) => r.version)).toEqual(later.map((r) => r.version))
+  })
+
   it('still refuses any other release this source does not know', async () => {
     await expect(pendingReleases(ledgerOf([moved, '20261222130001_unknown'])))
       .rejects.toThrow('Database has release 20261222130001_unknown that this source does not know')
