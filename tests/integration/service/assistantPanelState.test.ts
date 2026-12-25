@@ -180,7 +180,7 @@ describe('durable assistant panel contract', () => {
     await failure(() => commit({ domain: 'memory', key: 'protected', revision: repeated.revision, data, body: replacement.id, hash: replacement.hash, runtime: instance }), /deleted/)
   })
 
-  it('names a removed assistant without weakening live body or owner authorization', async () => {
+  it('refuses a removed assistant without weakening live body or owner authorization', async () => {
     const body = await file()
     const data = { relativePath: 'fixture.md',title: 'Fixture' }
     const saved = await commit({ domain: 'memory',key: 'live',data,body: body.id,hash: body.hash,runtime: instance })
@@ -190,7 +190,7 @@ describe('durable assistant panel contract', () => {
     await db.query('SAVEPOINT removed_commit')
     try {
       await expect(commit({ domain: 'memory',key: 'removed',data,body: body.id,hash: body.hash,runtime: instance }))
-        .rejects.toMatchObject({ code: '42501',message: 'Personal assistant has been removed' })
+        .rejects.toMatchObject({ code: '42501',message: 'Personal assistant is not available to this account' })
     } finally { await db.query('ROLLBACK TO SAVEPOINT removed_commit') }
     await failure(() => as(stranger,() => call('assistant_panel_commit',[agent,randomUUID(),'personality','hidden',0,'save','{}',null,null,null,null])),/not available/)
     expect((await db.query('SELECT count(*)::int AS n FROM identity.assistant_panel_items WHERE assistant_user_id=$1 AND resource_key=$2',[agent,'removed'])).rows[0]!.n).toBe(0)

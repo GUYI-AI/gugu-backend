@@ -112,7 +112,7 @@ describe('reading an agent\'s row', () => {
     const agent = await newAgent('Member')
     const group = await newChat('group', [owner, viewer, outsider, agent])
     expect([await reads(viewer, agent), await reads(outsider, agent)]).toEqual([true, true])
-    await as(viewer, 'SELECT identity.archive_user($1)', [viewer])
+    await db.query('UPDATE identity.users SET removed_at = clock_timestamp() WHERE id = $1', [viewer])
     await as(outsider, 'SELECT chat.remove_group_member_as($1, $2, $2)', [group, outsider])
     expect((await db.query('SELECT user_id FROM chat.chat_members WHERE chat_id = $1 AND user_id = $2', [group, viewer])).rows).toHaveLength(1)
     expect([await reads(viewer, agent), await reads(outsider, agent)]).toEqual([false, false])
