@@ -307,17 +307,13 @@ describe('Agent group invitation consent', () => {
     expect(await reject("UPDATE chat.group_invitations SET status = 'accepted' WHERE id = $1", [invitation.invitation_id])).toMatch(/permission denied/)
     expect(await members(group)).toEqual([owner, ownAgent].sort())
   })
-  it('blocks the legacy direct-add RPC while preserving owner-approved incoming Agent requests', async () => {
-    await asUser(owner)
-    expect(await reject('SELECT * FROM chat.get_or_create_agent_social_group($1,$2::text[])', [ownAgent, [receiver]])).toMatch(/permission denied/)
+  it('no longer accepts a request to an Agent into a group', async () => {
     await asService()
     const request = randomUUID()
-    await database.query("INSERT INTO identity.friend_requests (id,sender_id,receiver_id,message) VALUES ($1,$2,$3,'Hello from the requester')", [request, receiver, ownAgent])
+    await database.query("INSERT INTO identity.friend_requests (id,sender_id,receiver_id) VALUES ($1,$2,$3)", [request, receiver, ownAgent])
     await asUser(owner)
-    const { rows } = await database.query<{ chat_id: string }>('SELECT * FROM identity.accept_friend_request_by_id($1)', [request])
-    expect(await members(rows[0]!.chat_id)).toEqual([owner, ownAgent, receiver].sort())
-    // The owner accepts; the greeting is still the requester's message.
-    expect((await database.query('SELECT sender_user_id, content FROM chat.messages_view WHERE id = $1', ['friend-request:' + request])).rows)
-      .toEqual([{ sender_user_id: receiver, content: 'Hello from the requester' }])
+    expect(await reject('SELECT * FROM identity.accept_friend_request_by_id($1)', [request])).toContain('Friend request not found')
+    await asService()
+    expect((await database.query("SELECT to_regprocedure('chat.get_or_create_agent_social_group(text,text[])') AS door")).rows).toEqual([{ door: null }])
   })
 })

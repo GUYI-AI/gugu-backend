@@ -167,7 +167,6 @@ const ENROLL = '⇒chat.enroll_topic_agent_owner⇒chat.enforce_group_member_lim
 const BRANCH_ONLY = new Map<string, { row: string; why: string }>([
   ['chat.create_gugu_group', { row: '⇒chat.refuse_topic_under_archived_source:', why: `${TOPIC_ONLY}; its one chats insert is VALUES (p_chat_id, 'group', …)` }],
   ['chat.request_agent_friend_contact', { row: '⇒chat.refuse_topic_under_archived_source:', why: `${TOPIC_ONLY}; its one chats insert is VALUES (v_chat_id, 'group', …)` }],
-  ['identity.accept_friend_request_by_id', { row: '⇒chat.refuse_topic_under_archived_source:', why: `${TOPIC_ONLY}; its chats row comes from chat.get_or_create_agent_social_group, VALUES (v_chat_id, 'group', …)` }],
   ['identity.finalize_agent_team', { row: '⇒chat.refuse_topic_under_archived_source:', why: `${TOPIC_ONLY}; its chats row comes from chat.create_gugu_group, VALUES (p_chat_id, 'group', …)` }],
   ['chat.publish_native_conversation_message', { row: ENROLL, why: `${ENROLL_WHERE_ONLY} (it sets inbox_published_at)` }],
   ['chat.set_agent_listen_mode_as', { row: ENROLL, why: `${ENROLL_WHERE_ONLY} (it sets listen_mode)` }],
