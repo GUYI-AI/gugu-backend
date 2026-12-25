@@ -186,6 +186,18 @@ describe('Agent group invitation consent', () => {
     expect(await reject('SELECT chat.request_group_invitation_as($1,$2,$3,$4)', [group, externalAgent, '请协助评审', ownAgent]))
       .toMatch(/invitee_not_visible/)
     expect(await reject('SELECT identity.set_agent_public($1,true)', [ownAgent])).toMatch(/agent_sharing_removed/)
+    // The old insert policy stays: while the Agent is still flagged a request gets in, but nobody can accept it.
+    const request = randomUUID()
+    const ask = 'INSERT INTO identity.friend_requests (id,sender_id,receiver_id,message) VALUES ($1,$2,$3,$4)'
+    await database.query(ask, [request, owner, externalAgent, 'May I use it?'])
+    await asUser(receiver)
+    expect(await reject('SELECT * FROM identity.accept_friend_request_by_id($1)', [request])).toMatch(/Friend request not found/)
+    await asService()
+    expect((await database.query('SELECT status FROM identity.friend_requests WHERE id=$1', [request])).rows).toEqual([{ status: 'pending' }])
+    await database.query('UPDATE identity.users SET agent_public = false WHERE id = $1', [externalAgent])
+    await asUser(outsider)
+    expect(await reject(ask, [randomUUID(), outsider, externalAgent, 'May I use it?'])).toMatch(/row-level security/)
+    await asUser(owner)
     const found = await database.query<{ id: string }>('SELECT id FROM identity.search_users($1)', ['External'])
     expect(found.rows.map((row) => row.id)).not.toContain(externalAgent)
     expect(await members(group)).toEqual([owner, ownAgent].sort())

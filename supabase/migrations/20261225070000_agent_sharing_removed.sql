@@ -8,7 +8,7 @@
 -- policy, the public agent profile policy and their index are left in place (changing them locks tables that live
 -- traffic reads) and go with a later policy change. A request let in that way can no longer be accepted.
 --
--- Requests to another account's agent that are still waiting are refused, so none of them can be accepted afterwards.
+-- Every request to an agent that is still waiting is refused, the owner's own included, so none can be accepted.
 -- Requests between people are not touched.
 --
 -- Rollback: ops/rollback-agent-sharing-removed.sql
