@@ -153,7 +153,7 @@ ${files}
     environment:
       GUGU_PUBLIC_SUPABASE_URL: "\${SUPABASE_PUBLIC_URL}"
 ` + (documents ? '      GUGU_FILES_URL: http://gugu-files:18320\n' : '') + (inbox ? `  gugu-inbox:
-    image: public.ecr.aws/supabase/mailpit:v1.22.3
+    image: ghcr.io/axllent/mailpit:v1.22.3
     restart: unless-stopped
     ports: ["127.0.0.1:\${GUGU_INBOX_PORT:-8025}:8025"]
 ` : '')
@@ -221,7 +221,7 @@ async function up(...names) {
     status = 'Service status unavailable'
   }
   throw Error(`Starting ${phase} failed. docker compose up failed (${failure}). Command output withheld.` +
-    (status ? ' ' + status + '.' : '') + ' Check docker compose ps --all in the stack directory before retrying.')
+    progress.failure() + (status ? ' ' + status + '.' : '') + ' Check docker compose ps --all in the stack directory before retrying.')
 }
 await up('db', 'auth', 'realtime', 'storage', 'gugu-templates', ...(inbox ? ['gugu-inbox'] : []))
 const address = compose('port', 'db', '5432').trim().match(/^127\.0\.0\.1:(\d+)$/)
