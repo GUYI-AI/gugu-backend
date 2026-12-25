@@ -1,10 +1,11 @@
 -- Rollback of 20261225135500_account_session_check.sql: identity.user_is_live and chat.files_authorize as before it, its
 -- triggers and functions dropped, and PostgREST's pre-request reset if it is still this release's. A gate an extension
 -- set itself is kept; an extension whose gate or triggers call these functions rolls back first.
--- Run at a quiet moment: on Supabase, dropping a trigger on an auth table locks every auth table, so a sign-in in flight
--- can fail with a deadlock. If the rollback itself is the one refused, run it again.
+-- Run at a quiet moment: on Supabase, dropping a trigger on an auth table locks every auth table. A lock not had within
+-- 200 ms ends the rollback with nothing changed; run it again.
 BEGIN;
-SET LOCAL lock_timeout = '5s';
+-- Dropping the triggers below locks the auth tables: give up after 200 ms instead of holding requests up.
+SET LOCAL lock_timeout = '200ms';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
