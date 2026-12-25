@@ -30,6 +30,7 @@ export const later = [
   '20261225093000_document_lease_key', // Two release names, not a key and its value. gitleaks:allow
   '20261225100000_attachment_gc_key', // As above. gitleaks:allow
   '20261225101000_expert_market',
+  '20261225101500_expert_account_live',
   '20261225102000_provision_without_command_key',
   '20261225102100_erasure_while_others_send']
 
