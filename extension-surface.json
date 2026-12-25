@@ -2,6 +2,7 @@
   { "signature": "hooks.agent_born(text, text)", "returns": "void" },
   { "signature": "hooks.capabilities()", "returns": "text[]" },
   { "signature": "hooks.file_session(uuid, text)", "returns": "TABLE(allowed boolean, session_required boolean)" },
+  { "signature": "hooks.friendship_exempt(text, text)", "returns": "boolean" },
   { "signature": "hooks.invite_policy(text, text, text[])", "returns": "text" },
   { "signature": "hooks.machine_limits(uuid)", "returns": "TABLE(max_machines integer, max_tunnel_machines integer, plan_id text)" },
   { "signature": "hooks.personal_principal_eligible(uuid)", "returns": "boolean" },
