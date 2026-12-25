@@ -22,7 +22,8 @@ BEGIN
     BEGIN
         RETURN COALESCE(hooks.sandbox_rule_required(v_account), true);
     EXCEPTION WHEN OTHERS THEN
-        RAISE LOG 'hooks.sandbox_rule_required failed, so the sandbox rule applies: %', SQLERRM;
+        -- The error's own text may carry account data, so only its code is logged.
+        RAISE LOG 'hooks.sandbox_rule_required failed (SQLSTATE %), so the sandbox rule applies', SQLSTATE;
         RETURN true;
     END;
 END;
@@ -30,7 +31,8 @@ $$;
 REVOKE ALL ON FUNCTION identity.sandbox_rule_on(text) FROM PUBLIC, anon, authenticated, service_role;
 
 -- For a client to show that the caller's own setting cannot turn the rule off. It answers about the caller only, and
--- fails where the hook gives no answer: a client must not tell the person something it does not know.
+-- fails where the hook gives no answer: a client must not tell the person something it does not know. A client shows
+-- what this raises, so an extension's own error text stops here.
 CREATE FUNCTION identity.sandbox_rule_required() RETURNS boolean
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO ''
 AS $$
@@ -38,10 +40,12 @@ DECLARE v_account text; v_required boolean;
 BEGIN
     SELECT COALESCE(u.owner_user_id, u.id) INTO v_account FROM identity.users u WHERE u.id = auth.uid()::text;
     IF NOT FOUND THEN RETURN false; END IF;
-    v_required := hooks.sandbox_rule_required(v_account);
-    IF v_required IS NULL THEN
-        RAISE EXCEPTION 'hooks.sandbox_rule_required must answer true or false' USING ERRCODE = '22004';
-    END IF;
+    BEGIN
+        v_required := hooks.sandbox_rule_required(v_account);
+    EXCEPTION WHEN OTHERS THEN
+        RAISE LOG 'hooks.sandbox_rule_required failed (SQLSTATE %)', SQLSTATE;
+    END;
+    IF v_required IS NULL THEN RAISE EXCEPTION 'sandbox_rule_unreadable'; END IF;
     RETURN v_required;
 END;
 $$;

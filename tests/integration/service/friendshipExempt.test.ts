@@ -138,6 +138,72 @@ it('is asked about two live people only, so a generous extension opens nothing e
   expect(await call(ids.ann, INVITE, [ids.group, ids.ben, ids.ann])).toMatchObject({ status: 'pending' })
 })
 
+it('keeps friends, and refuses strangers in its own words, when the extension fails', async () => {
+  await befriend(ids.ann, ids.cat)
+  await extension('1 / 0 > 0')
+  expect(await call<string>(ids.ann, DM, [ids.cat])).toEqual(expect.any(String))
+  const refused = await refusal(ids.ann, DM, [ids.ben])
+  expect(refused).toMatch(/dm_friendship_required/)
+  expect(refused).not.toMatch(/division/)
+  for (const to of [ids.cat, ids.ben]) {
+    expect(await call(ids.ann, INVITE, [ids.group, to, ids.ann])).toMatchObject({ status: 'pending' })
+  }
+})
+
+// Seating an exempt person writes the group's line while someone else may hold it: a send, or a join through the link.
+// The line is taken before the chats row, as everywhere else (gugu-dev#2284); in the other order these deadlock.
+it('seats an exempt person while others join through the link and post, without a deadlock', async () => {
+  await database.query('ROLLBACK') // other sessions must see the rows
+  const clients = [new Client({ connectionString: url }), new Client({ connectionString: url }), new Client({ connectionString: url })]
+  await Promise.all(clients.map((client) => client.connect()))
+  const made: Array<Awaited<ReturnType<typeof seed>>> = []
+  const as = async (client: DatabaseClient, user: string, sql: string, values: unknown[]) => {
+    await client.query('BEGIN')
+    try {
+      await client.query('SET LOCAL ROLE authenticated')
+      await client.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: user, role: 'authenticated' })])
+      await client.query(sql, values)
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    }
+  }
+  const [adder, joiner, sender] = clients as [DatabaseClient, DatabaseClient, DatabaseClient]
+  try {
+    await database.query(`CREATE OR REPLACE FUNCTION hooks.friendship_exempt(p_user_a text, p_user_b text)
+      RETURNS boolean LANGUAGE sql STABLE SET search_path TO 'pg_catalog' AS $hook$ SELECT true $hook$`)
+    const failures: string[] = []
+    for (let round = 0; round < 20; round++) {
+      const room = await seed()
+      made.push(room)
+      const { rows: [link] } = await database.query<{ public_id: number; join_token: string }>(
+        "UPDATE chat.chats SET join_token=$2, invite_link_enabled=true, join_mode='open' WHERE id=$1 RETURNING public_id, join_token",
+        [room.group, randomUUID()])
+      const results = await Promise.allSettled([
+        as(adder, room.ann, `SELECT ${INVITE}`, [room.group, room.ben, room.ann]),
+        as(joiner, room.cat, 'SELECT * FROM chat.join_public_group($1,$2)', [link!.public_id, link!.join_token]),
+        sender.query("INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type) VALUES($1,$2,$3,'meanwhile','text')",
+          [randomUUID(), room.group, room.ann]),
+      ])
+      for (const result of results) if (result.status === 'rejected') failures.push((result.reason as Error).message)
+    }
+    expect(failures).toEqual([])
+  } finally {
+    await database.query(`CREATE OR REPLACE FUNCTION hooks.friendship_exempt(p_user_a text, p_user_b text)
+      RETURNS boolean LANGUAGE sql STABLE SET search_path TO 'pg_catalog' AS $hook$ SELECT false $hook$`)
+    for (const room of made) {
+      const people = [room.ann, room.ben, room.cat]
+      await database.query('DELETE FROM chat.chats WHERE id=$1', [room.group])
+      await database.query('DELETE FROM identity.users WHERE owner_user_id = ANY($1)', [people])
+      await database.query('DELETE FROM auth.users WHERE id = ANY($1::uuid[])', [people])
+      await database.query('DELETE FROM identity.users WHERE id = ANY($1)', [people])
+    }
+    await Promise.all(clients.map((client) => client.end()))
+    await database.query(BEGIN_READING_REVISIONS) // for afterEach
+  }
+}, 60_000)
+
 it('treats a missing answer as no exemption', async () => {
   await extension('NULL::boolean')
   expect(await refusal(ids.ann, DM, [ids.ben])).toMatch(/dm_friendship_required/)

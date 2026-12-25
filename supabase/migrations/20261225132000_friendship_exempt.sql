@@ -1,7 +1,8 @@
--- Who needs no friendship. Two people message each other, and add each other to groups at once, when they are friends
--- or hooks.friendship_exempt says so. Nobody is exempt until an extension replaces the hook. Only two live people are
--- ever asked about, so an extension cannot open an agent's door or bring a removed account back. An exempt addition is
--- still judged by hooks.invite_policy, like any other. Rollback: ops/rollback-friendship-exempt.sql
+-- Who needs no friendship. Two people message each other when they are friends or hooks.friendship_exempt says so.
+-- A friend added to a group is invited and accepts; an exempt person is seated at once. Nobody is exempt until an
+-- extension replaces the hook. Only two live people are ever asked about, so an extension cannot open an agent's door
+-- or bring a removed account back, and a hook that fails exempts nobody. An exempt addition is still judged by
+-- hooks.invite_policy, like any other. Rollback: ops/rollback-friendship-exempt.sql
 SET LOCAL lock_timeout = '5s';
 
 CREATE FUNCTION hooks.friendship_exempt(p_user_a text, p_user_b text) RETURNS boolean
@@ -10,11 +11,19 @@ AS $$ SELECT false $$;
 REVOKE ALL ON FUNCTION hooks.friendship_exempt(text, text) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION chat.friendship_exempt(p_user_a text, p_user_b text) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO ''
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO ''
 AS $$
-    SELECT CASE WHEN (SELECT count(*) FROM identity.users u WHERE u.id IN (p_user_a, p_user_b) AND u.type = 'human') = 2
-                  AND identity.user_is_live(p_user_a) AND identity.user_is_live(p_user_b)
-                THEN COALESCE(hooks.friendship_exempt(p_user_a, p_user_b), false) ELSE false END;
+BEGIN
+    IF (SELECT count(*) FROM identity.users u WHERE u.id IN (p_user_a, p_user_b) AND u.type = 'human') <> 2
+       OR NOT identity.user_is_live(p_user_a) OR NOT identity.user_is_live(p_user_b) THEN RETURN false; END IF;
+    BEGIN
+        RETURN COALESCE(hooks.friendship_exempt(p_user_a, p_user_b), false);
+    EXCEPTION WHEN OTHERS THEN
+        -- The error's own text may carry account data, so only its code is logged.
+        RAISE LOG 'hooks.friendship_exempt failed (SQLSTATE %), so nobody is exempt', SQLSTATE;
+        RETURN false;
+    END;
+END;
 $$;
 REVOKE ALL ON FUNCTION chat.friendship_exempt(text, text) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -30,8 +39,6 @@ BEGIN
       AND a.type = 'human' AND b.type = 'human'
   ) THEN RETURN; END IF;
 
-  IF chat.friendship_exempt(p_user_a, p_user_b) THEN RETURN; END IF;
-
   -- Same canonical relationship and live-identity semantics as active_friendships.
   -- SHARE conflicts with DELETE and keeps removal from committing ahead of a
   -- write authorized by this row. A waiter rechecks the row after removal.
@@ -41,7 +48,8 @@ BEGIN
     AND identity.user_is_live(f.user_a_id)
     AND identity.user_is_live(f.user_b_id)
   FOR SHARE OF f;
-  IF NOT FOUND THEN
+  -- Friends never depend on the hook.
+  IF NOT FOUND AND NOT chat.friendship_exempt(p_user_a, p_user_b) THEN
     RAISE EXCEPTION 'dm_friendship_required'
       USING ERRCODE = '42501', HINT = 'dm_friendship_required';
   END IF;
@@ -64,6 +72,7 @@ BEGIN
         RETURN chat.add_group_agent_v2(p_chat_id,v_target.id,p_message,v_actor,p_confirmed => p_confirmed);
     END IF;
     IF chat.group_related(v_actor,v_target.id) OR chat.friendship_exempt(v_actor,v_target.id) THEN
+        PERFORM chat.lock_lines(ARRAY[p_chat_id]); -- @@@line-first: the line before the chats row (gugu-dev#2284)
         PERFORM 1 FROM chat.chats WHERE id = p_chat_id FOR UPDATE;
         v_denial := chat.group_add_denial(p_chat_id,v_target.id,v_actor);
         IF v_denial IS NOT NULL THEN RAISE EXCEPTION '%',v_denial; END IF;

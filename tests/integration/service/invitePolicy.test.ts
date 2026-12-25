@@ -333,15 +333,16 @@ describe('a rule an extension requires (20261225134000_sandbox_rule_required)', 
     expect(await call(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatchObject({ status: 'joined' })
   })
   it.each([
-    ['answers nothing', 'NULL::boolean', /must answer true or false/],
-    ['fails', '1 / 0 > 0', /division by zero/],
-  ])('asks for confirmation when it %s, and does not claim the rule is required', async (_name, answer, error) => {
+    ['answers nothing', 'NULL::boolean'],
+    ['fails', '1 / 0 > 0'],
+  ])('asks for confirmation when it %s, and does not claim the rule is required', async (_name, answer) => {
     await seat(ids.ben)
     await setRule('{}')
     await extension(answer)
     expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
     expect(await seated(ids.a1)).toBe(false)
-    expect(await refusal(ids.ann, REQUIRED, [])).toMatch(error)
+    // Fixed words: nothing of the extension's own error reaches the client.
+    expect(await refusal(ids.ann, REQUIRED, [])).toBe('sandbox_rule_unreadable')
     expect(await call(ids.ann, ADD, [ids.group, ids.a1, ids.ann, true])).toMatchObject({ status: 'joined' })
   })
 })
