@@ -100,14 +100,14 @@ p{margin:0 0 12px;opacity:.85}
 .machine dt{opacity:.6}.machine dd{margin:0;font-weight:500;word-break:break-all}
 .code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;padding:1px 5px;border-radius:5px;background:#f4f4f5}
-.warn{font-size:13px;padding:10px 12px;border-radius:8px;background:#fff7e6;color:#8a5a00;margin-bottom:16px}
+.caution{font-size:13px;padding:10px 12px;border-radius:8px;background:#fff7e6;color:#8a5a00;margin-bottom:16px}
 .note{font-size:13px;opacity:.65;margin:10px 0 0}
 label{display:block;font-size:13px;opacity:.7;margin:8px 0 4px}
 input{width:100%;font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #d4d4d8;background:transparent;color:inherit}
 input:focus{outline:none;border-color:#18181b;box-shadow:0 0 0 3px rgba(24,24,27,.12)}
 input.code{text-transform:uppercase;font-size:18px;text-align:center}
 input.otp{font-size:20px;letter-spacing:.3em;text-align:center}
-button,.btn{font:inherit;font-weight:500;min-height:44px;padding:0 18px;border-radius:999px;border:0;cursor:pointer;
+button,.btn{font:inherit;font-weight:500;min-height:44px;padding:10px 18px;border-radius:999px;border:0;cursor:pointer;
   margin-top:14px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
 button[disabled]{opacity:.6;cursor:default}
 .primary{background:#18181b;color:#fff;width:100%}
@@ -117,7 +117,7 @@ button[disabled]{opacity:.6;cursor:default}
 .err{color:#b91c1c;font-size:14px;margin-bottom:10px}
 .ok-note{color:#15803d;font-size:14px;margin-bottom:10px}
 @media (prefers-color-scheme:dark){body{background:#18181b;color:#fafafa}.card{background:#27272a}
-  .machine,code{background:#3f3f46}.warn{background:#3b2f14;color:#f5c26b}.primary{background:#fafafa;color:#18181b}
+  .machine,code{background:#3f3f46}.caution{background:#3b2f14;color:#f5c26b}.primary{background:#fafafa;color:#18181b}
   .steps li span{background:#3f3f46}.steps li.now span{background:#fafafa;color:#18181b}
   input{border-color:#52525b}input:focus{border-color:#fafafa;box-shadow:0 0 0 3px rgba(250,250,250,.15)}
   .err{color:#f87171}.ok-note{color:#4ade80}}
@@ -176,7 +176,7 @@ ${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
 
 export function emailStep(copy: PageCopy, view: LoginView, userCode: string, error?: string): string {
   return page(copy, copy.signIn.title, `<h1>${copy.signIn.heading}</h1>
-${machineCard(copy, view, userCode)}<div class="warn">${copy.warning}</div>${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
+${machineCard(copy, view, userCode)}<div class="caution">${copy.warning}</div>${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
 <form method="post">${hidden('action', 'send-code')}${hidden('code', userCode)}
 <label for="email">${copy.signIn.email}</label>
 <input id="email" name="email" type="email" autocomplete="email" inputmode="email" required autofocus>
