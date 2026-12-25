@@ -491,6 +491,39 @@ describe('the Bot API', () => {
     expect((await db.query('SELECT status FROM chat.message_deliveries WHERE message_id=$1', [first])).rows).toEqual([{ status: 'read' }])
   })
 
+  it.each([['as #24 has it', false], ['with every agent row hidden from clients', true]])(
+    'a signed-in member wakes a waiting bot by an @, a reply and an @ in a topic, whatever agent rows they read: %s', async (_name, hidden) => {
+      const bot = await createBot(), memberNumber = await number(member)
+      const spoke = await api(bot.token, 'sendMessage', { chat_id: await publicId(group), text: `@${memberNumber} hi`, mention_names: [memberNumber] })
+      expect(spoke.ok).toBe(true)
+      const [{ id: spokeId }] = (await db.query('SELECT id FROM chat.messages WHERE sender_user_id=$1', [bot.agent_user_id])).rows
+      const source = await say(owner, 'start here')
+      await as(owner)
+      const topic = (await db.query('SELECT chat_id FROM chat.create_topic($1,$2,$3,$4)', [group, source, 'Side', [member]])).rows[0].chat_id
+      await admin()
+      if (hidden) {
+        await db.query("CREATE OR REPLACE FUNCTION identity.agent_visible(p_agent_user_id text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO '' AS 'SELECT false'")
+        await db.query('GRANT EXECUTE ON FUNCTION identity.agent_visible(text) TO authenticated')
+      }
+      await as(member)
+      expect((await db.query('SELECT id FROM identity.users WHERE id=$1', [bot.agent_user_id])).rows).toHaveLength(hidden ? 0 : 1)
+      await admin()
+      let offset: string | undefined
+      for (const [content, chat, to, reply] of [['@Helper hello', group, [bot.agent_user_id], null], ['and this?', group, null, spokeId],
+        ['@Helper look', topic, [bot.agent_user_id], null]] as const) {
+        expect(await wait(bot.token, 'a', { offset })).toEqual({ ok: true, result: [] })
+        const before = (await signals(bot.agent_user_id)).length
+        await as(member)
+        await db.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type,to_user_ids,reply_to_message_id)
+          VALUES($1,$2,$3,$4,'text',$5,$6)`, [randomUUID(), chat, member, content, to, reply])
+        await admin()
+        expect(await signals(bot.agent_user_id)).toHaveLength(before + 1)
+        const page = await wait(bot.token, 'a', { again: true })
+        expect(contents(page)).toEqual([content])
+        offset = String(Number(page.result[0].update_id) + 1)
+      }
+    })
+
   it('a message whose signal was lost is handed out by the next call', async () => {
     const bot = await createBot()
     await wait(bot.token, 'a')
