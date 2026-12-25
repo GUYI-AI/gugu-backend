@@ -314,6 +314,15 @@ describe('experts', () => {
     expect(await copyOf(f.owner, 'ppt')).toEqual([])
   }))
 
+  it('an agent removed from the account neither installs, updates nor removes its experts', async () => fixture(async (f) => {
+    const [{ id }] = await as<{ id: string }>(f.agent, INSTALL, ['ppt', '1.0.0', marketExpert()])
+    await db.query('UPDATE identity.users SET removed_at = now() WHERE id = $1', [f.agent])
+    expect(await refused(f.agent, 'SELECT identity.remove_expert($1)', [id])).toBe('42501')
+    for (const market of ['ppt', 'other']) expect(await refused(f.agent, INSTALL, [market, '1.1.0', marketExpert()])).toBe('42501')
+    expect((await db.query('SELECT market_id, market_version, retired_at FROM identity.experts WHERE owner_user_id = $1', [f.owner])).rows)
+      .toEqual([{ market_id: 'ppt', market_version: '1.0.0', retired_at: null }])
+  }))
+
   it('the market offers ten presets, in this order, and no teams', async () => {
     const { rows } = await db.query<{ slug: string }>('SELECT slug FROM identity.experts WHERE owner_user_id IS NULL AND retired_at IS NULL ORDER BY sort_order')
     expect(rows.map((row) => row.slug)).toEqual(['cr', 'ui', 'ppt', 'hz', 'gr', 'mt', 'eq', 'lw', 'lit', 'job'])

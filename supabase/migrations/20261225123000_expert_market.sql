@@ -63,7 +63,9 @@ CREATE FUNCTION identity.remove_expert(p_expert_id text) RETURNS void
     AS $$
 BEGIN
     UPDATE identity.experts SET retired_at = now()
-     WHERE id = p_expert_id AND owner_user_id = (SELECT identity.expert_account());
+     WHERE id = p_expert_id AND owner_user_id = (
+           -- As save_expert has it: an agent taken out of the account changes nothing of it, whatever its token still says.
+           SELECT COALESCE(u.owner_user_id, u.id) FROM identity.users u WHERE u.id = (SELECT auth.uid())::text AND u.removed_at IS NULL);
     IF NOT FOUND THEN
         RAISE EXCEPTION 'remove_expert: % is not an expert of this account', p_expert_id USING ERRCODE = '42501';
     END IF;
