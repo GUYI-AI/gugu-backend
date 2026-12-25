@@ -236,7 +236,7 @@ if (!functions.SUPABASE_ANON_KEY || !functions.SUPABASE_SERVICE_ROLE_KEY) throw 
 console.log('Checking the database and applying missing releases.')
 await db.connect()
 try {
-  await installFoundation(query)
+  await installFoundation(query, { searchPartitions: 1 })
   // Only the Auth table owner prepares the optional index. All application releases run as postgres.
   if (!(await authAuditIndexPresent(query))) run('docker', [...composeArgs,
     'exec', '-T', 'db', 'psql', '-X', '-q', '-U', 'supabase_admin', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],
@@ -250,7 +250,7 @@ try {
   }
   console.log(`Releases applied: ${applied.length} of ${versions.length}.`)
   console.log('Configuring attachments and deploying the API and functions.')
-  await configureAttachments(query, 'http://api-gw:8000', functions.SUPABASE_SERVICE_ROLE_KEY)
+  await configureAttachments(query, 'http://api-gw:8000')
   // Keep the deployed functions untouched if the release ledger or an upgrade is refused.
   for (const name of [...edgeFunctions, '_shared']) {
     const dest = path.join(stack, 'volumes/functions', name)

@@ -43,12 +43,12 @@ export const zh: PageCopy = {
   machine: { name: '机器名', system: '系统', user: '系统用户', from: '从这个地址发起', at: '发起时间', code: '短码' },
   time: { justNow: '刚刚', ago: '{n} 分钟前', left: '还剩 {n} 分钟', over: '已过期' },
   deny: { button: '不是我发起的，拒绝', busy: '正在拒绝…' },
-  warning: `只有当你自己<b>刚刚</b>在这台机器上执行了咕咕 server 的安装或 <code>gugu-server login</code>，才点「允许」。
+  warning: `只有当你自己<b>刚刚</b>在这台机器上安装了咕咕 server 或运行了它的登录命令，才点「允许」。
 别人发给你的链接或短码，一律拒绝 —— 允许之后，这台机器就能以你的身份运行智能体、使用你的额度。`,
   codeEntry: {
     title: '输入短码',
     heading: '输入终端里的短码',
-    body: '在服务器上安装咕咕 server（或执行 <code>gugu-server login</code>）后，终端里会打出一串短码，形如 <span class="code">ABCD-EFGH</span>。',
+    body: '在服务器上安装咕咕 server（或运行它的登录命令）后，终端里会打出一串短码，形如 <span class="code">ABCD-EFGH</span>。',
     label: '短码',
     next: '下一步',
     notFound: '没有找到这个短码。核对一下服务器终端里打出来的那一串（形如 ABCD-EFGH）。',
@@ -96,11 +96,11 @@ export const zh: PageCopy = {
     denied: { title: '已拒绝', body: '这次登录请求已被拒绝，那台机器不会登上你的账号。' },
     expired: {
       title: '短码已过期',
-      body: '短码 15 分钟内有效。回到服务器，重新执行 <code>gugu-server login</code>，用新打出来的链接再来一次。',
+      body: '短码 15 分钟内有效。回到服务器终端，按里面的提示重新登录，再打开新的链接。',
     },
     failed: {
       title: '没能完成',
-      body: '这次请求已经失效。回到服务器，重新执行 <code>gugu-server login</code>，用新打出来的链接再来一次。',
+      body: '这次请求已经失效。回到服务器终端，按里面的提示重新登录，再打开新的链接。',
     },
     error: { title: '出错了', body: '暂时没法处理这次请求，请稍后刷新重试。' },
     machineLimit: (host, limit) => ({
@@ -108,7 +108,7 @@ export const zh: PageCopy = {
       body:
         `${limit}${host} 这次没有登上你的账号。` +
         '在咕咕桌面「设置 → 设备」里移除一台不用的机器，或在「设置 → 订阅」升级会员，' +
-        '然后回到服务器重新执行 <code>gugu-server login</code>。',
+        '然后回到服务器终端，按里面的提示重新登录。',
     }),
   },
 }
@@ -121,12 +121,12 @@ export const en: PageCopy = {
   machine: { name: 'Machine', system: 'System', user: 'System user', from: 'Requested from', at: 'Requested at', code: 'Code' },
   time: { justNow: 'just now', ago: '{n} min ago', left: 'This code is valid for {n} more min.', over: 'This code has expired.' },
   deny: { button: 'Not me, deny', busy: 'Denying…' },
-  warning: `Allow only if you <b>just</b> installed Gugu server or ran <code>gugu-server login</code> on this machine yourself.
+  warning: `Allow only if you <b>just</b> installed Gugu server or ran its login command on this machine yourself.
 Deny any link or code someone else sent you. Once allowed, this machine can run agents as you and use your credits.`,
   codeEntry: {
     title: 'Enter code',
     heading: 'Enter the code from the terminal',
-    body: 'After you install Gugu server (or run <code>gugu-server login</code>), the server’s terminal prints a code like <span class="code">ABCD-EFGH</span>.',
+    body: 'After you install Gugu server (or run its login command), the server’s terminal prints a code like <span class="code">ABCD-EFGH</span>.',
     label: 'Code',
     next: 'Next',
     notFound: 'This code was not found. Check the one printed in the server’s terminal (like ABCD-EFGH).',
@@ -174,11 +174,11 @@ Deny any link or code someone else sent you. Once allowed, this machine can run 
     denied: { title: 'Denied', body: 'This sign-in request was denied. The machine will not sign in to your account.' },
     expired: {
       title: 'Code expired',
-      body: 'Codes are valid for 15 minutes. Run <code>gugu-server login</code> on the server again and open the new link.',
+      body: 'Codes are valid for 15 minutes. Go back to the server’s terminal, sign in again as it says there, and open the new link.',
     },
     failed: {
       title: 'Not completed',
-      body: 'This request is no longer valid. Run <code>gugu-server login</code> on the server again and open the new link.',
+      body: 'This request is no longer valid. Go back to the server’s terminal, sign in again as it says there, and open the new link.',
     },
     error: { title: 'Something went wrong', body: 'This request could not be handled right now. Refresh the page later.' },
     machineLimit: (host, limit) => ({
@@ -186,7 +186,7 @@ Deny any link or code someone else sent you. Once allowed, this machine can run 
       body:
         `${limit}${host} was not signed in to your account. ` +
         'In the Gugu desktop app, remove a machine you no longer use in Settings → Devices, or upgrade in Settings → Subscriptions, ' +
-        'then run <code>gugu-server login</code> on the server again.',
+        'then go back to the server’s terminal and sign in again as it says there.',
     }),
   },
 }

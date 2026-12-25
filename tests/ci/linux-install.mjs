@@ -180,6 +180,9 @@ assert.deepEqual(Object.keys(config()).sort(), [
 assert.equal(statSync(path.join(client,'.envs/local.env')).mode & 0o777, 0o600)
 assert.equal(statSync(path.join(stack,'.env')).mode & 0o777, 0o600)
 assert.equal(sql("SELECT current_user || ':' || rolsuper::text FROM pg_roles WHERE rolname=current_user"),'postgres:false')
+// That release's own setup also left the service key in Vault for cleanup. Today's setup, which ran here, does not: put it
+// there, so the upgrade below has to replace it.
+sql(`SELECT vault.create_secret('${parseEnv(readFileSync(path.join(stack,'.env'),'utf8')).SERVICE_ROLE_KEY}','attachments_gc_key')`)
 assert.equal(sql("SELECT count(*) FROM vault.secrets WHERE name IN ('attachments_gc_url','attachments_gc_key')"),'2')
 assert.equal(sql("SELECT settings->>'file_max_bytes' FROM chat.file_transfer_limits WHERE scope='global'"),'26214400')
 await ready(origin+'/auth/v1/health')
@@ -188,12 +191,17 @@ await phoneSignUp(/Phone signups are disabled/)
 const envFile = path.join(stack, '.env')
 writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(/^(ENABLE_PHONE_(?:SIGNUP|AUTOCONFIRM))=.*$/gm, '$1=true'))
 const accounts=[]
+const searchPartitions = () => sql("SELECT count(*) FROM pg_inherits WHERE inhparent='chat.message_search_docs'::regclass")
+const search = async kinds => (await result(accounts[1].client.schema('chat').rpc('message_search_as', { p_chat_id: null, p_query: text, p_kinds: kinds }), 'search')).map(row => row.id)
 try {
   accounts.push(await login())
   accounts.push(await login())
   console.log('Two new registrations with six-digit codes.')
   await communicate(...accounts)
   await verify(accounts[1])
+  const found = [await search(null), await search(['relevance'])]
+  assert.ok(found.every(ids => ids.includes(message)), 'The message should be found')
+  const partitions = searchPartitions()
   appendFileSync(path.join(client,'.envs/local.env'), 'GUGU_SERVER_DOWNLOAD_BASE=https://packages.example.org/server\n')
   sql(`UPDATE chat.file_transfer_limits SET settings=(settings - 'sign_account_count') || '{"sign_group_count":87}' WHERE scope='global'`)
   appendFileSync(path.join(client,'.envs/local.env'), 'VITE_GUGU_FILES_URL=https://docs.example.org/files\n')
@@ -213,11 +221,22 @@ try {
     assert.equal(config().GUGU_SERVER_DOWNLOAD_BASE, 'https://packages.example.org/server')
     console.log(next, 'preserved the custom limit and client settings and filled the missing limit.')
     await verify(accounts[1])
+    assert.deepEqual([await search(null), await search(['relevance'])], found)
+    assert.equal(searchPartitions(), partitions, 'An installed server keeps its search partitions')
     await verifyDocuments(accounts[1])
     // This stack has both key pairs. Its functions read the older one (_shared/project-keys.ts).
     assert.ok(parseEnv(readFileSync(envFile, 'utf8')).SUPABASE_PUBLISHABLE_KEY, 'The stack should have a publishable key too')
     const info = await (await fetch(origin + '/functions/v1/server-info')).json()
     assert.ok(info.service === 'gugu' && info.anonKey === config().VITE_SUPABASE_ANON_KEY, 'server-info should give the stack\'s anon key')
+    // The first install left the service key in Vault. Cleanup now runs for the database's own key only.
+    const gcKey = sql("SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name='attachments_gc_key'")
+    const gc = key => fetch(origin + '/functions/v1/attachments/gc', { method: 'POST', headers: { authorization: 'Bearer ' + key }, body: '{}' })
+    assert.match(gcKey, /^[0-9a-f]{64}$/)
+    assert.equal((await gc(gcKey)).status, 200)
+    assert.equal((await gc(parseEnv(readFileSync(envFile, 'utf8')).SERVICE_ROLE_KEY)).status, 401)
+    // The job's request, its key included, waits in pg_net's queue. A signed-in account reaches neither that nor Vault.
+    for (const [schema, table] of [['net', 'http_request_queue'], ['vault', 'decrypted_secrets']])
+      assert.equal((await accounts[1].client.schema(schema).from(table).select('*')).error?.code, 'PGRST106')
     await ready(origin+'/auth/v1/health')
     // Phone sign-in stays on as configured, with no SMS provider to deliver the code.
     await phoneSignUp(/Unable to get SMS provider/)

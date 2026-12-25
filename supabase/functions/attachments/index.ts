@@ -202,8 +202,7 @@ async function handleRequest(request: Request, route: string, timing: RequestTim
         return json(data)
       }
       if (route === 'gc-configure') {
-        return json({ gc: await configureAttachmentGc(deps.serviceRpc, env('SUPABASE_URL'),
-          env('SUPABASE_SERVICE_ROLE_KEY'), await request.json()) })
+        return json({ gc: await configureAttachmentGc(deps.serviceRpc, env('SUPABASE_URL'), await request.json()) })
       }
       const { data, error } = await deps.serviceRpc('file_blob_gc_control_status', {})
       if (error) throw new Refusal(500, 'failed', 'Attachment GC status is unavailable')
@@ -232,7 +231,10 @@ async function handleRequest(request: Request, route: string, timing: RequestTim
       return json(await auditUploadCopies(deps, typeof body.after === 'string' ? body.after : null, Number(body.limit) || 200))
     }
     if (route === 'gc') {
-      if (!sameSecret(authorization.replace(/^Bearer\s+/i, ''), env('SUPABASE_SERVICE_ROLE_KEY'))) {
+      // The database's call carries the key in its Vault (chat.file_blob_gc_kick); no API key opens this route.
+      const { data: key, error } = await deps.serviceRpc('file_blob_gc_key', {})
+      if (error) throw new Refusal(500, 'failed', 'Could not read the attachment GC key')
+      if (!sameSecret(authorization.replace(/^Bearer\s+/i, ''), String(key ?? ''))) {
         return json({ error: 'denied', message: 'gc is the server\'s own job' }, 401)
       }
       let stagingDeleted = 0

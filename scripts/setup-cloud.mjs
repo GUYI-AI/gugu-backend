@@ -40,7 +40,7 @@ export async function installCloud({ ref, token, onStep = () => {}, log = consol
 
   onStep('database', 0, 1)
   await api('')
-  const result = await installFoundation(query)
+  const result = await installFoundation(query, { searchPartitions: 1 })
   log(result.installed ? 'Foundation installed and verified.' : 'Matching foundation verified; existing data preserved.')
   const auditIndex = await authAuditIndexPresent(query)
   // A Management API request takes over a second however small it is, so send releases in batches.
@@ -69,8 +69,6 @@ export async function installCloud({ ref, token, onStep = () => {}, log = consol
   const keys = JSON.parse((await cli(['projects', 'api-keys', '--project-ref', ref, '--output', 'json'])).stdout)
   const anon = keys.find((key) => key.name === 'anon' && typeof key.api_key === 'string')?.api_key
   if (!anon) throw new Error('Project has no supported public anon key; no client configuration was written')
-  const service = keys.find((key) => key.name === 'service_role' && typeof key.api_key === 'string')?.api_key
-  if (!service) throw new Error('Project has no supported server key; attachment GC is not configured')
-  await configureAttachments(query, publicUrl, service)
+  await configureAttachments(query, publicUrl)
   return { publicUrl, anon }
 }

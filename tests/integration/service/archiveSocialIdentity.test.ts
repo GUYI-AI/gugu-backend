@@ -147,6 +147,9 @@ describe('archive terminates identity without touching its seats or history', ()
       // open_chat and list_rosters list the live seats (active_members) and read the one column the live view does not
       // carry, joined_seq.
       'chat.open_chat','chat.list_rosters',
+      // Names an agent to the people it shares a conversation with, after it was archived or deleted too: only the agent's
+      // seat is read here. The reader's own seat comes from active_members, so a removed account reads nothing by it.
+      'identity.agent_visible',
       // A removal's audience is computed when the identity is already not live: its seats are history by then.
       'identity.publish_identity_removal_revision',
       // Likewise the roster event of a removal: the removed identity's group and topic seats, history once it is not live.
