@@ -19,7 +19,7 @@ type Step = ({ through: string | readonly string[] } | { refuse: string }) & {
 async function runOpsRollback(db: Database, file: string, execution?: Step['execution']) {
   const source = script(file)
   if (execution === 'standalone') return db.query(source)
-  const sql = source.replace(/^COMMIT;$/m, '').replace(/^BEGIN;$/m, '')
+  const sql = source.replace(/^COMMIT;$/gm, '').replace(/^BEGIN;$/gm, '')
   // The operator runs a rollback after the writes before it committed: run what a commit would, so ALTER TABLE is allowed.
   await db.query('SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED')
   if (execution === 'once') return db.query(sql)
