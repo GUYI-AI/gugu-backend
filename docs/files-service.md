@@ -12,7 +12,7 @@ The service's whole database contract is the `files_api` schema (release `202612
 
 | Function | What the service uses it for |
 |---|---|
-| `open_grant(item, user, as, session)` | May this user (or their agent) open the file, as whom, and is it read-only. Calls `chat.files_authorize` (the 4-argument form, behind the installation's `hooks.file_session` policy). |
+| `open_grant(item, user, as, session)` | May this user (or their agent) open the file, as whom, and is it read-only. Calls `chat.files_authorize` (the 4-argument form: the [account check](account-session-check.md) and the installation's `hooks.file_session` policy). |
 | `recheck_grants(items[], users[], actors[], sessions[])` | The same rule for every open connection in one batch, after a missed notification. Calls `chat.files_authorize`. |
 | `replace_stage(…)` | Prepare or finish a whole-text replacement on an upload receipt. Calls `chat.files_replace_stage`. |
 | `load(item)`, `stored_row(item)`, `item_epoch(item)` | The row a document opens or compacts from; the stored text and its `updated_at` (to the microsecond); the current generation. |
