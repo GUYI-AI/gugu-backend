@@ -27,7 +27,12 @@ export async function installCloud({ ref, token }) {
   }
   async function cli(args) {
     try { return await exec(path.join(root, 'node_modules/.bin/supabase'), args, { cwd: root, env: { ...process.env, SUPABASE_ACCESS_TOKEN: token }, maxBuffer: 8 * 1024 * 1024 }) }
-    catch (error) { throw new Error('Supabase CLI ' + args[0] + ' failed (exit ' + (error.code ?? 'unknown') + '); credentials were not printed') }
+    catch (error) {
+      // stderr only: on stdout the CLI prints the project keys.
+      const reason = String(error.stderr ?? '').replaceAll(token, '[redacted]').replace(/\bsbp?_[\w-]+|\beyJ[\w.-]+/g, '[redacted]').trim().slice(-2000)
+      const command = args.slice(0, args.findIndex((arg) => arg.startsWith('--'))).join(' ')
+      throw new Error('Supabase CLI ' + command + ' failed (exit ' + (error.code ?? error.signal ?? 'unknown') + '): ' + (reason || 'it gave no reason'))
+    }
   }
 
   await api('')
