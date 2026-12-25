@@ -91,7 +91,7 @@ afterEach(async () => {
 describe('forwarding keeps the AI mark', () => {
   it('marks a forward of an agent message, and forwards of that forward', async () => {
     const original = await agentMessage()
-    expect(await stored(original)).toBe(false) // an ordinary send adds nothing
+    expect(await stored(original)).toBeNull() // an ordinary send adds nothing
     const first = await write(other, original)
     const second = await write(person, first.id)
     expect([first.ai_generated, second.ai_generated]).toEqual([true, true])
@@ -106,7 +106,7 @@ describe('forwarding keeps the AI mark', () => {
     const original = await write(person)
     const first = await write(other, original.id)
     const second = await write(person, first.id)
-    expect([original.ai_generated, first.ai_generated, second.ai_generated]).toEqual([false, false, false])
+    expect([original.ai_generated, first.ai_generated, second.ai_generated]).toEqual([null, false, false])
     expect(await pulled(second.id, other)).toBe(false)
   })
 
@@ -149,12 +149,17 @@ describe('forwarding keeps the AI mark', () => {
       VALUES ($1,$2,$3,'mine',$1,true)`, [plain, group, person])
     await asOwner()
     expect(await stored(plain)).toBe(false)
-    await database.query('UPDATE chat.messages SET ai_generated = NOT ai_generated WHERE id = ANY($1)', [[marked.id, plain]])
+    await database.query('UPDATE chat.messages SET ai_generated = false WHERE id = ANY($1)', [[marked.id, plain]])
     expect([await stored(marked.id), await stored(plain)]).toEqual([true, false])
+    await asUser(person)
+    await database.query('SAVEPOINT refused')
+    await expect(database.query('UPDATE chat.messages SET ai_generated = true WHERE id = $1', [plain])).rejects.toThrow(/permission denied/)
+    await database.query('ROLLBACK TO SAVEPOINT refused')
+    await asOwner()
   })
 })
 
-type Sent = { id: string; ai_generated: boolean; file_item_id: string }
+type Sent = { id: string; ai_generated: boolean | null; file_item_id: string }
 /** Sends a folder file as the client does, and answers the message. */
 async function share(item: string, chat: string, by = person): Promise<Sent> {
   await asUser(by === agent ? person : by)
@@ -275,6 +280,50 @@ describe('a file an agent made stays marked', () => {
     await rewrite(mine, agent)
     expect((await share(mine, group)).ai_generated).toBe(true)
     expect((await share(item, group)).ai_generated).toBe(false)
+  })
+})
+
+describe('the mark outlives what it was read from', () => {
+  it('stays on an agent’s messages and files after its owner’s account is erased', async () => {
+    const elsewhere = await secondGroup()
+    const said = await agentMessage()
+    const sent = await share(await folderFile(agent), group)
+    const inTheirName = randomUUID()
+    await asOwner()
+    await database.query('SET CONSTRAINTS chat.message_agent_sends_message_id_fkey DEFERRED')
+    await database.query(`INSERT INTO chat.message_agent_sends(message_id, owner_user_id, agent_user_id, request_id, agent_name)
+      VALUES ($1,$2,$3,$1,'Helper')`, [inTheirName, person, agent])
+    await database.query(`INSERT INTO chat.messages (id, chat_id, sender_user_id, content, client_message_id, to_user_ids)
+      VALUES ($1,$2,$3,'sent for my owner',$1,'{}')`, [inTheirName, group, person])
+    await database.query('SET CONSTRAINTS ALL IMMEDIATE')
+    // Deleting an account hands its groups over first; a group keeps exactly one human owner.
+    await database.query('SET CONSTRAINTS ALL DEFERRED')
+    await database.query('UPDATE chat.chats SET creator_user_id = $1 WHERE id = ANY($2)', [other, [group, elsewhere]])
+    await database.query(`UPDATE chat.chat_members SET role = CASE WHEN user_id = $1 THEN 'owner' ELSE 'member' END
+      WHERE chat_id = ANY($2) AND user_id = ANY($3)`, [other, [group, elsewhere], [person, other]])
+    await database.query('SELECT identity.erase_human_account($1,$2)', [person, `${person}@forwarded-ai-mark.invalid`])
+    const { rows } = await database.query<{ sender_user_id: string | null }>('SELECT sender_user_id FROM chat.messages WHERE id = $1', [said])
+    expect(rows[0]!.sender_user_id).toBeNull() // the agent went with its owner
+    expect([await stored(said), await stored(sent.id), await stored(inTheirName)]).toEqual([true, true, true])
+    expect((await write(other, said)).ai_generated).toBe(true)
+    expect((await forwardFile(sent.id, group, other)).ai_generated).toBe(true)
+    expect((await share(sent.file_item_id, elsewhere, other)).ai_generated).toBe(true)
+  })
+
+  it('marks the message that puts an agent’s new content into a person’s file', async () => {
+    const item = await folderFile(person)
+    const key = `staging/${person}/${randomUUID()}`
+    await database.query('SET LOCAL role TO service_role')
+    await database.query('SELECT * FROM chat.file_blob_register($1,$2,$3,$4,$5,$6,$7)',
+      [person, key, createHash('sha256').update(key).digest('hex'), 4321, 'image/png', 640, 480])
+    await asOwner()
+    const { rows: [before] } = await database.query<{ at: string }>('SELECT updated_at::text AS at FROM chat.workspace_items WHERE id = $1', [item])
+    await asUser(person)
+    const { rows } = await database.query<{ ai_generated: boolean; file_item_id: string }>(
+      `SELECT ai_generated, file_item_id FROM chat.attachment_commit($1,$2,$3,$4,'new.png',p_item_id=>$5,p_expected_updated_at=>$6)`,
+      [key, randomUUID(), group, agent, item, before!.at])
+    await asOwner()
+    expect(rows[0]).toEqual({ ai_generated: true, file_item_id: item })
   })
 })
 

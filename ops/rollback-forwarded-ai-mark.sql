@@ -46,6 +46,18 @@ BEGIN
 END $copies$;
 DROP FUNCTION chat.file_copy_keeps_maker(uuid,uuid,text);
 DROP FUNCTION chat.file_made_by_agent(uuid);
+DO $erase$
+DECLARE
+    proc constant regprocedure := 'identity.erase_human_account(text,text)'::regprocedure;
+    definition text := pg_get_functiondef(proc);
+    old constant text := E'    PERFORM chat.keep_marks_of_erased_agents(delete_user_ids);\n    DELETE FROM identity.users WHERE id = p_user_id AND type = ''human'';\n';
+BEGIN
+    IF (length(definition) - length(replace(definition, old, ''))) <> length(old) THEN
+        RAISE EXCEPTION 'Unexpected body of %', proc;
+    END IF;
+    EXECUTE replace(definition, old, E'    DELETE FROM identity.users WHERE id = p_user_id AND type = ''human'';\n');
+END $erase$;
+DROP FUNCTION chat.keep_marks_of_erased_agents(text[]);
 
 CREATE OR REPLACE FUNCTION chat.message_row(p_message_id text) RETURNS jsonb
     LANGUAGE plpgsql STABLE SECURITY DEFINER

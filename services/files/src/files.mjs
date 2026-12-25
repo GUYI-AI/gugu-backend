@@ -150,7 +150,7 @@ export function createFileService(config, { log, pool: givenPool }) {
   }
 
   // 打开的文件里和存储无关的那一半(簿记、限速与上限、presence 盖章、self、同时建合并):和桌面本地服务共用同一个包。
-  /** @type {import('@gugu/files-core/open-files').OpenFiles<{ itemId: string, epoch: number, chatId: string, contentType: string, deleted: boolean, updatedBy: string | null, stores: number, failed: { store: number, error: Error } | null }>} */
+  /** @type {import('@gugu/files-core/open-files').OpenFiles<{ itemId: string, epoch: number, chatId: string, contentType: string, deleted: boolean, updatedBy: string | null, agentEdit: string | null, stores: number, failed: { store: number, error: Error } | null }>} */
   const openFiles = createOpenFiles({
     maxBytes,
     limits: config,
@@ -211,12 +211,17 @@ export function createFileService(config, { log, pool: givenPool }) {
   async function writePending(name, document, info) {
     if (!info.dirty) return null
     info.dirty = false
+    // An agent's edit waiting here is recorded as the agent's even when a person typed after it: the file's
+    // last_agent_editor is what marks it AI-generated, and one write names one editor.
+    const agentEdit = info.agentEdit
+    info.agentEdit = null
+    const editor = agentEdit ?? info.updatedBy
     const snap = openFiles.snapshot(name, document)
     try {
       if (snap.bytes > maxBytes) throw new Denied('too-large', 413, { bytes: snap.bytes, limit: maxBytes })
       const { rows: [{ n: stored }] } = await pool.query(
         'SELECT files_api.store($4::uuid, $5, $1, $2, $3, $6) AS n',
-        [Buffer.from(snap.state), snap.text, snap.bytes, info.itemId, info.epoch, info.updatedBy],
+        [Buffer.from(snap.state), snap.text, snap.bytes, info.itemId, info.epoch, editor],
       )
       openFiles.stored(name, snap)
       stats.stores++
@@ -224,6 +229,7 @@ export function createFileService(config, { log, pool: givenPool }) {
       return { landed: !!stored, stateBytes: snap.state.length, textBytes: snap.bytes }
     } catch (error) {
       info.dirty = true
+      info.agentEdit ??= agentEdit
       throw error
     }
   }
@@ -519,6 +525,7 @@ export function createFileService(config, { log, pool: givenPool }) {
           contentType: row.content_type,
           deleted: false,
           updatedBy: null,
+          agentEdit: null,
           stores: 0,
           failed: null,
         })
@@ -534,7 +541,10 @@ export function createFileService(config, { log, pool: givenPool }) {
             ? origin.source === 'connection' ? origin.connection.context : origin.source === 'local' ? origin.context : null
             : null
           const info = docs.get(documentName)
-          if (info) info.updatedBy = context?.actorId ?? null
+          if (!info) return
+          info.updatedBy = context?.actorId ?? null
+          // An agent acts on its owner's credential: the actor is not the signed-in user.
+          if (context?.actorId && context.actorId !== context.userId) info.agentEdit = context.actorId
         })
         // 加载时核对:ystate 算出来的和库里的正文对不上 = 有人绕过文件服务写了正文。记下来,❌ 静默吞掉。
         if (!built && !sameContent(row.content_type, readable, text)) {

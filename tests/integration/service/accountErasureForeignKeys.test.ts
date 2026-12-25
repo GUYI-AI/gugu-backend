@@ -83,7 +83,8 @@ describe('account-erasure foreign-key lookups', () => {
     expect((await db.query('SELECT agent_user_id FROM chat.message_agent_wakes WHERE message_id=$1', [message])).rows).toEqual([{ agent_user_id: otherAgent }])
     expect((await db.query('SELECT operation_id FROM identity.assistant_panel_changes WHERE operation_id=ANY($1)', [changes])).rows).toEqual([{ operation_id: changes[2] }])
     expect((await db.query('SELECT * FROM chat.workspace_items WHERE id=$1', [item])).rows)
-      .toEqual([{ ...before, updated_by: null, last_agent_editor: null }])
+      // That an agent changed it outlives the agent: the file stays marked AI-generated, naming nobody.
+      .toEqual([{ ...before, updated_by: null, last_agent_editor: null, made_by_agent: true }])
     expect((await db.query('SELECT content FROM chat.messages WHERE id=$1', [message])).rows).toEqual([{ content: 'Retained message' }])
   })
 })

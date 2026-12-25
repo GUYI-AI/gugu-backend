@@ -5,12 +5,12 @@
 -- (created_by, last_agent_editor).
 SET LOCAL lock_timeout = '5s';
 
-ALTER TABLE chat.messages ADD COLUMN IF NOT EXISTS ai_generated boolean DEFAULT false NOT NULL;
-COMMENT ON COLUMN chat.messages.ai_generated IS 'A forward of something an agent wrote (directly or through earlier forwards), or a message carrying a file an agent made or changed. Set by the server when the message is written and never changed.';
+ALTER TABLE chat.messages ADD COLUMN IF NOT EXISTS ai_generated boolean;
+COMMENT ON COLUMN chat.messages.ai_generated IS 'A forward of something an agent wrote (directly or through earlier forwards), or a message carrying a file an agent made or changed. true or false: the server judged it when the message was written. NULL: not judged (no folder file and not a forward, or written before this column). A true is never taken back.';
 
 -- A copy of a file is created_by whoever copied it, so a copy records what its source was.
 ALTER TABLE chat.workspace_items ADD COLUMN IF NOT EXISTS made_by_agent boolean;
-COMMENT ON COLUMN chat.workspace_items.made_by_agent IS 'For a copy: whether an agent made or changed what it was copied from, or has changed the copy since. NULL (not a copy): created_by and last_agent_editor say.';
+COMMENT ON COLUMN chat.workspace_items.made_by_agent IS 'For a copy: whether an agent made or changed what it was copied from, or has changed the copy since. Also true once the agent that did is erased. NULL: created_by and last_agent_editor say.';
 
 CREATE OR REPLACE FUNCTION chat.file_made_by_agent(p_item uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
@@ -80,7 +80,8 @@ CREATE OR REPLACE FUNCTION chat.set_forwarded_ai_mark() RETURNS trigger
     AS $$
 BEGIN
     IF TG_OP = 'UPDATE' THEN
-        NEW.ai_generated := OLD.ai_generated;
+        -- A true stays: the server may add one (below, when an agent is erased), nothing takes one back.
+        NEW.ai_generated := CASE WHEN NEW.ai_generated IS TRUE THEN true ELSE OLD.ai_generated END;
         RETURN NEW;
     END IF;
     -- The depth bound keeps a long chain cheap.
@@ -251,3 +252,39 @@ BEGIN
         'wakes', CASE WHEN m.deleted_at IS NULL THEN COALESCE((SELECT jsonb_agg(w.agent_user_id ORDER BY w.agent_user_id)
             FROM chat.message_agent_wakes w WHERE w.message_id = m.id), '[]'::jsonb) ELSE '[]'::jsonb END);
 END $$;
+
+-- Erasing an account takes its agents along, and their messages and files then name nobody. What an agent made is written
+-- down first, while it can still be told.
+CREATE OR REPLACE FUNCTION chat.keep_marks_of_erased_agents(p_ids text[]) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+    agents text[];
+BEGIN
+    SELECT array_agg(u.id) INTO agents FROM identity.users u WHERE u.id = ANY(p_ids) AND u.type = 'agent';
+    IF agents IS NULL THEN RETURN; END IF;
+    UPDATE chat.messages m SET ai_generated = true
+     WHERE m.sender_user_id = ANY(agents) AND m.ai_generated IS DISTINCT FROM true;
+    -- What an agent sent in its owner's name.
+    UPDATE chat.messages m SET ai_generated = true
+      FROM chat.message_agent_sends a
+     WHERE a.agent_user_id = ANY(agents) AND m.id = a.message_id AND m.ai_generated IS DISTINCT FROM true;
+    PERFORM chat.lock_lines(ARRAY(SELECT w.chat_id FROM chat.workspace_items w
+                                   WHERE w.created_by = ANY(agents) OR w.last_agent_editor = ANY(agents)));
+    UPDATE chat.workspace_items SET made_by_agent = true
+     WHERE (created_by = ANY(agents) OR last_agent_editor = ANY(agents)) AND made_by_agent IS DISTINCT FROM true;
+END;
+$$;
+REVOKE ALL ON FUNCTION chat.keep_marks_of_erased_agents(text[]) FROM PUBLIC, anon, authenticated, service_role;
+DO $erase$
+DECLARE
+    proc constant regprocedure := 'identity.erase_human_account(text,text)'::regprocedure;
+    definition text := pg_get_functiondef(proc);
+    old constant text := E'    DELETE FROM identity.users WHERE id = p_user_id AND type = ''human'';\n';
+BEGIN
+    IF (length(definition) - length(replace(definition, old, ''))) <> length(old) THEN
+        RAISE EXCEPTION 'Unexpected body of %', proc;
+    END IF;
+    EXECUTE replace(definition, old, E'    PERFORM chat.keep_marks_of_erased_agents(delete_user_ids);\n' || old);
+END $erase$;
