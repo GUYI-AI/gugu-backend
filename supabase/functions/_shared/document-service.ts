@@ -1,8 +1,8 @@
 // A text document as the file service has it now (services/files GET /:id): the read every download of one makes, a
 // member's (the attachments function, with the member's token) and a group bot's (bot-api, with the service key as the
 // bot). No platform imports: the edge entry points pass their environment and capability read.
-import { type AttachmentsDeps, Refusal } from './attachments-core.ts'
-import { LEGACY_DOCUMENT_LEASE_SECONDS, legacyDocumentLeaseKey, signDocumentLease } from './legacy-document-lease.ts'
+import { type AttachmentsDeps, Refusal, type Rpc } from './attachments-core.ts'
+import { LEGACY_DOCUMENT_LEASE_SECONDS, workerDocumentLeaseKey, signDocumentLease } from './legacy-document-lease.ts'
 
 type Env = (key: string) => string
 
@@ -29,10 +29,10 @@ export function documentNowVia(files: string, authorization: string, agent: stri
 }
 
 /** @@@legacy-shim: a released client's link to a text document's text (the attachments function's `document-text`). */
-export function legacyDocumentLinkVia(env: Env): NonNullable<AttachmentsDeps['legacyDocumentLink']> {
+export function legacyDocumentLinkVia(env: Env, serviceRpc: Rpc): NonNullable<AttachmentsDeps['legacyDocumentLink']> {
   return async (item, sha256) => {
     const expires = Math.floor(Date.now() / 1000) + LEGACY_DOCUMENT_LEASE_SECONDS
-    const token = await signDocumentLease(await legacyDocumentLeaseKey(env('SUPABASE_SERVICE_ROLE_KEY')), { item, sha256, expires })
+    const token = await signDocumentLease(await workerDocumentLeaseKey(serviceRpc), { item, sha256, expires })
     return { url: `${(env('GUGU_PUBLIC_SUPABASE_URL') || env('SUPABASE_URL')).replace(/\/$/, '')}/functions/v1/attachments/document-text?t=${token}`,
       expiresAt: new Date(expires * 1000).toISOString() }
   }
