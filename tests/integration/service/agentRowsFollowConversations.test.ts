@@ -108,6 +108,15 @@ describe('reading an agent\'s row', () => {
     await onlyViewerReads(archived)
     await onlyViewerReads(deleted)
   })
+  rule('a deleted account, or one that left, reads no agent by the seat it had', async () => {
+    const agent = await newAgent('Member')
+    const group = await newChat('group', [owner, viewer, outsider, agent])
+    expect([await reads(viewer, agent), await reads(outsider, agent)]).toEqual([true, true])
+    await as(viewer, 'SELECT identity.archive_user($1)', [viewer])
+    await as(outsider, 'SELECT chat.remove_group_member_as($1, $2, $2)', [group, outsider])
+    expect((await db.query('SELECT user_id FROM chat.chat_members WHERE chat_id = $1 AND user_id = $2', [group, viewer])).rows).toHaveLength(1)
+    expect([await reads(viewer, agent), await reads(outsider, agent)]).toEqual([false, false])
+  })
   rule('an agent that left a group or was removed from it has no seat there', async () => {
     const left = await newAgent('Left'), removed = await newAgent('Removed')
     const group = await newChat('group', [viewer, owner, left, removed])
