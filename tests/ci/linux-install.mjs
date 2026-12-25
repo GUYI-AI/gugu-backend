@@ -163,6 +163,12 @@ async function verifyDocuments(user) {
   } finally { socket.close() }
 }
 
+// The old release takes its document service's base image from public.ecr.aws, whose anonymous quota runs out on shared
+// runners. Take the same image, by the same digest, from Docker Hub.
+const dockerfile = path.join(first, 'services/files/Dockerfile')
+const oldDockerfile = readFileSync(dockerfile, 'utf8')
+assert.ok(oldDockerfile.includes('public.ecr.aws/docker/library/node:'))
+writeFileSync(dockerfile, oldDockerfile.replace('public.ecr.aws/docker/library/', 'docker.io/library/'))
 // Use the same Linux entrypoint with the old release's actual installer, migrations and functions.
 install(first)
 assert.equal(ledger(), String((await import(path.join(first, 'scripts/foundation.mjs'))).releases.length))
