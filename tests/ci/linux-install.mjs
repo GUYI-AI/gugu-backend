@@ -180,6 +180,9 @@ assert.deepEqual(Object.keys(config()).sort(), [
 assert.equal(statSync(path.join(client,'.envs/local.env')).mode & 0o777, 0o600)
 assert.equal(statSync(path.join(stack,'.env')).mode & 0o777, 0o600)
 assert.equal(sql("SELECT current_user || ':' || rolsuper::text FROM pg_roles WHERE rolname=current_user"),'postgres:false')
+// That release's own setup also left the service key in Vault for cleanup. Today's setup, which ran here, does not: put it
+// there, so the upgrade below has to replace it.
+sql(`SELECT vault.create_secret('${parseEnv(readFileSync(path.join(stack,'.env'),'utf8')).SERVICE_ROLE_KEY}','attachments_gc_key')`)
 assert.equal(sql("SELECT count(*) FROM vault.secrets WHERE name IN ('attachments_gc_url','attachments_gc_key')"),'2')
 assert.equal(sql("SELECT settings->>'file_max_bytes' FROM chat.file_transfer_limits WHERE scope='global'"),'26214400')
 await ready(origin+'/auth/v1/health')
