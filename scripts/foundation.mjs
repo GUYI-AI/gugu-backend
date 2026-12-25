@@ -122,12 +122,16 @@ export async function authAuditIndexPresent(query) {
   return state.present
 }
 
+// Releases that were published earlier and are no longer part of this source. A database that recorded one keeps the
+// ledger row and the objects it created; installation carries on. Only the versions listed here are accepted.
+const movedReleases = new Set(['20261222130000_organization_colleagues'])
+
 /** Verify the whole ledger before doing work, preserving source order even for backfilled versions. */
 export async function pendingReleases(query) {
   const rows = await query("SELECT version,digest FROM gugu_install.releases WHERE version<>'foundation-v1'", true)
   const installed = new Map(rows.map((row) => [row.version, row.digest]))
   for (const version of installed.keys()) {
-    if (!releases.some((release) => release.version === version)) throw new Error('Database has release ' + version + ' that this source does not know; use a matching or newer source')
+    if (!movedReleases.has(version) && !releases.some((release) => release.version === version)) throw new Error('Database has release ' + version + ' that this source does not know; use a matching or newer source')
   }
   for (const release of releases) {
     if (installed.has(release.version) && installed.get(release.version) !== release.digest && installed.get(release.version) !== release.previousDigest) throw new Error('Installed release ' + release.version + ' differs from source; publish changes as a new release file')

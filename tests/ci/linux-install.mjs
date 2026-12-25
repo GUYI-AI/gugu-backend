@@ -17,7 +17,7 @@ const port = Number(process.env.GUGU_TEST_API_PORT || 54551)
 const origin = 'http://127.0.0.1:' + port
 const inbox = 'http://127.0.0.1:' + (port + 1)
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim()
-assert.equal(run('git', ['rev-parse','HEAD'], first), '770d159e459cf31634428fc2660defaf007fe942')
+assert.equal(run('git', ['rev-parse','HEAD'], first), '6ac6d2ab9f2a3703c2991a4cd734d87075e49a07')
 assert.ok(!existsSync(path.join(stack, '.env')), 'Use a new, empty stack')
 const client = mkdtempSync(path.join(stack, 'test-client-'))
 writeFileSync(path.join(client, 'package.json'), '{"name":"gugu"}')
@@ -154,6 +154,9 @@ try {
   appendFileSync(path.join(client,'.envs/local.env'), 'GUGU_SERVER_DOWNLOAD_BASE=https://packages.example.org/server\n')
   sql(`UPDATE chat.file_transfer_limits SET settings=(settings - 'sign_account_count') || '{"sign_group_count":87}' WHERE scope='global'`)
   appendFileSync(path.join(client,'.envs/local.env'), 'VITE_GUGU_FILES_URL=https://docs.example.org/files\n')
+  // The release installed first already offers documents. Take its wrapper off, so the operator's hook below is one that
+  // predates the document service and the upgrade has to wrap it.
+  sql('DROP FUNCTION hooks.capabilities(); ALTER FUNCTION hooks.capabilities_before_files() RENAME TO capabilities')
   // The operator's hook predates the upgrade. A frozen copy of its result would lose later changes.
   sql(`CREATE OR REPLACE FUNCTION hooks.capabilities() RETURNS text[]
     LANGUAGE sql STABLE SET search_path=pg_catalog AS $$

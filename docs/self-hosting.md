@@ -82,9 +82,48 @@ GUGU_DB_TARGET=local bash scripts/dev/dev-app.sh
 ## 6. First run checklist
 
 1. Enter your email, then the 6-digit code from the email (one request per address per 60 seconds).
-2. Finish the profile, pick the agent CLIs to install, and choose **Look around first** on the assistant intro.
-3. **New Task** → pick Claude Code (or another installed CLI) → send a message. The CLI uses your own login on this machine.
-4. Sign in a second user, add each other by Gugu number under **Contacts**, create a group, and exchange messages and a file. Requests, contacts and messages should appear without reloading.
+2. On the home screen, pick Claude Code (or another installed CLI) under the message box, choose a folder, and send a message. The CLI uses your own login on this machine.
+3. Sign in a second user, add each other by Gugu number under **Contacts**, create a group, and exchange messages and a file. Requests, contacts and messages should appear without reloading.
+
+## Who can sign up
+
+A new project lets anyone who knows your server address create an account: entering an email in Gugu is enough. Those accounts use your storage and your email quota. Setup does not change this. Choose one of the two below if it should not be open.
+
+### Close sign-up and add people yourself
+
+1. In the dashboard open **Authentication → Sign In / Providers**, turn off **Allow new users to sign up** and save.
+2. For each person, open **Authentication → Users → Add user → Create new user**. Enter their email and a long random password (Gugu signs in by email code and never asks for it), and keep **Auto confirm user?** checked.
+3. The person enters that email in Gugu and receives the 6-digit code.
+
+Anyone you have not added gets `Signups not allowed for this instance` instead of a code.
+
+Use **Create new user**, not **Send invitation**. With sign-up closed, an invited person who has not opened the invitation cannot get a code, and an unconfirmed user cannot either.
+
+### Allow only some email addresses
+
+Leave sign-up on and reject everyone else with a [Before User Created hook](https://supabase.com/docs/guides/auth/auth-hooks/before-user-created-hook).
+
+1. Run this in the dashboard's **SQL Editor**, with your own domain:
+
+   ```sql
+   create or replace function public.hook_allow_signup(event jsonb) returns jsonb language plpgsql as $$
+   begin
+     if split_part(lower(event->'user'->>'email'), '@', 2) in ('example.com') then
+       return '{}'::jsonb;
+     end if;
+     return jsonb_build_object('error', jsonb_build_object(
+       'http_code', 403, 'message', 'This server only accepts company email addresses.'));
+   end $$;
+
+   grant execute on function public.hook_allow_signup(jsonb) to supabase_auth_admin;
+   revoke execute on function public.hook_allow_signup(jsonb) from authenticated, anon, public;
+   ```
+
+   To list single addresses instead, make the condition `lower(event->'user'->>'email') in ('ann@example.org', 'bo@example.net')`.
+
+2. Open **Authentication → Hooks**, add a **Before User Created hook**, choose **Postgres**, schema `public`, function `hook_allow_signup`, and create it.
+
+Gugu shows your message to anyone who is turned away. The hook runs only when an account is about to be created by signing up: accounts that already exist keep working, and users you add in the dashboard are not checked.
 
 ## Upgrading
 
