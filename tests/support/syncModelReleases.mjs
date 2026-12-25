@@ -39,6 +39,9 @@ export const later = [
   '20261225113000_bot_get_updates_waits',
   '20261225125000_search_reads_its_partitions',
   '20261225130000_identity_removal_ends_access',
+  '20261225132000_friendship_exempt',
+  '20261225134000_sandbox_rule_required',
+  '20261225135000_invite_policy_present_members',
   '20261225135500_account_session_check']
 
 export function rollbackFile(name) {
