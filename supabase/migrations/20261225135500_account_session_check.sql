@@ -98,17 +98,6 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION chat.files_notify_access_change() FROM PUBLIC, anon, authenticated, service_role;
 
--- @@@auth-table-locks - these two triggers lock the sign-in tables until the installation commits, and requests take
--- those tables and the installation's other locks in other orders. So give up after 200 ms, before the database looks for
--- a deadlock and can pick a request to cancel: the installation fails or retries, the request only waits. Every lock
--- wait from here to the commit is held to this, since the auth tables stay locked meanwhile.
-SET LOCAL lock_timeout = '200ms';
-CREATE TRIGGER files_account_access_changed AFTER UPDATE OF banned_until, deleted_at ON auth.users
-    FOR EACH ROW WHEN (OLD.banned_until IS DISTINCT FROM NEW.banned_until OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at)
-    EXECUTE FUNCTION chat.files_notify_access_change();
-CREATE TRIGGER files_sign_in_ended AFTER DELETE ON auth.sessions
-    FOR EACH ROW EXECUTE FUNCTION chat.files_notify_access_change();
-
 DO $gate$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, pg_catalog.unnest(s.setconfig) c
@@ -117,3 +106,25 @@ BEGIN
     END IF;
 END $gate$;
 NOTIFY pgrst, 'reload config';
+
+-- @@@auth-lock - requests take the sign-in tables and the locks an installation holds in other orders, so never queue for
+-- them: try without waiting, both or neither, for at most a second, then fail the installation (55P03) so that it is run
+-- again. These stay locked until the commit, so this comes last and nothing slow follows.
+DO $auth$
+DECLARE give_up timestamptz := pg_catalog.clock_timestamp() + interval '1 second';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE auth.users, auth.sessions IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF pg_catalog.clock_timestamp() >= give_up THEN RAISE; END IF;
+        END;
+        PERFORM pg_catalog.pg_sleep(0.03);
+    END LOOP;
+END $auth$;
+CREATE TRIGGER files_account_access_changed AFTER UPDATE OF banned_until, deleted_at ON auth.users
+    FOR EACH ROW WHEN (OLD.banned_until IS DISTINCT FROM NEW.banned_until OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at)
+    EXECUTE FUNCTION chat.files_notify_access_change();
+CREATE TRIGGER files_sign_in_ended AFTER DELETE ON auth.sessions
+    FOR EACH ROW EXECUTE FUNCTION chat.files_notify_access_change();

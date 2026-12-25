@@ -2,7 +2,7 @@
 -- triggers and functions dropped, and PostgREST's pre-request reset if it is still this release's. A gate an extension
 -- set itself is kept; an extension whose gate or triggers call these functions rolls back first.
 BEGIN;
-SET LOCAL lock_timeout = '200ms';
+SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
@@ -59,7 +59,21 @@ DROP FUNCTION identity.account_is_enabled(uuid);
 
 -- @@@drop-through-the-function - on Supabase, DROP TRIGGER on any table locks every auth table; dropping the function
 -- with CASCADE locks only the tables that carry it (here auth.users and auth.sessions, and nothing else carries it).
--- It comes last so they are held briefly; a lock not had within 200 ms ends the rollback with nothing changed: run again.
+-- It comes last so they are held briefly.
+-- Never queue for them: try without waiting for at most a second, then end with nothing changed (55P03); run it again.
+DO $auth$
+DECLARE give_up timestamptz := pg_catalog.clock_timestamp() + interval '1 second';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE auth.users, auth.sessions IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF pg_catalog.clock_timestamp() >= give_up THEN RAISE; END IF;
+        END;
+        PERFORM pg_catalog.pg_sleep(0.03);
+    END LOOP;
+END $auth$;
 DROP FUNCTION chat.files_notify_access_change() CASCADE;
 
 DELETE FROM gugu_install.releases WHERE version = '20261225135500_account_session_check';
