@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { installReleases } from '../../../scripts/foundation.mjs'
+import { installRelease, installReleases, releases } from '../../../scripts/foundation.mjs'
 import { rewindLaterReleases } from '../../support/opsRollback'
 
 /**
@@ -177,8 +177,9 @@ describe('chat event numbers', () => {
       await x.query("UPDATE chat.messages SET content='edited', edited_at=now() WHERE id=$1", [edited.id])
       await x.query("INSERT INTO chat.message_reactions(message_id,user_id,emoji) VALUES ($1,$2,'👍')", [reacted.id, b])
       const start = (await head(chat))!.next_ev, heard = (await told(chat)).length
-      // A lock on any table x has written would wait here until lock_timeout.
-      await installReleases(installer)
+      // A lock on any table x has written would wait here until lock_timeout. Only this release: a later one may have to
+      // wait for x (a concurrent index build waits for every open transaction that wrote its table).
+      await installRelease(installer, releases.find(r => r.version === '20261225083000_number_changes_together')!)
       await x.query('COMMIT')
       const numbers = [await ev(edited.id), await ev(reacted.id), await ev(fresh.id)]
       expect(numbers, 'one block, in seq order').toEqual([start, start + 1, start + 2])
