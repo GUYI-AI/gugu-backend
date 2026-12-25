@@ -23,23 +23,22 @@ $$;
 REVOKE ALL ON FUNCTION chat.file_made_by_agent(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- A copy's last_agent_editor is set by the copying itself when an agent copies, so a copy goes by what it recorded, and
--- turns when an agent changes its content. Fires after trg_workspace_items_updated_at (by name), which moves updated_at
--- exactly when the content changes; WHEN keeps every other update from calling the function.
-CREATE OR REPLACE FUNCTION chat.mark_copy_an_agent_changed() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO ''
-    AS $$
+-- turns when an agent changes its content: the trigger that already sees that keeps it. Replacing its function takes no
+-- lock on the table.
+CREATE OR REPLACE FUNCTION chat.workspace_item_last_agent_editor() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  editor text := CASE WHEN TG_OP = 'INSERT' THEN COALESCE(NEW.updated_by, NEW.created_by)
+                      WHEN NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN NEW.updated_by END;
 BEGIN
-    IF EXISTS (SELECT 1 FROM identity.users u WHERE u.id = NEW.updated_by AND u.type = 'agent') THEN
-        NEW.made_by_agent := true;
-    END IF;
-    RETURN NEW;
+  IF editor IS NOT NULL AND EXISTS (SELECT 1 FROM identity.users u WHERE u.id = editor AND u.type = 'agent') THEN
+    NEW.last_agent_editor := editor;
+    -- A copy of a person's file, now changed by an agent. An insert keeps what the copying recorded.
+    IF TG_OP = 'UPDATE' AND NEW.made_by_agent IS FALSE THEN NEW.made_by_agent := true; END IF;
+  END IF;
+  RETURN NEW;
 END;
 $$;
-REVOKE ALL ON FUNCTION chat.mark_copy_an_agent_changed() FROM PUBLIC, anon, authenticated, service_role;
-CREATE TRIGGER workspace_items_made_by_agent BEFORE UPDATE ON chat.workspace_items FOR EACH ROW
-    WHEN (OLD.made_by_agent IS FALSE AND NEW.updated_at IS DISTINCT FROM OLD.updated_at)
-    EXECUTE FUNCTION chat.mark_copy_an_agent_changed();
 
 -- A copy taken from a message's own bytes (a whisper's file) has no source item: the message says.
 CREATE OR REPLACE FUNCTION chat.file_copy_keeps_maker(p_copy uuid, p_source_item uuid, p_source_message text) RETURNS void

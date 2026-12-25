@@ -14,8 +14,18 @@ END $order$;
 DROP TRIGGER messages_set_forwarded_ai_mark ON chat.messages;
 DROP TRIGGER messages_keep_forwarded_ai_mark ON chat.messages;
 DROP FUNCTION chat.set_forwarded_ai_mark();
-DROP TRIGGER workspace_items_made_by_agent ON chat.workspace_items;
-DROP FUNCTION chat.mark_copy_an_agent_changed();
+CREATE OR REPLACE FUNCTION chat.workspace_item_last_agent_editor() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  editor text := CASE WHEN TG_OP = 'INSERT' THEN COALESCE(NEW.updated_by, NEW.created_by)
+                      WHEN NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN NEW.updated_by END;
+BEGIN
+  IF editor IS NOT NULL AND EXISTS (SELECT 1 FROM identity.users u WHERE u.id = editor AND u.type = 'agent') THEN
+    NEW.last_agent_editor := editor;
+  END IF;
+  RETURN NEW;
+END;
+$$;
 DO $copies$
 DECLARE r record; definition text;
 BEGIN
