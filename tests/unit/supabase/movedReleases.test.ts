@@ -27,6 +27,18 @@ describe('releases that left this source', () => {
     expect((await pendingReleases(behind)).map((r) => r.version)).toEqual(later.map((r) => r.version))
   })
 
+  it('installs what is left on a database that recorded the withdrawn phone sign-in release', async () => {
+    const phone = '20261225010000_sign_in_by_phone'
+    const removal = '20261225081000_phone_sign_in_and_terms_consent_removed'
+    expect(releases.map((r) => r.version)).not.toContain(phone)
+    const behind = async (sql: string) =>
+      sql.startsWith('SELECT version,digest')
+        ? [...releases.filter((r) => r.version < phone).map((r) => ({ version: r.version, digest: r.digest })),
+          { version: phone, digest: 'recorded' }]
+        : []
+    expect((await pendingReleases(behind)).map((r) => r.version)).toContain(removal)
+  })
+
   it('still refuses any other release this source does not know', async () => {
     await expect(pendingReleases(ledgerOf([moved, '20261222130001_unknown'])))
       .rejects.toThrow('Database has release 20261222130001_unknown that this source does not know')

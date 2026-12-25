@@ -159,10 +159,4 @@ describe('outcomes of chat.webhook_post', () => {
     await expect(failing({ token: TOKEN, idempotencyKey: null, content: 'c' })).rejects.toMatchObject({
       name: 'rpc_42501', message: 'webhook_post failed' })
   })
-
-  it.each([['content_rejected', 403], ['group_unavailable', 410]])('tells the sender a content rule refused the post (%s), so it does not retry', async (hint, status) => {
-    const post = rpcPost(async () => ({ data: null, error: { code: '42501', hint: hint as string } }))
-    const response = await handleWebhookRequest(new Request(BASE, { method: 'POST', body: '{"content":"c"}' }), post, () => {})
-    expect([response.status, await response.json()]).toEqual([status, { ok: false, error: hint }])
-  })
 })

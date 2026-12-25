@@ -123,10 +123,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA256 = /^[0-9a-f]{64}$/
 const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/
 
-// What a deployment's own content rules refuse a write with (HINT, 42501; the rules are not part of this repository).
-// Permanent for the request as sent: a 500 would be taken for an outage and sent again and again.
-export const CONTENT_RULE_HINTS = ['account_restricted', 'content_rejected', 'group_unavailable', 'friendship_unavailable']
-
 /**
  * 库的拒绝按 HINT 认:状态码和 code。群文件夹自己的拒绝(workspace_* 那一套,20261016012659 / 20261017194409)照它的 HINT
  * 原样作 code、400 —— 客户端认的正是这一套(gugu app-files-core 的 FOLDER_CODES);认不出的(包括群规、RLS)照原话、
@@ -178,7 +174,6 @@ export function refusalFromDb(error: DbError): Refusal {
   }
   const hit = error.hint ? byHint[error.hint] : undefined
   if (hit) return new Refusal(hit[0], hit[1], error.message)
-  if (error.hint && CONTENT_RULE_HINTS.includes(error.hint)) return new Refusal(403, error.hint, error.message)
   // A folder rule's refusal says which statement refused, as JSON in DETAIL: passed on for the client to show.
   if (error.hint?.startsWith('workspace_')) return new Refusal(400, error.hint, error.message, error.details ?? undefined)
   // A refusal the database makes on purpose: a reader outside the chat, acting as someone else, a row RLS refuses. A grant

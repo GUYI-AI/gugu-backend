@@ -68,15 +68,6 @@ Setup prints one line per release (`[position/total] <version>`) and sends them 
 
 Expected output ends with `Database and functions configured.`, followed by the server address to enter in the Gugu client and the public key, which only people building their own client need. Setup never prints the service-role key. A `WARNING: sign-in emails do not contain the 6-digit code yet` line means SMTP is missing: configure it and run setup again. Re-running preserves the release ledger. If you installed the original Auth audit cleanup, it still requires its time index. Setup stops if that index is missing. Have the platform owner restore it with `ops/auth-audit-retention-index.sql`. An invalid, unready or incorrectly defined index blocks setup on all versions. See [Auth audit retention](auth-audit-retention.md) before taking any recovery action.
 
-## Phone number sign-in (optional)
-
-The installer sets up email sign-in only. To let people sign in with a phone number as well:
-
-1. In Supabase Auth, turn the phone provider on and configure an SMS provider (or a Send SMS hook). Keep phone confirmation on. On a Linux Docker installation, set `ENABLE_PHONE_SIGNUP=true` in the stack's `.env` and set the `GOTRUE_SMS_*` provider or `GOTRUE_HOOK_SEND_SMS_*` hook variables of the `auth` service in its `docker-compose.yml`, then rerun setup. Setup always requires the text message code, so `ENABLE_PHONE_AUTOCONFIRM` has no effect.
-2. Set the function secret `SERVER_LOGIN_PHONE_COUNTRY_CODE` to the country code, without `+`, that a number typed without one gets (for example `86`): `supabase secrets set SERVER_LOGIN_PHONE_COUNTRY_CODE=86`. The machine sign-in page then takes a phone number or an email. Unset, it takes email only. On a Linux Docker installation, `supabase secrets set` does not apply: add `SERVER_LOGIN_PHONE_COUNTRY_CODE: "86"` under `environment` of the `functions` service in the stack's `docker-compose.yml`, then rerun setup.
-
-Auth stores a phone account with no email. The machine sign-in flow needs one to mint a session, so the first time such an account signs a machine in, `server-login` gives it a placeholder `u-<random>@machine.gugu.invalid`. It receives no mail and clients should not show it as the person's email.
-
 ## 5. Run the client from source
 
 ```sh
