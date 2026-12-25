@@ -1,6 +1,8 @@
 -- Rollback of 20261225135500_account_session_check.sql: identity.user_is_live and chat.files_authorize as before it, its
 -- triggers and functions dropped, and PostgREST's pre-request reset if it is still this release's. A gate an extension
 -- set itself is kept; an extension whose gate or triggers call these functions rolls back first.
+-- Run at a quiet moment: on Supabase, dropping a trigger on an auth table locks every auth table, so a sign-in in flight
+-- can fail with a deadlock. If the rollback itself is the one refused, run it again.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
@@ -21,22 +23,6 @@ BEGIN
 END $gate$;
 NOTIFY pgrst, 'reload config';
 
--- Dropping the two triggers locks the sign-in tables; a sign-in writes one while it holds the other, in either order, so
--- never wait for one while holding the other (as the release did).
-DO $lock$
-DECLARE give_up timestamptz := pg_catalog.clock_timestamp() + interval '5 seconds';
-BEGIN
-    LOOP
-        BEGIN
-            LOCK TABLE auth.users IN ACCESS EXCLUSIVE MODE;
-            LOCK TABLE auth.sessions IN ACCESS EXCLUSIVE MODE NOWAIT;
-            EXIT;
-        EXCEPTION WHEN lock_not_available THEN
-            IF pg_catalog.clock_timestamp() >= give_up THEN RAISE; END IF;
-        END;
-        PERFORM pg_catalog.pg_sleep(0.02);
-    END LOOP;
-END $lock$;
 DROP TRIGGER files_sign_in_ended ON auth.sessions;
 DROP TRIGGER files_account_access_changed ON auth.users;
 DROP FUNCTION chat.files_notify_access_change();
