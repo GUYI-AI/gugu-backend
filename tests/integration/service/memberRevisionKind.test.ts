@@ -98,8 +98,7 @@ describe('private member state revision budget', () => {
 
 describe('roster and read receipt fanout controls', () => {
   it('does not send roster revisions to an archived member retained in the physical roster', async () => {
-    await asUser(viewer)
-    await db.query('SELECT identity.archive_user($1)', [viewer])
+    await db.query('UPDATE identity.users SET removed_at=clock_timestamp() WHERE id=$1', [viewer])
     await clearRevisions()
     await asUser(owner)
     await db.query("SELECT chat.set_group_member_role_as($1,$2,'admin',$3)", [group, peer, owner])
