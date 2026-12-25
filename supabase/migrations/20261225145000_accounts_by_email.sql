@@ -1,8 +1,8 @@
 -- Whom a full address finds besides the account that signs in with it. A deployment may know that an address belongs to
 -- another account too, one it has proven the address for, and answers through hooks.accounts_by_email. search_users asks
 -- only for a full address, adds those accounts to its matches, filters them like any other match, and lists first the
--- ones the caller needs no friendship with. Nothing answers until an extension replaces the hook, and a hook that fails
--- adds nobody. Rollback: ops/rollback-accounts-by-email.sql
+-- ones the caller needs no friendship with. Nothing answers until an extension replaces the hook. A hook that fails, or
+-- waits more than 200ms for a lock, adds nobody. Rollback: ops/rollback-accounts-by-email.sql
 SET LOCAL lock_timeout = '5s';
 
 CREATE FUNCTION hooks.accounts_by_email(p_email text) RETURNS SETOF text
@@ -11,7 +11,7 @@ AS $$ SELECT NULL::text WHERE false $$;
 REVOKE ALL ON FUNCTION hooks.accounts_by_email(text) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION identity.accounts_by_email(p_email text) RETURNS text[]
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO ''
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO '' SET lock_timeout TO '200ms'
 AS $$
 BEGIN
     RETURN ARRAY(SELECT hooks.accounts_by_email(lower(p_email)));

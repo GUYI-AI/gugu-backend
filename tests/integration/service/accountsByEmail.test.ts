@@ -116,6 +116,22 @@ it('adds nobody when the hook fails', async () => {
   expect(await search(ids.address)).toEqual([ids.own])
 })
 
+it('does not let a hook waiting for a lock hold the search', async () => {
+  const key = Math.floor(Math.random() * 2 ** 31)
+  await extension(`SELECT '${ids.seat}'::text FROM pg_advisory_xact_lock(${key})`)
+  const holder = new Client({ connectionString: url })
+  await holder.connect()
+  try {
+    await holder.query('SELECT pg_advisory_lock($1)', [key])
+    // A search that waited for the holder would be cancelled here, which no handler swallows.
+    await database.query("SET LOCAL statement_timeout = '5s'")
+    expect(await search(ids.address)).toEqual([ids.own])
+  } finally {
+    await holder.end()
+  }
+  expect((await search(ids.address)).sort()).toEqual([ids.own, ids.seat].sort())
+})
+
 it('is closed to API roles', async () => {
   const { rows: open } = await database.query<{ name: string }>(`SELECT r || ':' || p.oid::regprocedure::text AS name
     FROM pg_proc p, unnest(ARRAY['anon','authenticated','service_role']) r
