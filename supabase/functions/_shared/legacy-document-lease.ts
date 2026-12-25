@@ -6,7 +6,7 @@
 // `document-text?t=<lease>`, which answers the document's stored text while it is still the text the lease was signed for.
 //
 // Who signs: the attachments function, in file-download, after `workspace_get_as` has let the reader see the item.
-// Key: HKDF-SHA256 of the function's SUPABASE_SERVICE_ROLE_KEY: rotating that key voids every lease already signed.
+// Key: HKDF-SHA256 of the function's secret key (project-keys.ts): rotating that key voids every lease already signed.
 // A lease lives LEGACY_DOCUMENT_LEASE_SECONDS: the client fetches its link right after it is signed, and signs again on a
 // 403 past `expires_at` (its remoteSource does).
 // Removed with the other one-file-one-object shims once the oldest supported stable client is one built from gugu

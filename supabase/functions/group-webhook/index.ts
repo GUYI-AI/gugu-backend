@@ -4,6 +4,7 @@
 // verify_jwt = false: the caller is an alert system or CI job with no gugu account. The token in the path is the
 // credential; chat.webhook_post (service_role only) resolves it. Logs carry the route and outcome, never the path.
 import { createClient } from 'npm:@supabase/supabase-js@2.110.9'
+import { secretKey } from '../_shared/project-keys.ts'
 import { handleWebhookRequest, rpcPost } from './handler.ts'
 
 function env(name: string): string {
@@ -12,7 +13,7 @@ function env(name: string): string {
   return value
 }
 
-const connect = () => createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), {
+const connect = () => createClient(env('SUPABASE_URL'), secretKey((name) => Deno.env.get(name)), {
   db: { schema: 'chat' }, auth: { persistSession: false, autoRefreshToken: false },
 })
 let service: ReturnType<typeof connect> | null = null
