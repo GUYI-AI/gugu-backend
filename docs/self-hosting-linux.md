@@ -115,7 +115,7 @@ If you keep an account and someone else may know its password, set a new one. Th
 curl -X PUT "http://127.0.0.1:$port/auth/v1/admin/users/ACCOUNT_ID" -H "apikey: $key" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d "{\"password\":\"$(openssl rand -hex 24)\"}"
 ```
 
-Bots and webhook links of a kept account keep working, so remove any its owner did not create. An access token issued earlier works until it expires (`JWT_EXPIRY`, one hour by default).
+Bots and webhook links of a kept account keep working, so remove any its owner did not create. Once a sign-in ends, the data API and the file service refuse an access token issued for it; elsewhere such a token can work until it expires (`JWT_EXPIRY`, one hour by default).
 
 ## Interrupted setup
 
