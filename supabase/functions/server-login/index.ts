@@ -37,7 +37,6 @@ import {
   normalizeUserCode,
   otpStep,
   requestState,
-  signInAddress,
   type LoginView,
   type MachineInfo,
   type MachineLimitRefusal,
@@ -50,8 +49,6 @@ const supabaseUrl = () => Deno.env.get('SUPABASE_URL')!
 const serviceKey = () => secretKey((name) => Deno.env.get(name))
 const anonKey = () => publishableKey((name) => Deno.env.get(name))
 const admin = () => createClient(supabaseUrl(), serviceKey(), { auth: { persistSession: false } })
-// Set where Auth has phone sign-in on: the country code a number typed without "+" gets. Unset: the page takes email only.
-const phoneCountryCode = () => Deno.env.get('SERVER_LOGIN_PHONE_COUNTRY_CODE') ?? ''
 
 function randomUserCode(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8))
@@ -184,20 +181,11 @@ async function handlePoll(req: Request): Promise<Response> {
     case 'approved': {
       // 给这个人签一条**一次性**的 magiclink;server 拿它去 GoTrue 换自己的会话链。
       const { data: user, error: userError } = await client.auth.admin.getUserById(row.user_id!)
-      let email = user.user?.email
-      // 手机号账号没有邮箱,而 generate_link 只收邮箱:给它补一个谁也收不到信的地址(只在 auth.users 里)。
-      // 放在这里是因为两条批准路(approveAs、SSH 的 grant)都要经过 poll。
-      if (user.user && !email && user.user.phone_confirmed_at) {
-        // 地址用随机数:按账号 id 拼的话,别人能先拿它注册占住。
-        const aliased = await client.auth.admin.updateUserById(row.user_id!, { email: `u-${crypto.randomUUID()}@machine.gugu.invalid`, email_confirm: true })
-        if (aliased.error) log('alias_error', { user_id: row.user_id, http_status: aliased.error.status })
-        email = aliased.data.user?.email
-      }
-      if (userError || !email) {
+      if (userError || !user.user?.email) {
         log('poll_user_error', { user_id: row.user_id, http_status: userError?.status })
         return json({ error: 'server_error', error_description: 'approved user has no email' }, 500)
       }
-      const minted = await magiclinkMinter({ url: supabaseUrl(), serviceKey: serviceKey() })({ id: row.user_id!, email })
+      const minted = await magiclinkMinter({ url: supabaseUrl(), serviceKey: serviceKey() })({ id: row.user_id!, email: user.user.email })
       if (!minted.tokenHash) {
         log('poll_link_error', { user_id: row.user_id, http_status: minted.httpStatus })
         return json({ error: 'server_error', error_description: 'could not mint a login link' }, 500)
@@ -382,7 +370,6 @@ async function gotrue(path: string, body: unknown, accessToken?: string): Promis
 }
 
 async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
-  const countryCode = phoneCountryCode()
   const url = new URL(req.url)
   if (req.method === 'GET') {
     const typed = url.searchParams.get('code')
@@ -391,7 +378,7 @@ async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
     const userCode = normalizeUserCode(typed)
     const view = await loadView(userCode)
     if (!view) return html(codeEntryStep(copy, typed, copy.codeEntry.notFound))
-    return unusableRequest(copy, view) ?? html(emailStep(copy, view, userCode, undefined, Boolean(countryCode)))
+    return unusableRequest(copy, view) ?? html(emailStep(copy, view, userCode))
   }
   const form = await req.formData()
   const action = String(form.get('action') ?? '')
@@ -406,30 +393,26 @@ async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
     return html(finalPage(copy, 'denied'))
   }
 
-  // 邮箱,或(开了手机号的部署)带「+区号」的手机号;两者靠 '@' 区分。
-  const email = signInAddress(String(form.get('email') ?? ''), countryCode)
-  const byPhone = Boolean(countryCode && email) && !email.includes('@')
-  const emailForm = (error: string) => emailStep(copy, view, userCode, error, Boolean(countryCode))
-  const otpBody = byPhone ? { phone: email } : { email }
+  const email = String(form.get('email') ?? '').trim().toLowerCase()
   if (action === 'send-code') {
-    if (!email) return html(emailForm(countryCode ? copy.signIn.needPhoneOrEmail : copy.signIn.needEmail))
+    if (!email) return html(emailStep(copy, view, userCode, copy.signIn.needEmail))
     // 只给已有的咕咕账号发码:server 登录不是注册入口。
-    const sent = await gotrue('/otp', { ...otpBody, create_user: false })
+    const sent = await gotrue('/otp', { email, create_user: false })
     if (!sent.ok) {
       log('otp_send_error', { http_status: sent.status })
-      const message = sent.status === 429 ? copy.signIn.tooOften : copy.signIn.notSent(byPhone)
-      return html(form.get('resend') ? otpStep(copy, view, userCode, email, { error: message }) : emailForm(message))
+      const message = sent.status === 429 ? copy.signIn.tooOften : copy.signIn.notSent
+      return html(form.get('resend') ? otpStep(copy, view, userCode, email, { error: message }) : emailStep(copy, view, userCode, message))
     }
     return html(otpStep(copy, view, userCode, email, { resent: Boolean(form.get('resend')) }))
   }
 
   if (action === 'approve') {
     const otp = String(form.get('otp') ?? '').replace(/\s+/g, '')
-    const verified = await gotrue('/verify', { type: byPhone ? 'sms' : 'email', ...otpBody, token: otp })
+    const verified = await gotrue('/verify', { type: 'email', email, token: otp })
     const accessToken = verified.data.access_token as string | undefined
     const userId = (verified.data.user as { id?: string } | undefined)?.id
     if (!verified.ok || !accessToken || !userId) {
-      return html(otpStep(copy, view, userCode, email, { error: copy.otp.wrong(byPhone) }))
+      return html(otpStep(copy, view, userCode, email, { error: copy.otp.wrong }))
     }
     // 这条网页会话只用来确认「是你本人」,确认完立刻作废,❌ 不在用户账号上留一条闲置会话。
     await gotrue('/logout?scope=local', {}, accessToken).catch(() => undefined)
@@ -439,7 +422,7 @@ async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
     if (approval.status === 'failed') return html(finalPage(copy, 'failed'))
     return html(finalPage(copy, 'approved', view.machine?.hostname))
   }
-  return html(emailStep(copy, view, userCode, undefined, Boolean(countryCode)))
+  return html(emailStep(copy, view, userCode))
 }
 
 const loginActions = { start: handleStart, poll: handlePoll, grant: handleGrant, view: handleAppView, decide: handleAppDecide }
