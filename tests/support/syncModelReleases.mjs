@@ -41,7 +41,8 @@ export const later = [
   '20261225130000_identity_removal_ends_access',
   '20261225132000_friendship_exempt',
   '20261225134000_sandbox_rule_required',
-  '20261225135000_invite_policy_present_members']
+  '20261225135000_invite_policy_present_members',
+  '20261225135800_line_first_topic_and_delete']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
