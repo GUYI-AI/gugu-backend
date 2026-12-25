@@ -55,3 +55,8 @@ it.each([
     }])
   } finally { log.mockRestore() }
 })
+
+it.each([['en-US,en;q=0.9', 'Enter the code from the terminal'], ['zh-CN,zh;q=0.9', '输入终端里的短码']])('answers %s in its language', async (language, heading) => {
+  const response = await f.handler(new Request('https://example.invalid/server-login', { headers: { 'accept-language': language } }))
+  expect(await response.text()).toContain(heading)
+})
