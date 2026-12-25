@@ -161,8 +161,9 @@ COMMIT;`
 export async function installRelease(query, release) {
   if (release.concurrentIndex) {
     // An interrupted build leaves an invalid index. Drop only that: this release's name on its table, with no build running.
+    // On another table the name is taken, valid index or not: IF NOT EXISTS would build nothing, and the release be recorded.
     const left = await concurrentIndex(query, release)
-    if (left && !left.usable && !left.ours) throw new Error(`Index ${release.concurrentIndex} exists on another table; rename or remove it, then run the installer again`)
+    if (left && !left.ours) throw new Error(`Index ${release.concurrentIndex} exists on another table; rename or remove it, then run the installer again`)
     if (left?.building) throw new Error(`Index ${release.concurrentIndex} is being built by another session; run the installer again when it has ended`)
     // Both statements wait for older transactions. Each wait ends here (55P03); running the installer again goes on from here.
     await query("SET lock_timeout = '60s'")

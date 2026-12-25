@@ -16,7 +16,7 @@ it('keeps every Cloud setup request below what the Supabase Management API accep
     if (sql.startsWith('SELECT current_setting')) return [{ version: 170006, has_identity: false, has_billing: false, has_ledger: false, has_platform: true }]
     const digest = /VALUES\('foundation-v1','([0-9a-f]{64})'\)/.exec(sql)?.[1]
     if (digest) installed = digest
-    if (sql.startsWith('SELECT indisvalid')) return [{ usable: true }]
+    if (sql.startsWith('SELECT indisvalid')) return [{ usable: true, ours: true }]
     if (sql.startsWith('SELECT digest')) return installed ? [{ digest: installed }] : []
     return []
   }
