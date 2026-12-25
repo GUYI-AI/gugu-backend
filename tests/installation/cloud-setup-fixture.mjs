@@ -6,6 +6,9 @@ const stubs = {
 export const authAuditIndexPresent = async () => true
 export const installReleases = async () => ({ applied: [], versions: ['v1'] })`,
   'node:child_process': `export function execFile(_file, args, _options, callback) {
+  if (process.env.FIXTURE_CLI_STDERR && args[2] === 'attachments') {
+    return callback(Object.assign(new Error('Command failed'), { code: 1, stdout: process.env.FIXTURE_SERVICE, stderr: process.env.FIXTURE_CLI_STDERR }))
+  }
   const keys = [{ name: 'anon', api_key: process.env.FIXTURE_ANON }, { name: 'service_role', api_key: process.env.FIXTURE_SERVICE }]
   callback(null, { stdout: args[1] === 'api-keys' ? JSON.stringify(keys) : '', stderr: '' })
 }`,
