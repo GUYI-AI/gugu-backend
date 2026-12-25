@@ -1,10 +1,7 @@
 -- Rollback of 20261225135500_account_session_check.sql: identity.user_is_live and chat.files_authorize as before it, its
 -- triggers and functions dropped, and PostgREST's pre-request reset if it is still this release's. A gate an extension
 -- set itself is kept; an extension whose gate or triggers call these functions rolls back first.
--- Run at a quiet moment: on Supabase, dropping a trigger on an auth table locks every auth table. A lock not had within
--- 200 ms ends the rollback with nothing changed; run it again.
 BEGIN;
--- Dropping the triggers below locks the auth tables: give up after 200 ms instead of holding requests up.
 SET LOCAL lock_timeout = '200ms';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
@@ -23,10 +20,6 @@ BEGIN
     END IF;
 END $gate$;
 NOTIFY pgrst, 'reload config';
-
-DROP TRIGGER files_sign_in_ended ON auth.sessions;
-DROP TRIGGER files_account_access_changed ON auth.users;
-DROP FUNCTION chat.files_notify_access_change();
 
 CREATE OR REPLACE FUNCTION identity.user_is_live(p_user_id text) RETURNS boolean
     LANGUAGE plpgsql STABLE SECURITY DEFINER
@@ -63,6 +56,11 @@ END $_$;
 DROP FUNCTION identity.request_gate();
 DROP FUNCTION identity.account_session_is_valid(uuid, text);
 DROP FUNCTION identity.account_is_enabled(uuid);
+
+-- @@@drop-through-the-function - on Supabase, DROP TRIGGER on any table locks every auth table; dropping the function
+-- with CASCADE locks only the tables that carry it (here auth.users and auth.sessions, and nothing else carries it).
+-- It comes last so they are held briefly; a lock not had within 200 ms ends the rollback with nothing changed: run again.
+DROP FUNCTION chat.files_notify_access_change() CASCADE;
 
 DELETE FROM gugu_install.releases WHERE version = '20261225135500_account_session_check';
 NOTIFY pgrst, 'reload schema';
