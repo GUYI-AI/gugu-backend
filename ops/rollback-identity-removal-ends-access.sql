@@ -1,0 +1,254 @@
+-- The four functions return to their earlier bodies. Webhooks, bindings and tasks that a removal already ended stay
+-- ended. Stops the release only when nothing later is installed.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
+DO $order$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261225130000_identity_removal_ends_access')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261225130000_identity_removal_ends_access') THEN
+        RAISE EXCEPTION '20261225130000_identity_removal_ends_access rollback requires its release and no later release';
+    END IF;
+END $order$;
+
+CREATE OR REPLACE FUNCTION identity.archive_user(p_user_id text, p_remove_social_identity boolean DEFAULT true)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+DECLARE target identity.users%ROWTYPE; caller text := auth.uid()::text; dms text[];
+BEGIN
+  IF caller IS NULL THEN RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '42501'; END IF;
+  IF p_remove_social_identity IS NULL THEN
+    RAISE EXCEPTION 'remove_social_identity must be a boolean' USING ERRCODE = '22023';
+  END IF;
+  IF p_remove_social_identity AND EXISTS (SELECT 1 FROM identity.users u WHERE u.id = p_user_id
+    AND u.type = 'agent' AND u.owner_user_id = caller AND u.removed_at IS NULL) THEN
+    -- Same first lock as set_agent_session_archival: the identity's liveness row, then chats, then lines.
+    PERFORM 1 FROM identity.member_liveness WHERE user_id = p_user_id FOR NO KEY UPDATE;
+    SELECT array_agg(c.id ORDER BY c.id) INTO dms FROM chat.chats c
+      WHERE c.kind = 'dm' AND EXISTS (SELECT 1 FROM chat.live_identity_members a WHERE a.chat_id = c.id AND a.user_id = p_user_id);
+    PERFORM chat.lock_lines(dms); -- @@@line-first: the line before the chats row (gugu-dev#2284)
+    PERFORM 1 FROM chat.chats c WHERE c.id = ANY(dms) ORDER BY c.id FOR UPDATE;
+    -- Removing the identity changes who is an active member of every line it is in.
+    PERFORM chat.lock_lines(ARRAY(SELECT a.chat_id FROM chat.live_identity_members a WHERE a.user_id = p_user_id));
+  END IF;
+  SELECT * INTO target FROM identity.users u
+    WHERE u.id = p_user_id AND (u.id = caller OR (u.type = 'agent' AND u.owner_user_id = caller))
+    FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Identity is not owned by current user' USING ERRCODE = '42501'; END IF;
+  IF target.removed_at IS NOT NULL AND NOT p_remove_social_identity THEN
+    RAISE EXCEPTION 'identity_removed: restoring requires a new identity' USING ERRCODE = '55000';
+  END IF;
+  IF target.removed_at IS NULL AND NOT identity.user_is_live(caller) THEN
+    RAISE EXCEPTION 'Identity is not active' USING ERRCODE = '42501';
+  END IF;
+  IF p_remove_social_identity AND target.removed_at IS NULL THEN
+    IF target.type = 'agent' THEN
+      UPDATE chat.chat_members m SET conversation_deleted_at = clock_timestamp()
+        FROM chat.live_identity_members peer
+        WHERE peer.chat_id = ANY(dms) AND peer.user_id <> target.id AND peer.conversation_deleted_at IS NULL
+          AND m.chat_id = peer.chat_id AND m.user_id = peer.user_id;
+    END IF;
+    UPDATE identity.users SET removed_at = clock_timestamp() WHERE id = target.id
+      RETURNING * INTO target;
+  END IF;
+  -- false leaves social state alone; the host keeps its existing revisioned
+  -- set_agent_session_archival/offline-interval path. No membership DML here.
+  RETURN jsonb_build_object('user_id', target.id, 'removed_at', target.removed_at,
+    'remove_social_identity', p_remove_social_identity);
+END;
+$function$
+;
+REVOKE ALL ON FUNCTION identity.archive_user(p_user_id text, p_remove_social_identity boolean) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION identity.archive_user(p_user_id text, p_remove_social_identity boolean) TO authenticated;
+
+CREATE OR REPLACE FUNCTION chat.send_friend_message_as_owner(p_agent_user_id text, p_friend_user_id text, p_content text, p_request_id text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_owner TEXT := (SELECT auth.uid()::text);
+    v_name TEXT;
+    v_chat TEXT;
+    v_id TEXT;
+    v_existing chat.messages%ROWTYPE;
+    v_source chat.message_agent_sends%ROWTYPE;
+BEGIN
+    IF v_owner IS NULL OR NOT EXISTS (SELECT 1 FROM identity.users WHERE id = v_owner AND type = 'human') THEN
+        RAISE EXCEPTION 'Authenticated human owner is required' USING ERRCODE = '42501';
+    END IF;
+    IF NULLIF(btrim(p_content), '') IS NULL OR NULLIF(btrim(p_request_id), '') IS NULL OR length(p_request_id) > 128 THEN
+        RAISE EXCEPTION 'Message text and a request_id of at most 128 characters are required' USING ERRCODE = '22023';
+    END IF;
+    SELECT u.display_name INTO v_name FROM identity.users u
+        WHERE u.id = p_agent_user_id AND u.type = 'agent' AND u.owner_user_id = v_owner FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Agent is not owned by this account' USING ERRCODE = '42501';
+    END IF;
+    PERFORM 1 FROM identity.users WHERE id = p_friend_user_id AND type = 'human' AND id <> v_owner FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Selected person is not an owner friend' USING ERRCODE = '42501';
+    END IF;
+    PERFORM 1 FROM identity.active_friendships WHERE user_a_id = LEAST(v_owner, p_friend_user_id)
+        AND user_b_id = GREATEST(v_owner, p_friend_user_id) FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Selected person is not an owner friend' USING ERRCODE = '42501';
+    END IF;
+
+    -- Files go through send_friend_file_as_owner (the attachments function); this sends text only.
+
+    -- Serialize the request before opening a DM: opening a new DM can already
+    -- lock the owner's revision row, so taking this lock afterward could invert
+    -- the order against a replay targeting a different DM.
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('agent-owner-send:' || p_agent_user_id || ':' || p_request_id, 0));
+    v_chat := chat.open_dm(p_friend_user_id);
+    SELECT * INTO v_source FROM chat.message_agent_sends
+        WHERE agent_user_id = p_agent_user_id AND request_id = p_request_id;
+    IF FOUND THEN
+        v_id := v_source.message_id;
+        SELECT * INTO STRICT v_existing FROM chat.messages WHERE id = v_id;
+        IF v_existing.chat_id IS DISTINCT FROM v_chat OR v_existing.sender_user_id IS DISTINCT FROM v_owner
+           OR v_existing.content IS DISTINCT FROM p_content OR v_existing.content_type IS DISTINCT FROM 'text'
+           OR v_source.agent_user_id IS DISTINCT FROM p_agent_user_id OR v_source.owner_user_id IS DISTINCT FROM v_owner THEN
+            RAISE EXCEPTION 'Idempotency conflict: request_id was already used for a different send' USING ERRCODE = '23505';
+        END IF;
+    ELSE
+        v_id := pg_catalog.gen_random_uuid()::text;
+        SET CONSTRAINTS chat.message_agent_sends_message_id_fkey DEFERRED;
+        INSERT INTO chat.message_agent_sends(message_id, owner_user_id, agent_user_id, request_id, agent_name)
+            VALUES (v_id, v_owner, p_agent_user_id, p_request_id, v_name);
+        INSERT INTO chat.messages(id, chat_id, sender_user_id, to_user_ids, content, content_type, client_message_id)
+            VALUES (v_id, v_chat, v_owner, ARRAY[p_friend_user_id], p_content, 'text', v_id);
+    END IF;
+    RETURN jsonb_build_object('chat_id', v_chat, 'message_id', v_id, 'sender_user_id', v_owner, 'sent_by_agent', true);
+END;
+$function$
+;
+REVOKE ALL ON FUNCTION chat.send_friend_message_as_owner(p_agent_user_id text, p_friend_user_id text, p_content text, p_request_id text) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION chat.send_friend_message_as_owner(p_agent_user_id text, p_friend_user_id text, p_content text, p_request_id text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION chat.send_friend_file_as_owner(p_agent_user_id text, p_friend_user_id text, p_staging_key text, p_file_name text, p_request_id text, p_caption text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_owner TEXT := (SELECT auth.uid()::text);
+    v_name TEXT;
+    v_chat TEXT;
+    v_id TEXT;
+    v_source chat.message_agent_sends%ROWTYPE;
+    v_existing chat.messages%ROWTYPE;
+    v_placed RECORD;
+BEGIN
+    -- #359: quota admission before any file row lock.
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended('gugu:file-transfer:quota',0));
+    IF v_owner IS NULL OR NOT EXISTS (SELECT 1 FROM identity.users WHERE id = v_owner AND type = 'human') THEN
+        RAISE EXCEPTION 'Authenticated human owner is required' USING ERRCODE = '42501';
+    END IF;
+    IF NULLIF(btrim(p_request_id), '') IS NULL OR length(p_request_id) > 128 THEN
+        RAISE EXCEPTION 'A request_id of at most 128 characters is required' USING ERRCODE = '22023';
+    END IF;
+    SELECT u.display_name INTO v_name FROM identity.users u
+        WHERE u.id = p_agent_user_id AND u.type = 'agent' AND u.owner_user_id = v_owner FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Agent is not owned by this account' USING ERRCODE = '42501';
+    END IF;
+    PERFORM 1 FROM identity.users WHERE id = p_friend_user_id AND type = 'human' AND id <> v_owner FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Selected person is not an owner friend' USING ERRCODE = '42501';
+    END IF;
+    PERFORM 1 FROM identity.active_friendships WHERE user_a_id = LEAST(v_owner, p_friend_user_id)
+        AND user_b_id = GREATEST(v_owner, p_friend_user_id) FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Selected person is not an owner friend' USING ERRCODE = '42501';
+    END IF;
+    -- 同 send_friend_message_as_owner:先按请求串行,再开私聊(开私聊可能先锁主人的修订行)。
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('agent-owner-send:' || p_agent_user_id || ':' || p_request_id, 0));
+    v_chat := chat.open_dm(p_friend_user_id);
+    SELECT * INTO v_source FROM chat.message_agent_sends WHERE agent_user_id = p_agent_user_id AND request_id = p_request_id;
+    IF FOUND THEN
+        v_id := v_source.message_id;
+        SELECT * INTO STRICT v_existing FROM chat.messages WHERE id = v_id;
+        IF v_existing.chat_id IS DISTINCT FROM v_chat OR v_existing.sender_user_id IS DISTINCT FROM v_owner
+           OR v_existing.content_type IS DISTINCT FROM 'attachment' OR v_source.owner_user_id IS DISTINCT FROM v_owner
+           OR NOT EXISTS (SELECT 1 FROM chat.file_blob_uploads u WHERE u.staging_key = p_staging_key AND u.message_id = v_id)
+           OR chat.attachment_caption_of(v_existing.content) IS DISTINCT FROM chat.attachment_caption_suffix(p_caption) THEN
+            RAISE EXCEPTION 'Idempotency conflict: request_id was already used for a different send' USING ERRCODE = '23505';
+        END IF;
+    ELSE
+        v_id := pg_catalog.gen_random_uuid()::text;
+        SELECT * INTO v_placed FROM chat.attachment_place(p_staging_key, v_chat, v_owner, p_file_name, v_id, false);
+        SET CONSTRAINTS chat.message_agent_sends_message_id_fkey DEFERRED;
+        INSERT INTO chat.message_agent_sends(message_id, owner_user_id, agent_user_id, request_id, agent_name)
+            VALUES (v_id, v_owner, p_agent_user_id, p_request_id, v_name);
+        INSERT INTO chat.messages(id, chat_id, sender_user_id, to_user_ids, content, content_type, client_message_id, file_item_id, file_version)
+            VALUES (v_id, v_chat, v_owner, ARRAY[p_friend_user_id], v_placed.envelope || chat.attachment_caption_suffix(p_caption), 'attachment', v_id,
+                    v_placed.item_id, v_placed.item_version);
+    END IF;
+    RETURN jsonb_build_object('chat_id', v_chat, 'message_id', v_id, 'sender_user_id', v_owner, 'sent_by_agent', true);
+END;
+$function$
+;
+REVOKE ALL ON FUNCTION chat.send_friend_file_as_owner(p_agent_user_id text, p_friend_user_id text, p_staging_key text, p_file_name text, p_request_id text, p_caption text) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION chat.send_friend_file_as_owner(p_agent_user_id text, p_friend_user_id text, p_staging_key text, p_file_name text, p_request_id text, p_caption text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION identity.set_agent_model_selection(p_agent_user_id text, p_selection jsonb)
+ RETURNS uuid
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'identity', 'public', 'pg_catalog'
+AS $function$
+DECLARE
+    v_agent     identity.users;
+    v_selection JSONB;
+    v_command   UUID;
+BEGIN
+    v_selection := identity.validate_agent_model_selection(p_selection);
+
+    SELECT * INTO v_agent
+    FROM identity.users
+    WHERE id = p_agent_user_id
+      AND type = 'agent'
+      AND owner_user_id = (SELECT auth.uid()::text);
+
+    IF v_agent.id IS NULL THEN
+        RAISE EXCEPTION 'Agent model selection is not writable by current user';
+    END IF;
+    IF v_agent.device_id IS NULL THEN
+        RAISE EXCEPTION 'Agent % is not bound to a device; nothing can apply a model selection', p_agent_user_id;
+    END IF;
+
+    INSERT INTO identity.agent_model_selections (agent_user_id, owner_user_id, desired, updated_at)
+    VALUES (v_agent.id, v_agent.owner_user_id, v_selection, now())
+    ON CONFLICT (agent_user_id) DO UPDATE
+        SET desired = EXCLUDED.desired,
+            owner_user_id = EXCLUDED.owner_user_id,
+            apply_error = NULL,
+            updated_at = now();
+
+    INSERT INTO identity.gugu_device_commands (user_id, device_id, type, payload)
+    VALUES (
+        v_agent.owner_user_id::uuid,
+        v_agent.device_id,
+        'agent.set_model',
+        jsonb_build_object('agent_user_id', v_agent.id, 'selection', v_selection)
+    )
+    RETURNING id INTO v_command;
+
+    RETURN v_command;
+END;
+$function$
+;
+REVOKE ALL ON FUNCTION identity.set_agent_model_selection(p_agent_user_id text, p_selection jsonb) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION identity.set_agent_model_selection(p_agent_user_id text, p_selection jsonb) TO authenticated;
+
+DELETE FROM gugu_install.releases WHERE version = '20261225130000_identity_removal_ends_access';
+NOTIFY pgrst, 'reload schema';
+COMMIT;
