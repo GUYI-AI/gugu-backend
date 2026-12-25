@@ -60,9 +60,10 @@ async function snapshotPath(viewer: string, agent: string) {
 
 describe('an agent\'s paths are its owner\'s', () => {
   it('the row carries no path for anyone, and the owner reads them where its own agents are read', async () => fixture(async (f) => {
-    for (const viewer of [f.owner, f.member, f.stranger]) {
+    for (const viewer of [f.owner, f.member]) {
       expect(await row(viewer, 'users', f.agent)).toEqual([{ local_path: null, prompt_path: null }])
     }
+    expect(await row(f.stranger, 'users', f.agent)).toEqual([])
     expect(await row(f.owner, 'active_users', f.agent)).toEqual([{ local_path: PROJECT, prompt_path: PROMPT }])
     expect(await stored(f.owner, f.agent)).toEqual([{ local_path: PROJECT, prompt_path: PROMPT }])
     expect(await snapshotPath(f.owner, f.agent)).toBe(PROJECT)
@@ -70,7 +71,7 @@ describe('an agent\'s paths are its owner\'s', () => {
 
   it('a fellow group member and a stranger read none', async () => fixture(async (f) => {
     for (const viewer of [f.member, f.stranger]) {
-      expect(await row(viewer, 'active_users', f.agent)).toEqual([{ local_path: null, prompt_path: null }])
+      expect(await row(viewer, 'active_users', f.agent)).toEqual(viewer === f.member ? [{ local_path: null, prompt_path: null }] : [])
       expect(await stored(viewer, f.agent)).toEqual([])
       expect(await refused(viewer, "INSERT INTO identity.agent_paths(agent_user_id, local_path) VALUES ($1,'/tmp/x')", [f.agent])).toBe('42501')
     }
@@ -93,7 +94,7 @@ describe('an agent\'s paths are its owner\'s', () => {
   it('a provisioned session agent keeps its directory the same way', async () => fixture(async (f) => {
     const id = randomUUID()
     await as(f.owner, "SELECT * FROM identity.provision_taskpage_agent($1,'Session 1','explicit','claude-code',$2,'/home/owner/session')", [id, f.device])
-    expect(await row(f.stranger, 'users', id)).toEqual([{ local_path: null, prompt_path: null }])
+    expect(await row(f.owner, 'users', id)).toEqual([{ local_path: null, prompt_path: null }])
     expect(await stored(f.owner, id)).toEqual([{ local_path: '/home/owner/session', prompt_path: null }])
   }))
 

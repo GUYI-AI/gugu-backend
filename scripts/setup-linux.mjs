@@ -250,7 +250,7 @@ try {
   }
   console.log(`Releases applied: ${applied.length} of ${versions.length}.`)
   console.log('Configuring attachments and deploying the API and functions.')
-  await configureAttachments(query, 'http://api-gw:8000', functions.SUPABASE_SERVICE_ROLE_KEY)
+  await configureAttachments(query, 'http://api-gw:8000')
   // Keep the deployed functions untouched if the release ledger or an upgrade is refused.
   for (const name of [...edgeFunctions, '_shared']) {
     const dest = path.join(stack, 'volumes/functions', name)

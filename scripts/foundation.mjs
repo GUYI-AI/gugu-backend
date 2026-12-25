@@ -34,9 +34,9 @@ export function releaseFromFile(file, sql) {
     // Only strip leading comments, before SQL starts. Removing comment-looking
     // lines inside a quoted value or block comment could hide a real separator.
     const statement = normalizedSql.replace(/^(?:[ \t]*--[^\n]*(?:\n|$)|[ \t]*\n)+/, '').trim()
-    const match = /^CREATE INDEX CONCURRENTLY IF NOT EXISTS ([a-z_][a-z_0-9]*) ON ([a-z_][a-z_0-9]*)\.[a-z_][a-z_0-9]*\b[^;]+;$/i.exec(statement)
+    const match = /^CREATE INDEX CONCURRENTLY IF NOT EXISTS ([a-z_][a-z_0-9]*) ON (([a-z_][a-z_0-9]*)\.[a-z_][a-z_0-9]*)\b[^;]+;$/i.exec(statement)
     const validation = /^ALTER TABLE ([a-z_][a-z_0-9]*)\.([a-z_][a-z_0-9]*) VALIDATE CONSTRAINT ([a-z_][a-z_0-9]*);$/i.exec(statement)
-    if (match) release.concurrentIndex = match[2] + '.' + match[1]
+    if (match) Object.assign(release, { concurrentIndex: match[3] + '.' + match[1], indexedTable: match[2] })
     else if (validation) release.constraintValidation = { table: (validation[1] + '.' + validation[2]).toLowerCase(), constraint: validation[3].toLowerCase() }
     else throw new Error('Nontransactional release must contain one CREATE INDEX CONCURRENTLY IF NOT EXISTS or ALTER TABLE VALIDATE CONSTRAINT: ' + version)
   }
@@ -180,9 +180,17 @@ COMMIT;`
 /** The caller runs marked statements as individual requests, outside any enclosing transaction. */
 export async function installRelease(query, release) {
   if (release.concurrentIndex) {
-    await verifyConcurrentIndex(query, release, false)
+    // An interrupted build leaves an invalid index. Drop only that: this release's name on its table, with no build running.
+    // On another table the name is taken, valid index or not: IF NOT EXISTS would build nothing, and the release be recorded.
+    const left = await concurrentIndex(query, release)
+    if (left && !left.ours) throw new Error(`Index ${release.concurrentIndex} exists on another table; rename or remove it, then run the installer again`)
+    if (left?.building) throw new Error(`Index ${release.concurrentIndex} is being built by another session; run the installer again when it has ended`)
+    // Both statements wait for older transactions. Each wait ends here (55P03); running the installer again goes on from here.
+    await query("SET lock_timeout = '60s'")
+    if (left && !left.usable) await query('DROP INDEX CONCURRENTLY ' + release.concurrentIndex)
     await query(release.sql)
-    await verifyConcurrentIndex(query, release, true)
+    await query('RESET lock_timeout')
+    if (!(await concurrentIndex(query, release))?.usable) throw new Error('Concurrent index was not built: ' + release.concurrentIndex)
   }
   if (release.constraintValidation) {
     await query(release.sql)
@@ -235,10 +243,9 @@ export async function installReleases(query, { deferConcurrentIndexes, deferNont
   return { applied, versions: releases.map((release) => release.version) }
 }
 
-async function verifyConcurrentIndex(query, release, required) {
-  const [index] = await query(`SELECT indisvalid,indisready FROM pg_index WHERE indexrelid=to_regclass('${release.concurrentIndex}')`, true)
-  if (index && (!index.indisvalid || !index.indisready)) {
-    throw new Error(`Index ${release.concurrentIndex} is INVALID or not ready; inspect it, then run DROP INDEX CONCURRENTLY ${release.concurrentIndex} outside a transaction and retry the migration`)
-  }
-  if (required && !index) throw new Error('Concurrent index was not created: ' + release.concurrentIndex)
+async function concurrentIndex(query, release) {
+  const [index] = await query(`SELECT indisvalid AND indisready AS usable, indrelid=to_regclass('${release.indexedTable}') AS ours,
+    EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid=i.indexrelid) AS building
+    FROM pg_index i WHERE indexrelid=to_regclass('${release.concurrentIndex}')`, true)
+  return index
 }

@@ -166,7 +166,12 @@ const downloadLimits = (over: Record<string, number> = {}) => db.query(`INSERT I
   upload_permit_seconds: 120, upload_edge_seconds: 400, upload_sign_seconds: 900, upload_inflight_seconds: 600,
   sign_window_seconds: 60, sign_account_count: 100, sign_group_count: 100, download_log_window_seconds: 3600,
   download_log_since: '2000-01-01T00:00:00Z', file_max_bytes: 26214400, ...over }])
-const rewindPoll = (bot: string) => db.query("UPDATE chat.bot_polls SET polled_at=now()-interval '31 seconds' WHERE agent_user_id=$1", [bot])
+// A getUpdates that waits, as bot-api calls the database for one: `name` stands for the wait's own id.
+const wait = (token: string, name: string, args: Record<string, unknown> = {}) => api(token, 'getUpdates',
+  { ...args, wait: `00000000-0000-4000-8000-00000000000${name}`, ...(args.again ? {} : { seconds: 50 }) })
+const signals = async (bot: string) => (await db.query(
+  "SELECT event,private,payload FROM realtime.messages WHERE topic='gugu:bot-updates' AND payload->>'bot'=$1 ORDER BY inserted_at", [bot])).rows
+const rewindPoll = (bot: string) => db.query("UPDATE chat.bot_polls SET short_polled_at=now()-interval '31 seconds' WHERE agent_user_id=$1", [bot])
 
 beforeAll(async () => {
   const url = new URL(process.env.GUGU_INTEGRATION_DATABASE_URL ?? '')
@@ -461,6 +466,121 @@ describe('the Bot API', () => {
       .toEqual([{ status: 'read' }])
     await rewindPoll(bot.agent_user_id)
     expect(await api(bot.token, 'getUpdates')).toEqual({ ok: true, result: [] })
+  })
+
+  it('waiting is not paced and does not pace: a wait may follow a wait or a plain call at once, and a plain call a wait', async () => {
+    const bot = await createBot()
+    expect(await wait(bot.token, 'a')).toEqual({ ok: true, result: [] })
+    expect(await wait(bot.token, 'b')).toEqual({ ok: true, result: [] })
+    expect(await api(bot.token, 'getUpdates')).toEqual({ ok: true, result: [] })
+    expect(await api(bot.token, 'getUpdates')).toMatchObject({ error_code: 429, parameters: { retry_after: 30 } })
+    expect(await wait(bot.token, 'c')).toEqual({ ok: true, result: [] })
+    expect(await api(bot.token, 'getUpdates')).toMatchObject({ error_code: 429 })
+    expect((await groupBots(member))[0].last_polled_at).not.toBeNull()
+  })
+
+  it('a wait hands out what came while it waited, again until an offset confirms it, as any call does', async () => {
+    const bot = await createBot()
+    await wait(bot.token, 'a')
+    const first = await say(member, '@Helper hello', [bot.agent_user_id])
+    const page = await wait(bot.token, 'a', { again: true })
+    expect(contents(page)).toEqual(['@Helper hello'])
+    // The answer never reached the bot: it asks again without the offset.
+    expect(contents(await wait(bot.token, 'b'))).toEqual(['@Helper hello'])
+    expect(await wait(bot.token, 'c', { offset: String(Number(page.result[0].update_id) + 1) })).toEqual({ ok: true, result: [] })
+    expect((await db.query('SELECT status FROM chat.message_deliveries WHERE message_id=$1', [first])).rows).toEqual([{ status: 'read' }])
+  })
+
+  it.each([['as #24 has it', false], ['with every agent row hidden from clients', true]])(
+    'a signed-in member wakes a waiting bot by an @, a reply and an @ in a topic, whatever agent rows they read: %s', async (_name, hidden) => {
+      const bot = await createBot(), memberNumber = await number(member)
+      const spoke = await api(bot.token, 'sendMessage', { chat_id: await publicId(group), text: `@${memberNumber} hi`, mention_names: [memberNumber] })
+      expect(spoke.ok).toBe(true)
+      const [{ id: spokeId }] = (await db.query('SELECT id FROM chat.messages WHERE sender_user_id=$1', [bot.agent_user_id])).rows
+      const source = await say(owner, 'start here')
+      await as(owner)
+      const topic = (await db.query('SELECT chat_id FROM chat.create_topic($1,$2,$3,$4)', [group, source, 'Side', [member]])).rows[0].chat_id
+      await admin()
+      if (hidden) {
+        await db.query("CREATE OR REPLACE FUNCTION identity.agent_visible(p_agent_user_id text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO '' AS 'SELECT false'")
+        await db.query('GRANT EXECUTE ON FUNCTION identity.agent_visible(text) TO authenticated')
+      }
+      await as(member)
+      expect((await db.query('SELECT id FROM identity.users WHERE id=$1', [bot.agent_user_id])).rows).toHaveLength(hidden ? 0 : 1)
+      await admin()
+      let offset: string | undefined
+      for (const [content, chat, to, reply] of [['@Helper hello', group, [bot.agent_user_id], null], ['and this?', group, null, spokeId],
+        ['@Helper look', topic, [bot.agent_user_id], null]] as const) {
+        expect(await wait(bot.token, 'a', { offset })).toEqual({ ok: true, result: [] })
+        const before = (await signals(bot.agent_user_id)).length
+        await as(member)
+        await db.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type,to_user_ids,reply_to_message_id)
+          VALUES($1,$2,$3,$4,'text',$5,$6)`, [randomUUID(), chat, member, content, to, reply])
+        await admin()
+        expect(await signals(bot.agent_user_id)).toHaveLength(before + 1)
+        const page = await wait(bot.token, 'a', { again: true })
+        expect(contents(page)).toEqual([content])
+        offset = String(Number(page.result[0].update_id) + 1)
+      }
+    })
+
+  it('a message whose signal was lost is handed out by the next call', async () => {
+    const bot = await createBot()
+    await wait(bot.token, 'a')
+    await say(member, '@Helper unheard', [bot.agent_user_id])
+    // Wait a was never woken and ended empty.
+    expect(contents(await wait(bot.token, 'b'))).toEqual(['@Helper unheard'])
+  })
+
+  it('of two waits the later stands: the earlier is signalled and refused 409; ending in time signals no one', async () => {
+    const bot = await createBot()
+    const before = (await signals(bot.agent_user_id)).length
+    await wait(bot.token, 'a')
+    expect(await signals(bot.agent_user_id)).toHaveLength(before)
+    await wait(bot.token, 'b')
+    expect(await signals(bot.agent_user_id)).toHaveLength(before + 1)
+    await say(member, '@Helper hello', [bot.agent_user_id])
+    expect(await wait(bot.token, 'a', { again: true })).toEqual({ ok: false, error_code: 409,
+      description: 'Conflict: terminated by other getUpdates request; make sure that only one bot instance is running' })
+    expect(contents(await wait(bot.token, 'b', { again: true }))).toEqual(['@Helper hello'])
+    // b has answered and its time is over: the next wait takes no one's place.
+    const after = (await signals(bot.agent_user_id)).length
+    await wait(bot.token, 'c', { offset: '999999999999999' })
+    await db.query("UPDATE chat.bot_polls SET wait_until=now()-interval '1 second' WHERE agent_user_id=$1", [bot.agent_user_id])
+    await wait(bot.token, 'd')
+    expect(await signals(bot.agent_user_id)).toHaveLength(after)
+  })
+
+  it('a waiting bot that is switched off, given a new token or removed from the group is handed nothing more', async () => {
+    const off = await createBot('Off'), rotated = await createBot('Rotated'), removed = await createBot('Removed')
+    for (const bot of [off, rotated, removed]) {
+      await wait(bot.token, 'a')
+      await say(member, 'secret', [bot.agent_user_id])
+    }
+    const counts = async () => Promise.all([off, rotated].map(async (bot) => (await signals(bot.agent_user_id)).length))
+    const before = [(await signals(off.agent_user_id)).length, (await signals(rotated.agent_user_id)).length]
+    await as(owner)
+    await db.query('SELECT identity.set_bot_disabled($1,true)', [off.agent_user_id])
+    await db.query('SELECT identity.rotate_bot_token($1)', [rotated.agent_user_id])
+    await db.query('SELECT chat.remove_group_member_as($1,$2,$3)', [group, removed.agent_user_id, owner])
+    await admin()
+    // The first two are told to look at once; a removed bot's wait ends empty, as its every call does.
+    expect(await counts()).toEqual(before.map((n) => n + 1))
+    expect(await wait(off.token, 'a', { again: true })).toMatchObject({ error_code: 403 })
+    expect(await wait(rotated.token, 'a', { again: true })).toMatchObject({ error_code: 401 })
+    expect(await wait(removed.token, 'a', { again: true })).toEqual({ ok: true, result: [] })
+  })
+
+  it('the signal is the bot\'s id and nothing else, sent only for a message that wakes a bot', async () => {
+    const bot = await createBot()
+    const before = (await signals(bot.agent_user_id)).length
+    await say(member, 'not for the bot')
+    expect(await signals(bot.agent_user_id)).toHaveLength(before)
+    await say(member, '@Helper secret words', [bot.agent_user_id])
+    const sent = await signals(bot.agent_user_id)
+    expect(sent).toHaveLength(before + 1)
+    const { id: _, ...payload } = sent.at(-1).payload
+    expect({ ...sent.at(-1), payload }).toEqual({ event: 'updates', private: true, payload: { bot: bot.agent_user_id } })
   })
 
   it('deleteWebhook answers true; with drop_pending_updates every waiting update is dropped', async () => {
