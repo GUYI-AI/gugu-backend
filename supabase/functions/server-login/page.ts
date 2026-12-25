@@ -4,6 +4,8 @@
 //
 // 页面要让一个非工程师在手机上三步走完:核对机器 → 邮箱验证码 → 完成;每一步都说清「这是哪台机器、我在允许什么」,
 // 并防钓鱼:机器信息摆在「允许」按钮正上方,写明只有自己刚在那台机器上执行了登录才点允许。
+// 文字在 copy.ts(中、英),按浏览器语言选,作为第一个参数传进来。
+import type { PageCopy } from './copy.ts'
 
 export type MachineInfo = {
   hostname?: string
@@ -18,19 +20,6 @@ export type MachineInfo = {
 /** #6264 登录因机器上限被拒时库给的原因(迁移 *_machine_limits_6264 的 gugu_machine_limit_refusal)。 */
 export type MachineLimitRefusal = { limit: 'total' | 'tunnel'; used: number; max: number; plan?: string }
 
-/**
- * 机器上限的那句人话:哪条上限、已经用了几台。平时不披露上限,只在碰到时说。
- * 与客户端 packages/core/src/cloud/machineLimit.ts 同一套措辞。
- */
-export function machineLimitMessage(refusal: MachineLimitRefusal | null | undefined): string {
-  if (refusal?.limit === 'tunnel') {
-    return `经咕咕云连接（远程隧道）的咕咕 server 最多 ${refusal.max} 台，你已经连了 ${refusal.used} 台。从咕咕桌面用远程 SSH 添加的机器不占这个名额。`
-  }
-  if (refusal?.limit === 'total') {
-    return `你的账号最多连 ${refusal.max} 台咕咕 server，已经连了 ${refusal.used} 台。`
-  }
-  return '你的账号连的咕咕 server 已经到上限了。'
-}
 export type LoginView = { machine: MachineInfo; requester_ip: string | null; status: string; created_at: string; expires_at: string }
 
 /** 一条请求此刻在哪一步。网页的结局页与咕咕 App 的批准页按同一个判断分,❌ 各判各的。 */
@@ -63,15 +52,15 @@ function timeTag(iso: string, kind: 'ago' | 'left'): string {
   return `<time datetime="${escapeHtml(iso)}" data-${kind}>${escapeHtml(fallback)}</time>`
 }
 
-export function machineCard(view: LoginView, userCode: string): string {
+export function machineCard(copy: PageCopy, view: LoginView, userCode: string): string {
   const m = view.machine ?? {}
   const rows: Array<[string, string | undefined, boolean?]> = [
-    ['机器名', m.hostname ? escapeHtml(m.hostname) : undefined],
-    ['系统', [PLATFORM_LABEL[m.platform ?? ''] ?? m.platform, m.arch].filter(Boolean).map((v) => escapeHtml(v!)).join(' · ') || undefined],
-    ['系统用户', m.user ? escapeHtml(m.user) : undefined],
-    ['从这个地址发起', view.requester_ip ? escapeHtml(view.requester_ip) : undefined],
-    ['发起时间', timeTag(view.created_at, 'ago')],
-    ['短码', `<span class="code">${escapeHtml(userCode)}</span>`],
+    [copy.machine.name, m.hostname ? escapeHtml(m.hostname) : undefined],
+    [copy.machine.system, [PLATFORM_LABEL[m.platform ?? ''] ?? m.platform, m.arch].filter(Boolean).map((v) => escapeHtml(v!)).join(' · ') || undefined],
+    [copy.machine.user, m.user ? escapeHtml(m.user) : undefined],
+    [copy.machine.from, view.requester_ip ? escapeHtml(view.requester_ip) : undefined],
+    [copy.machine.at, timeTag(view.created_at, 'ago')],
+    [copy.machine.code, `<span class="code">${escapeHtml(userCode)}</span>`],
   ]
   return `<dl class="machine">${rows
     .filter(([, v]) => v)
@@ -79,8 +68,8 @@ export function machineCard(view: LoginView, userCode: string): string {
     .join('')}</dl>`
 }
 
-function stepper(current: 1 | 2 | 3, proof: string): string {
-  return `<ol class="steps" aria-label="进度">${['核对机器', proof, '完成'].map(
+function stepper(copy: PageCopy, current: 1 | 2 | 3, proof: string): string {
+  return `<ol class="steps" aria-label="${copy.steps.label}">${[copy.steps.check, proof, copy.steps.done].map(
     (label, i) =>
       `<li class="${i + 1 < current ? 'done' : i + 1 === current ? 'now' : ''}"${i + 1 === current ? ' aria-current="step"' : ''}><span>${i + 1}</span>${label}</li>`,
   ).join('')}</ol>`
@@ -135,17 +124,17 @@ button[disabled]{opacity:.6;cursor:default}
 `
 
 // 两件小事交给浏览器:把时间换成看的人自己的时区(「3 分钟前」「还剩 12 分钟」),提交后按钮变灰防止连点。
-const SCRIPT = `
+const script = (time: PageCopy['time']) => `
 (function(){
-  var now=Date.now();
+  var now=Date.now(),T=${JSON.stringify(time)};
   document.querySelectorAll('time[data-ago]').forEach(function(t){
     var d=new Date(t.getAttribute('datetime'));if(isNaN(d))return;
     var m=Math.max(0,Math.round((now-d)/60000));
-    t.textContent=d.toLocaleString(undefined,{hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+(m<1?' · 刚刚':' · '+m+' 分钟前');
+    t.textContent=d.toLocaleString(undefined,{hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' · '+(m<1?T.justNow:T.ago.replace('{n}',m));
   });
   document.querySelectorAll('[data-left]').forEach(function(t){
     var d=new Date(t.getAttribute('datetime'));if(isNaN(d))return;
-    var m=Math.ceil((d-now)/60000);t.textContent=m>0?'还剩 '+m+' 分钟':'已过期';
+    var m=Math.ceil((d-now)/60000);t.textContent=m>0?T.left.replace('{n}',m):T.over;
   });
   document.querySelectorAll('form').forEach(function(f){
     f.addEventListener('submit',function(e){
@@ -156,36 +145,33 @@ const SCRIPT = `
 })();
 `
 
-export function page(title: string, inner: string, step?: 1 | 2 | 3, proof = '邮箱验证'): string {
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+export function page(copy: PageCopy, title: string, inner: string, step?: 1 | 2 | 3, proof = copy.steps.email): string {
+  return `<!doctype html><html lang="${copy.htmlLang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
-<title>${escapeHtml(title)} · 咕咕</title><style>${STYLE}</style></head>
-<body><main class="wrap"><div class="brand">咕咕 · 服务器登录</div><div class="card">${step ? stepper(step, proof) : ''}${inner}</div></main>
-<script>${SCRIPT}</script></body></html>`
+<title>${escapeHtml(title)} · ${copy.siteName}</title><style>${STYLE}</style></head>
+<body><main class="wrap"><div class="brand">${copy.brand}</div><div class="card">${step ? stepper(copy, step, proof) : ''}${inner}</div></main>
+<script>${script(copy.time)}</script></body></html>`
 }
 
 function hidden(name: string, value: string): string {
   return `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`
 }
 
-function denyForm(userCode: string): string {
+function denyForm(copy: PageCopy, userCode: string): string {
   return `<form method="post">${hidden('action', 'deny')}${hidden('code', userCode)}
-<button class="ghost" type="submit" data-busy="正在拒绝…">不是我发起的，拒绝</button></form>`
+<button class="ghost" type="submit" data-busy="${copy.deny.busy}">${copy.deny.button}</button></form>`
 }
 
-const WARNING = `<div class="warn">只有当你自己<b>刚刚</b>在这台机器上执行了咕咕 server 的安装或 <code>gugu-server login</code>，才点「允许」。
-别人发给你的链接或短码，一律拒绝 —— 允许之后，这台机器就能以你的身份运行智能体、使用你的额度。</div>`
-
 /** 没带短码、或短码不对:让人把终端里的短码敲进来。 */
-export function codeEntryStep(input = '', error?: string): string {
-  return page('输入短码', `<h1>输入终端里的短码</h1>
-<p>在服务器上安装咕咕 server（或执行 <code>gugu-server login</code>）后，终端里会打出一串短码，形如 <span class="code">ABCD-EFGH</span>。</p>
+export function codeEntryStep(copy: PageCopy, input = '', error?: string): string {
+  return page(copy, copy.codeEntry.title, `<h1>${copy.codeEntry.heading}</h1>
+<p>${copy.codeEntry.body}</p>
 ${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
 <form method="get">
-<label for="code">短码</label>
+<label for="code">${copy.codeEntry.label}</label>
 <input id="code" class="code" name="code" value="${escapeHtml(input)}" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" required autofocus placeholder="ABCD-EFGH">
-<button class="primary" type="submit">下一步</button></form>`)
+<button class="primary" type="submit">${copy.codeEntry.next}</button></form>`)
 }
 
 /** What was typed, as the address Auth takes: a lowercased email, or with `countryCode` set a "+…" phone number; '' when neither. */
@@ -197,66 +183,44 @@ export function signInAddress(typed: string, countryCode: string): string {
   return /^\+\d{8,15}$/.test(number) ? number : ''
 }
 
-export function emailStep(view: LoginView, userCode: string, error?: string, phone = false): string {
-  return page('允许一台服务器登录', `<h1>一台服务器请求登录你的咕咕账号</h1>
-${machineCard(view, userCode)}${WARNING}${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
+export function emailStep(copy: PageCopy, view: LoginView, userCode: string, error?: string, phone = false): string {
+  return page(copy, copy.signIn.title, `<h1>${copy.signIn.heading}</h1>
+${machineCard(copy, view, userCode)}<div class="warn">${copy.warning}</div>${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
 <form method="post">${hidden('action', 'send-code')}${hidden('code', userCode)}
-<label for="email">你的咕咕登录${phone ? '手机号或邮箱' : '邮箱'}</label>
+<label for="email">${phone ? copy.signIn.phoneOrEmail : copy.signIn.email}</label>
 <input id="email" name="email" ${phone ? 'type="text" autocomplete="username"' : 'type="email" autocomplete="email" inputmode="email"'} required autofocus>
-<button class="primary" type="submit" data-busy="正在发送…">发送验证码</button></form>${denyForm(userCode)}
-<p class="note">短码有效期：<time datetime="${escapeHtml(view.expires_at)}" data-left>15 分钟</time>。</p>`, 1, phone ? '身份验证' : undefined)
+<button class="primary" type="submit" data-busy="${copy.signIn.sending}">${copy.signIn.send}</button></form>${denyForm(copy, userCode)}
+<p class="note">${copy.signIn.validFor(`<time datetime="${escapeHtml(view.expires_at)}" data-left>${copy.signIn.fifteenMinutes}</time>`)}</p>`, 1, phone ? copy.steps.phone : undefined)
 }
 
-export function otpStep(view: LoginView, userCode: string, email: string, options: { error?: string; resent?: boolean } = {}): string {
-  const host = view.machine?.hostname ?? '这台机器'
+export function otpStep(copy: PageCopy, view: LoginView, userCode: string, email: string, options: { error?: string; resent?: boolean } = {}): string {
+  const host = view.machine?.hostname ?? copy.otp.thisMachine
   const phone = !email.includes('@')
-  return page('允许一台服务器登录', `<h1>输入${phone ? '短信' : '邮箱'}里的验证码</h1>
-<p>验证码已发到 <b>${escapeHtml(email)}</b>。</p>
-${options.resent ? `<div class="ok-note" role="status">已重新发送，请查收最新的那${phone ? '条短信' : '封邮件'}。</div>` : ''}
+  return page(copy, copy.signIn.title, `<h1>${copy.otp.heading(phone)}</h1>
+<p>${copy.otp.sentTo(`<b>${escapeHtml(email)}</b>`)}</p>
+${options.resent ? `<div class="ok-note" role="status">${copy.otp.resent(phone)}</div>` : ''}
 ${options.error ? `<div class="err" role="alert">${escapeHtml(options.error)}</div>` : ''}
-${machineCard(view, userCode)}
+${machineCard(copy, view, userCode)}
 <form method="post">${hidden('action', 'approve')}${hidden('code', userCode)}${hidden('email', email)}
-<label for="otp">验证码</label>
+<label for="otp">${copy.otp.label}</label>
 <input id="otp" class="otp" name="otp" inputmode="numeric" pattern="[0-9]*" maxlength="10" autocomplete="one-time-code" required autofocus>
-<button class="primary" type="submit" data-busy="正在确认…">允许 ${escapeHtml(host)} 登录</button></form>
+<button class="primary" type="submit" data-busy="${copy.otp.allowing}">${copy.otp.allow(escapeHtml(host))}</button></form>
 <div class="links"><form method="post">${hidden('action', 'send-code')}${hidden('code', userCode)}${hidden('email', email)}${hidden('resend', '1')}
-<button type="submit">没收到？重新发送</button></form><a href="?code=${encodeURIComponent(userCode)}">换一个${phone ? '手机号' : '邮箱'}</a></div>
-${denyForm(userCode)}`, 2, phone ? '短信验证' : undefined)
+<button type="submit">${copy.otp.resend}</button></form><a href="?code=${encodeURIComponent(userCode)}">${copy.otp.change(phone)}</a></div>
+${denyForm(copy, userCode)}`, 2, phone ? copy.steps.sms : undefined)
 }
 
 export type FinalKind = 'approved' | 'alreadyApproved' | 'denied' | 'expired' | 'failed' | 'error' | 'machineLimit'
 
-export function finalPage(kind: FinalKind, hostname?: string, refusal?: MachineLimitRefusal | null): string {
-  const host = escapeHtml(hostname || '这台服务器')
-  const content: Record<FinalKind, { title: string; tone: 'ok' | 'bad' | 'warn'; body: string; step?: 3 }> = {
-    approved: {
-      title: '已允许',
-      tone: 'ok',
-      body: `${host} 会在几秒内完成登录，之后出现在咕咕的设备列表和「在哪跑」里。可以关掉这个页面，回到服务器终端看结果。`,
-      step: 3,
-    },
-    alreadyApproved: { title: '已经允许过了', tone: 'ok', body: '这台服务器已经完成登录，可以关掉这个页面。', step: 3 },
-    denied: { title: '已拒绝', tone: 'bad', body: '这次登录请求已被拒绝，那台机器不会登上你的账号。' },
-    expired: {
-      title: '短码已过期',
-      tone: 'warn',
-      body: '短码 15 分钟内有效。回到服务器，重新执行 <code>gugu-server login</code>，用新打出来的链接再来一次。',
-    },
-    failed: {
-      title: '没能完成',
-      tone: 'warn',
-      body: '这次请求已经失效。回到服务器，重新执行 <code>gugu-server login</code>，用新打出来的链接再来一次。',
-    },
-    error: { title: '出错了', tone: 'bad', body: '暂时没法处理这次请求，请稍后刷新重试。' },
-    machineLimit: {
-      title: '机器数到上限了',
-      tone: 'warn',
-      body:
-        `${escapeHtml(machineLimitMessage(refusal))}${host} 这次没有登上你的账号。` +
-        '在咕咕桌面「设置 → 设备」里移除一台不用的机器，或在「设置 → 会员与额度」升级会员，' +
-        '然后回到服务器重新执行 <code>gugu-server login</code>。',
-    },
-  }
-  const c = content[kind]
-  return page(c.title, `<h1 class="${c.tone}">${c.title}</h1><p>${c.body}</p>`, c.step)
+const FINAL_TONE: Record<FinalKind, 'ok' | 'bad' | 'warn'> = {
+  approved: 'ok', alreadyApproved: 'ok', denied: 'bad', expired: 'warn', failed: 'warn', error: 'bad', machineLimit: 'warn',
+}
+
+export function finalPage(copy: PageCopy, kind: FinalKind, hostname?: string, refusal?: MachineLimitRefusal | null): string {
+  const host = escapeHtml(hostname || copy.thisServer)
+  const { title, body } = kind === 'approved' ? copy.final.approved(host)
+    : kind === 'machineLimit' ? copy.final.machineLimit(host, escapeHtml(copy.machineLimit(refusal)))
+      : copy.final[kind]
+  const step = kind === 'approved' || kind === 'alreadyApproved' ? 3 : undefined
+  return page(copy, title, `<h1 class="${FINAL_TONE[kind]}">${title}</h1><p>${body}</p>`, step)
 }
