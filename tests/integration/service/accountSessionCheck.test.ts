@@ -110,6 +110,12 @@ describe('one account check for every request', () => {
     expect(await live()).toEqual({ a: false, b: false })
     await ban(who.id, "now()-interval '1 day'")
     expect(await live()).toEqual({ a: true, b: true })
+    // A deleted account is refused like a banned one.
+    await db.query('UPDATE auth.users SET deleted_at=now() WHERE id=$1', [who.id])
+    expect(await live()).toEqual({ a: false, b: false })
+    expect(await valid(who.id, null)).toBe(false)
+    await db.query('UPDATE auth.users SET deleted_at=NULL WHERE id=$1', [who.id])
+    expect(await live()).toEqual({ a: true, b: true })
     // An identity with no sign-in account has nothing to ban.
     const bare = randomUUID()
     await db.query("INSERT INTO identity.users(id,type,display_name) VALUES($1,'human','No sign-in')", [bare])
