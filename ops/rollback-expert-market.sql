@@ -1,13 +1,13 @@
--- Rollback of 20261225123000_expert_market.sql: experts installed from the market become the account's own, ones taken out of the list are
+-- Rollback of 20261225101000_expert_market.sql: experts installed from the market become the account's own, ones taken out of the list are
 -- offered again, and save_expert is as before.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261225123000_expert_market')
-       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261225123000_expert_market') THEN
-        RAISE EXCEPTION '20261225123000_expert_market rollback requires its release and no later release';
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261225101000_expert_market')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261225101000_expert_market') THEN
+        RAISE EXCEPTION '20261225101000_expert_market rollback requires its release and no later release';
     END IF;
 END $order$;
 
@@ -62,6 +62,6 @@ ALTER TABLE identity.experts ADD CONSTRAINT experts_retired_platform_chk CHECK (
 DROP INDEX identity.experts_owner_market_id;
 ALTER TABLE identity.experts DROP CONSTRAINT experts_market_chk, DROP COLUMN market_id, DROP COLUMN market_version;
 
-DELETE FROM gugu_install.releases WHERE version = '20261225123000_expert_market';
+DELETE FROM gugu_install.releases WHERE version = '20261225101000_expert_market';
 NOTIFY pgrst, 'reload schema';
 COMMIT;
