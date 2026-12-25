@@ -8,13 +8,15 @@
 -- is still taken before any chat.message_events write, 20261217100500), and one deferred call at commit numbers
 -- everything the transaction marked: one block of numbers a conversation. New messages are broadcast one by one as before;
 -- of the messages that changed, a conversation hears only the highest number, and a client that sees the numbers jump reads
--- the rest with events_since. The per-change deferred triggers, touch_message, take_ev(text) and the numbering passes go.
+-- the rest with events_since.
+--
+-- Installed while people send: no trigger is added or dropped and no table they write is altered, only functions change.
+-- chat.message_marks is altered; before this release only file changes write it. The per-change triggers stay and call
+-- touch_message_on_commit (below). touch_message, take_ev(text), chat.ev_passes and message_events.pass stay unused until a
+-- release that has to lock those tables anyway drops them with the triggers.
 --
 -- Rollback: ops/rollback-number-changes-together.sql.
 SET LOCAL lock_timeout = '5s';
--- Taken together and first, so a release that cannot have them leaves nothing half done and never holds a sender for long.
-LOCK TABLE chat.messages, chat.message_reactions, chat.message_deliveries, chat.message_agent_delivery_blocks,
-  chat.message_events, chat.message_marks IN ACCESS EXCLUSIVE MODE;
 
 -- Keyed by the transaction too: two transactions changing one message never wait for each other's mark.
 -- Empty between transactions: every mark is deleted by the commit that made it.
@@ -22,17 +24,6 @@ ALTER TABLE chat.message_marks
   ADD COLUMN xact xid8 NOT NULL DEFAULT pg_current_xact_id(),
   ADD CONSTRAINT message_marks_pkey PRIMARY KEY (xact, message_id);
 COMMENT ON TABLE chat.message_marks IS 'Messages a transaction changed, numbered together and removed as it commits.';
-
-DROP TRIGGER messages_ev_changed ON chat.messages;
-DROP TRIGGER message_reactions_ev_added ON chat.message_reactions;
-DROP TRIGGER message_reactions_ev_removed ON chat.message_reactions;
-DROP TRIGGER message_deliveries_ev_added ON chat.message_deliveries;
-DROP TRIGGER message_deliveries_ev_changed ON chat.message_deliveries;
-DROP TRIGGER message_deliveries_ev_removed ON chat.message_deliveries;
-DROP TRIGGER message_agent_delivery_blocks_ev_added ON chat.message_agent_delivery_blocks;
-DROP TRIGGER message_agent_delivery_blocks_ev_changed ON chat.message_agent_delivery_blocks;
-DROP TRIGGER message_agent_delivery_blocks_ev_removed ON chat.message_agent_delivery_blocks;
-DROP TRIGGER message_events_ev_pending ON chat.message_events;
 
 -- The next p_count numbers of a conversation; the answer is the first of them.
 CREATE FUNCTION chat.take_ev(p_chat_id text, p_count bigint) RETURNS bigint
@@ -74,17 +65,14 @@ BEGIN
     END LOOP;
 END $$;
 
--- The commit is asked for the numbers once: every mark also writes the row '', the same row for the whole transaction, and
--- only that row is deferred. A deferred call for each mark would walk every mark the transaction had already deleted
+-- One commit is asked for the numbers once: every mark also writes the row '', the same row for the whole transaction, and
+-- only the call for that row does anything. A call for each mark would walk every mark the transaction had already deleted
 -- (50,000 of them: 100 s). Under SET CONSTRAINTS IMMEDIATE each statement's marks are numbered at its end.
-DROP TRIGGER message_marks_number ON chat.message_marks;
-CREATE CONSTRAINT TRIGGER message_marks_number AFTER INSERT ON chat.message_marks DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW WHEN (NEW.message_id = '') EXECUTE FUNCTION chat.number_marked_message();
-
 CREATE OR REPLACE FUNCTION chat.number_marked_message() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO '' AS $$
 DECLARE v_marked text[];
 BEGIN
+    IF NEW.message_id <> '' THEN RETURN NULL; END IF;
     WITH taken AS (
         DELETE FROM chat.message_marks k WHERE k.xact = pg_current_xact_id() RETURNING k.message_id
     )
@@ -130,11 +118,31 @@ BEGIN
     RETURN NULL;
 END $$;
 
-DROP FUNCTION chat.touch_message_on_commit();
-DROP FUNCTION chat.touch_message(text);
-DROP FUNCTION chat.take_ev(text);
-DROP SEQUENCE chat.ev_passes;
-ALTER TABLE chat.message_events DROP COLUMN pass;
+-- The triggers that numbered one change each still call this at commit. A change made since this release is already marked,
+-- or already numbered by this transaction, and nothing is left to do. A transaction that was open while this was installed
+-- marked nothing in its earlier statements: what it changed is marked here, so no message is left without a number.
+CREATE OR REPLACE FUNCTION chat.touch_message_on_commit() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path TO '' AS $$
+DECLARE v_message text; v_chat text;
+BEGIN
+    IF TG_TABLE_NAME = 'messages' THEN
+        v_message := NEW.id;
+    ELSIF TG_OP = 'DELETE' THEN
+        v_message := OLD.message_id;
+    ELSE
+        v_message := NEW.message_id;
+    END IF;
+    IF EXISTS (SELECT 1 FROM chat.message_marks k WHERE k.xact = pg_current_xact_id() AND k.message_id = v_message)
+       OR EXISTS (SELECT 1 FROM chat.message_events e
+                   WHERE e.message_id = v_message AND e.ev IS NOT NULL AND e.xmin = pg_current_xact_id()::xid) THEN
+        RETURN NULL;
+    END IF;
+    SELECT m.chat_id INTO v_chat FROM chat.messages m WHERE m.id = v_message;
+    IF v_chat IS NOT NULL THEN
+        PERFORM chat.mark_message_changed(v_message, v_chat);
+    END IF;
+    RETURN NULL;
+END $$;
 
 REVOKE ALL ON FUNCTION chat.take_ev(text, bigint), chat.number_messages(text[]), chat.number_marked_message(),
   chat.mark_message_changed(text, text), chat.note_message_change() FROM PUBLIC, anon, authenticated, service_role;

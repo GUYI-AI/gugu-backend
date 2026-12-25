@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { installReleases } from '../../../scripts/foundation.mjs'
+import { rewindLaterReleases } from '../../support/opsRollback'
 
 /**
  * Per-conversation event numbers (20261201141000): each change an open reader must see takes the conversation's next
  * ev at commit, and the message keeps the ev of its latest change. A transaction numbers everything it changed at once
- * (20261225060000): one block a conversation, and of the changed messages the conversation hears the highest number. Messages written before the release have no row
- * and read their seq as their ev.
+ * (20261225083000): one block a conversation, and of the changed messages the conversation hears the highest number.
+ * Messages written before the release have no row and read their seq as their ev.
  */
 interface Client {
   connect(): Promise<void>
@@ -158,6 +160,36 @@ describe('chat event numbers', () => {
     expect((await head(chat))!.next_ev).toBe(start + 5)
   })
 
+  it('installs while a transaction is open, and leaves none of its messages without a number', async () => {
+    const [a, b] = await people(2)
+    const chat = await group([a!, b!])
+    const edited = await send(chat, a!), reacted = await send(chat, a!)
+    const installer = async (sql: string) => {
+      const result = await db.query(sql) as unknown as { rows: Record<string, unknown>[] } | { rows: Record<string, unknown>[] }[]
+      return (Array.isArray(result) ? result.at(-1)! : result).rows
+    }
+    await rewindLaterReleases(db, { through: 'rollback-number-changes-together.sql', execution: 'standalone' })
+    const x = await connect()
+    try {
+      // Written by the functions from before the release, committed after it.
+      await x.query('BEGIN')
+      const fresh = await send(chat, b!, x)
+      await x.query("UPDATE chat.messages SET content='edited', edited_at=now() WHERE id=$1", [edited.id])
+      await x.query("INSERT INTO chat.message_reactions(message_id,user_id,emoji) VALUES ($1,$2,'👍')", [reacted.id, b])
+      const start = (await head(chat))!.next_ev, heard = (await told(chat)).length
+      // A lock on any table x has written would wait here until lock_timeout.
+      await installReleases(installer)
+      await x.query('COMMIT')
+      const numbers = [await ev(edited.id), await ev(reacted.id), await ev(fresh.id)]
+      expect(numbers, 'one block, in seq order').toEqual([start, start + 1, start + 2])
+      expect((await told(chat)).slice(heard), 'the new message, and the changed ones once').toEqual([start + 1, start + 2])
+    } finally {
+      await x.query('ROLLBACK')
+      await db.query('ROLLBACK')
+      await installReleases(installer)
+    }
+  })
+
   it('asks for the numbering once however many messages a transaction changed', async () => {
     const [a, b] = await people(2)
     const chat = await group([a!, b!])
@@ -167,7 +199,7 @@ describe('chat event numbers', () => {
     await x.query("SET LOCAL track_functions = 'all'")
     await x.query('UPDATE chat.messages SET deleted_at=now() WHERE chat_id=$1', [chat])
     await x.query('SET CONSTRAINTS ALL IMMEDIATE')
-    const { rows } = await x.query("SELECT calls::int AS calls FROM pg_stat_xact_user_functions WHERE funcid='chat.number_marked_message()'::regprocedure")
+    const { rows } = await x.query("SELECT calls::int AS calls FROM pg_stat_xact_user_functions WHERE funcid='chat.number_messages(text[])'::regprocedure")
     await x.query('COMMIT')
     expect(rows).toEqual([{ calls: 1 }])
   })
@@ -236,7 +268,7 @@ describe('chat event numbers', () => {
     expect(await ev(m.id)).toBe(before + 1)
   })
 
-  it('takes one number per message per transaction; with constraints IMMEDIATE, one per statement', async () => {
+  it('takes one number per message per transaction; with constraints IMMEDIATE, numbers as each statement ends', async () => {
     const [a, b, c] = await people(3)
     const chat = await group([a!, b!, c!])
     const x = await connect()
@@ -256,8 +288,10 @@ describe('chat event numbers', () => {
     const afterFirst = Number((await x.query<{ ev: string }>('SELECT ev FROM chat.message_events WHERE message_id=$1', [m.id])).rows[0]!.ev)
     await x.query("INSERT INTO chat.message_reactions(message_id,user_id,emoji) VALUES ($1,$2,'❤️')", [m.id, c])
     await x.query('COMMIT')
-    expect(afterFirst).toBe(first + 2)
-    expect(await ev(m.id), 'a change after the statement that numbered the message takes its own number').toBe(first + 3)
+    // IMMEDIATE is for releases and rollbacks, not for any request. There the trigger kept from before the release runs ahead
+    // of the one that marks, so the first change of a message takes two numbers (both told); later ones take one.
+    expect(afterFirst).toBe(first + 3)
+    expect(await ev(m.id), 'a change after the statement that numbered the message takes its own number').toBe(first + 4)
   })
 
   it('answers ev NULL for a message its own uncommitted transaction wrote, and the committed number afterwards', async () => {
@@ -335,7 +369,8 @@ describe('chat event numbers', () => {
       await x.query("INSERT INTO chat.message_reactions(message_id,user_id,emoji) VALUES ($1,$2,'👍')", [m2.id, b])
       await x.query('COMMIT')
     } catch (error) { await x.query('ROLLBACK'); throw error }
-    expect([await ev(m1.id), await ev(m2.id)]).toEqual([before[0]! + 1, before[1]! + 1])
+    // Two numbers each: see the IMMEDIATE case above.
+    expect([await ev(m1.id), await ev(m2.id)]).toEqual([before[0]! + 2, before[1]! + 2])
   })
 
   it('numbers every message showing a blob whose file state changed', async () => {
