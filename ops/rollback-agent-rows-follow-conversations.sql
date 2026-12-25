@@ -11,6 +11,9 @@ BEGIN
     END IF;
 END $order$;
 
+-- Sign-ins and requests take these two before identity.users, the policy statement after it: take them first, or under
+-- steady traffic each side holds what the other waits for and this never gets through.
+LOCK TABLE auth.audit_log_entries, auth.users IN ACCESS EXCLUSIVE MODE;
 ALTER POLICY users_select_all ON identity.users USING (true);
 DROP FUNCTION identity.agent_visible(text);
 
