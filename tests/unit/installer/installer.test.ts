@@ -1,7 +1,8 @@
+import { createServer } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mailSettings, isPublic, sendCode } from '../../../services/installer/src/mail.mjs'
 import { createInstaller } from '../../../services/installer/src/server.mjs'
-import { StepError, createSupabase } from '../../../services/installer/src/supabase.mjs'
+import { StepError, checkServer, createSupabase } from '../../../services/installer/src/supabase.mjs'
 import { startFakeSupabase } from '../../support/fakeSupabase.mjs'
 
 const mailForm = { provider: 'Resend', pass: 'mail-key-secret', from: 'no-reply@team.test', to: 'person@team.test' }
@@ -207,6 +208,27 @@ describe('the installer page\'s server', () => {
     const me = browser()
     sendResult = () => { throw new StepError('mail_domain') }
     expect(await me.toCode()).toMatchObject({ view: 'mail', error: { code: 'mail_domain' } })
+  })
+})
+
+describe('the check before the address is shown', () => {
+  let server: any, address: string
+  beforeEach(async () => {
+    server = createServer((_request, response) => response.end(JSON.stringify({ service: 'gugu', anonKey: 'public-key' })))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    address = 'http://127.0.0.1:' + server.address().port
+  })
+  afterEach(() => server.close())
+  const refused = 'Unauthorized: You do not have permissions to read from this Channel topic: installer-check'
+
+  it('waits until live updates judge who may join a private channel', async () => {
+    const answers = ['no answer', 'the database is starting', refused], asked: string[][] = []
+    await checkServer(address, { pause: 1, join: async (...args: string[]) => { asked.push(args); return answers[asked.length - 1] } })
+    expect(asked).toEqual(Array(3).fill([address, 'public-key']))
+  })
+  it('stops with the last answer when they never do', async () => {
+    await expect(checkServer(address, { pause: 1, within: 20, join: async () => 'the database is starting' }))
+      .rejects.toMatchObject({ code: 'realtime', detail: expect.stringContaining('the database is starting') })
   })
 })
 

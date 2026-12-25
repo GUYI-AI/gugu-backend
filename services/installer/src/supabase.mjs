@@ -1,5 +1,6 @@
 // The parts of the Supabase Management API used before and after scripts/setup-cloud.mjs, which does the installation.
 import { createHash, randomBytes } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 /** A failure the page explains by its code. detail is shown as technical information: never put a credential in it. */
 export class StepError extends Error {
@@ -83,9 +84,33 @@ export function createSupabase({ clientId, clientSecret, redirectUri, api = 'htt
   }
 }
 
-/** What a client does first with the address: ask the installation who it is. */
-export async function checkServer(address) {
+/** Asks to join a private channel with the public key alone. Returns the reason it was refused, or what happened instead. */
+function joinPrivately(address, key) {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(address.replace(/^http/, 'ws') + '/realtime/v1/websocket?' + new URLSearchParams({ vsn: '1.0.0', apikey: key }))
+    const end = (answer) => { clearTimeout(timer); resolve(answer); socket.close() }
+    const timer = setTimeout(end, 15_000, 'no answer')
+    socket.onerror = () => end('no connection')
+    socket.onclose = () => end('connection closed')
+    socket.onopen = () => socket.send(JSON.stringify({ topic: 'realtime:installer-check', event: 'phx_join', ref: '1', join_ref: '1', payload: { config: { private: true } } }))
+    socket.onmessage = ({ data }) => {
+      const { event, payload } = JSON.parse(data)
+      if (event === 'phx_reply') end(String(payload.response?.reason ?? payload.status))
+    }
+  })
+}
+
+/**
+ * What a client does first with the address: ask the installation who it is, then listen for live updates. These can start
+ * later than the rest of a new project. Refusing a stranger takes the project's own rules, so that answer means they run.
+ */
+export async function checkServer(address, { within = 3 * 60_000, pause = 2000, join = joinPrivately } = {}) {
   const response = await fetch(address + '/functions/v1/server-info', { signal: seconds(20) })
   const body = await response.json().catch(() => null)
   if (!response.ok || body?.service !== 'gugu' || !body.anonKey) throw new StepError('check', 'server-info answered HTTP ' + response.status)
+  for (const until = Date.now() + within; ; await sleep(pause)) {
+    const answer = await join(address, body.anonKey)
+    if (answer.startsWith('Unauthorized')) return
+    if (Date.now() > until) throw new StepError('realtime', 'Realtime is not ready: ' + answer)
+  }
 }
