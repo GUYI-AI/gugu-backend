@@ -39,7 +39,7 @@ BEGIN
   END IF;
   RETURN true;
 END $_$;
-GRANT EXECUTE ON FUNCTION identity.user_is_live(text) TO service_role, gugu_files, authenticated;
+GRANT EXECUTE ON FUNCTION identity.user_is_live(text) TO authenticated;
 
 CREATE OR REPLACE FUNCTION chat.files_authorize(p_item_id uuid, p_user_id text, p_as_user_id text, p_auth_session text) RETURNS TABLE(chat_id text, epoch integer, content_type text, kind text, actor_id text, actor_name text, team_session_required boolean)
     LANGUAGE plpgsql SECURITY DEFINER
@@ -56,7 +56,6 @@ BEGIN
   IF NOT policy.allowed THEN RETURN; END IF;
   RETURN QUERY SELECT f.*, policy.session_required FROM chat.files_authorize(p_item_id,p_user_id,p_as_user_id) f;
 END $_$;
-GRANT EXECUTE ON FUNCTION chat.files_authorize(uuid, text, text, text) TO gugu_files;
 
 DROP FUNCTION identity.request_gate();
 DROP FUNCTION identity.account_session_is_valid(uuid, text);

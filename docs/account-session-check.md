@@ -12,7 +12,9 @@ Who asks:
 - **Data API**: `identity.request_gate()`, PostgREST's pre-request. A refusal is HTTP 401 with code `PGRST303`, which
   released clients answer by renewing the token; the sign-in server then refuses a banned or signed-out account. The
   anonymous and service keys carry no subject and pass.
-- **File service**: `chat.files_authorize`. Ending a sign-in, banning or deleting an account notifies the service,
+- **File service**: `chat.files_authorize`. A sign-in the token names has to be live. A read that names none (a
+  service reading as a user, who may be an agent with no sign-in account of its own) is decided by liveness below.
+  Ending a sign-in, banning or deleting an account notifies the service,
   which rechecks every open document at once; it also rechecks after its listening connection is lost and every minute.
 - **Liveness**: `identity.user_is_live` is false for a banned or deleted account and for its agents.
 - **Functions that verify a token with the sign-in server and then use the service key** must ask

@@ -66,7 +66,8 @@ BEGIN
   END IF;
   RETURN true;
 END $_$;
-GRANT EXECUTE ON FUNCTION identity.user_is_live(text) TO service_role, gugu_files, authenticated;
+-- Replacing a function takes EXECUTE from authenticated (the DDL trigger); the other grants stay as they were.
+GRANT EXECUTE ON FUNCTION identity.user_is_live(text) TO authenticated;
 
 CREATE OR REPLACE FUNCTION chat.files_authorize(p_item_id uuid, p_user_id text, p_as_user_id text, p_auth_session text) RETURNS TABLE(chat_id text, epoch integer, content_type text, kind text, actor_id text, actor_name text, team_session_required boolean)
     LANGUAGE plpgsql SECURITY DEFINER
@@ -80,10 +81,12 @@ BEGIN
   IF policy.allowed IS NULL OR policy.session_required IS NULL THEN
     RAISE EXCEPTION 'hooks.file_session must return non-null flags' USING ERRCODE = '22004';
   END IF;
-  IF NOT policy.allowed OR NOT identity.account_session_is_valid(actor, p_auth_session) THEN RETURN; END IF;
+  IF NOT policy.allowed THEN RETURN; END IF;
+  -- No sign-in named: a service's read as one of its users, which may be an agent with no sign-in account of its own.
+  -- The rule below refuses it when that user, or the agent's owner, is banned or deleted.
+  IF p_auth_session IS NOT NULL AND NOT identity.account_session_is_valid(actor, p_auth_session) THEN RETURN; END IF;
   RETURN QUERY SELECT f.*, policy.session_required FROM chat.files_authorize(p_item_id,p_user_id,p_as_user_id) f;
 END $_$;
-GRANT EXECUTE ON FUNCTION chat.files_authorize(uuid, text, text, text) TO gugu_files;
 
 CREATE FUNCTION chat.files_notify_access_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''

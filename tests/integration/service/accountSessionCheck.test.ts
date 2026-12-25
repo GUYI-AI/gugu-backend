@@ -116,6 +116,32 @@ describe('one account check for every request', () => {
     expect((await db.query('SELECT identity.user_is_live($1) AS a', [bare])).rows[0].a).toBe(true)
   })
 
+  it('decides the file service\'s question by the named sign-in, and without one by who is live', async () => {
+    const who = await account()
+    const session = sessionOf((await who.signIn()).access_token)
+    const [agent, chat] = [randomUUID(), randomUUID()]
+    await db.query("INSERT INTO identity.users(id,type,owner_user_id,display_name) VALUES($1,'agent',$2,'Reading agent')", [agent, who.id])
+    await db.query('BEGIN')
+    await db.query("INSERT INTO chat.chats(id,kind,name,creator_user_id) VALUES($1,'group','account check',$2)", [chat, who.id])
+    await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member')", [chat, who.id, agent])
+    await db.query('COMMIT')
+    const item = (await db.query(`INSERT INTO chat.workspace_items(chat_id,kind,filename,content_type,inline_text,size_bytes,created_by)
+      VALUES($1,'document','a.txt','text/plain','a',1,$2) RETURNING id`, [chat, who.id])).rows[0].id as string
+    const opens = async (user: string, sessionId: string | null) =>
+      (await db.query('SELECT 1 FROM chat.files_authorize($1,$2,NULL,$3)', [item, user, sessionId])).rowCount === 1
+    try {
+      expect([await opens(who.id, session), await opens(who.id, null), await opens(agent, null)]).toEqual([true, true, true])
+      await ban(who.id, "now()+interval '1 day'")
+      expect([await opens(who.id, session), await opens(who.id, null), await opens(agent, null)]).toEqual([false, false, false])
+      await ban(who.id, 'NULL')
+      await db.query('DELETE FROM auth.sessions WHERE id=$1', [session])
+      expect([await opens(who.id, session), await opens(who.id, null)]).toEqual([false, true])
+    } finally {
+      await db.query('DELETE FROM chat.chats WHERE id=$1', [chat])
+      await db.query('DELETE FROM identity.users WHERE id=$1', [agent])
+    }
+  })
+
   it('tells the file service when access ends, and not when someone signs in or renews', async () => {
     const who = await account()
     await settle()
