@@ -303,6 +303,49 @@ describe('a sandbox report', () => {
   })
 })
 
+describe('a rule an extension requires (20261225134000_sandbox_rule_required)', () => {
+  const extension = (answer: string) => asServer(() => database.query(`CREATE OR REPLACE FUNCTION hooks.sandbox_rule_required(p_user_id text) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path TO 'pg_catalog' AS $hook$ SELECT ${answer} $hook$`))
+  const REQUIRED = 'identity.sandbox_rule_required()'
+
+  it('holds although the account\'s own switch is off or was never set', async () => {
+    await seat(ids.ben, ids.a2)
+    await extension(`p_user_id = '${ids.ann}'`)
+    for (const config of ['{}', '{"sandbox_rule":false}']) {
+      await setRule(config)
+      expect(await call(ids.ann, REQUIRED, [])).toBe(true)
+      expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
+      // The agent is judged by its owner's account.
+      expect(await refusal(ids.ann, ADD, [ids.group, ids.a1, ids.a2, true])).toMatch(REFUSED)
+    }
+    await asServer(() => database.query('DELETE FROM identity.user_settings WHERE user_id = $1', [ids.ann]))
+    expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
+    // Another account is not touched by it.
+    expect(await call(ids.ben, REQUIRED, [])).toBe(false)
+    expect(await call(ids.ben, ADD_OLD, [ids.group, ids.b1, ids.ben])).toMatchObject({ status: 'joined' })
+  })
+  it('changes nothing when it answers false: the account\'s own switch decides', async () => {
+    await seat(ids.ben)
+    await extension('false')
+    expect(await call(ids.ann, REQUIRED, [])).toBe(false)
+    expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
+    await setRule('{}')
+    expect(await call(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatchObject({ status: 'joined' })
+  })
+  it.each([
+    ['answers nothing', 'NULL::boolean', /must answer true or false/],
+    ['fails', '1 / 0 > 0', /division by zero/],
+  ])('asks for confirmation when it %s, and does not claim the rule is required', async (_name, answer, error) => {
+    await seat(ids.ben)
+    await setRule('{}')
+    await extension(answer)
+    expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
+    expect(await seated(ids.a1)).toBe(false)
+    expect(await refusal(ids.ann, REQUIRED, [])).toMatch(error)
+    expect(await call(ids.ann, ADD, [ids.group, ids.a1, ids.ann, true])).toMatchObject({ status: 'joined' })
+  })
+})
+
 describe('closed doors', () => {
   it('takes a report only from the agent\'s owner', async () => {
     expect(await refusal(ids.ben, REPORT, [ids.a1, `d-${ids.ben}`, 1, true])).toMatch(/agent_not_owned/)
@@ -314,10 +357,11 @@ describe('closed doors', () => {
       SELECT p.proname || ':' || r.rolname AS open FROM pg_proc p CROSS JOIN pg_roles r
        WHERE r.rolname IN ('anon','authenticated','service_role') AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
          AND p.proname IN ('invite_policy','invite_policy_default','require_invite_policy','has_unsandboxed_agent','unsandboxed_agents','sandbox_rule_on',
-           'check_invite_policy_as','report_agent_sandbox','add_group_agent_v2','request_group_invitation_as_v2','create_group_bot_v2')
+           'check_invite_policy_as','report_agent_sandbox','sandbox_rule_required','add_group_agent_v2','request_group_invitation_as_v2','create_group_bot_v2')
        ORDER BY 1`))
     expect(rows.map((row) => row.open)).toEqual(['add_group_agent_v2:authenticated', 'check_invite_policy_as:authenticated',
-      'create_group_bot_v2:authenticated', 'report_agent_sandbox:authenticated', 'request_group_invitation_as_v2:authenticated'])
+      'create_group_bot_v2:authenticated', 'report_agent_sandbox:authenticated', 'request_group_invitation_as_v2:authenticated',
+      'sandbox_rule_required:authenticated'])
   })
   it('stops an addition when an extension answers something else', async () => {
     for (const answer of ['NULL::text', "'maybe'"]) {
