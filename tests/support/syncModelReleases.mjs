@@ -36,7 +36,8 @@ export const later = [
   '20261225104000_messages_sender_chat_index',
   '20261225104100_agent_rows_follow_conversations',
   '20261225110000_invite_policy',
-  '20261225113000_bot_get_updates_waits']
+  '20261225113000_bot_get_updates_waits',
+  '20261225125000_search_reads_its_partitions']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`

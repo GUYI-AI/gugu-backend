@@ -236,7 +236,7 @@ if (!functions.SUPABASE_ANON_KEY || !functions.SUPABASE_SERVICE_ROLE_KEY) throw 
 console.log('Checking the database and applying missing releases.')
 await db.connect()
 try {
-  await installFoundation(query)
+  await installFoundation(query, { searchPartitions: 1 })
   // Only the Auth table owner prepares the optional index. All application releases run as postgres.
   if (!(await authAuditIndexPresent(query))) run('docker', [...composeArgs,
     'exec', '-T', 'db', 'psql', '-X', '-q', '-U', 'supabase_admin', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],

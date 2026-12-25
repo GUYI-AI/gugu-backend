@@ -147,6 +147,49 @@ describe('message_search_as across the actor\'s chats', () => {
     expect((await search(ada, null, 'pear')).map(r => r.id)).toEqual([first])
   })
 
+  it('finds, ranks and forgets the same messages with one partition as with eight', async () => {
+    const ada = await human('Ada'), bob = await human('Bob'), rooms: string[] = [], ids: string[] = []
+    for (let n = 0; n < 24; n++) rooms.push(await groupWith(ada, [bob]))
+    for (const [n, room] of rooms.entries()) {
+      ids.push(await say(room, bob, n % 3 ? `red quince ${n}` : `quincetree ${n}`, { at: new Date(Date.UTC(2026, 9, 1, n)).toISOString() }))
+      await say(room, bob, 'plum', { at: new Date(Date.UTC(2026, 9, 2, n)).toISOString() })
+    }
+    const partitions = async () => (await database.query<{ name: string }>(`SELECT inhrelid::regclass::text AS name FROM pg_inherits
+      WHERE inhparent = 'chat.message_search_docs'::regclass`)).rows.map(row => row.name)
+    const ranked = async (words: string) => {
+      await asUser(ada)
+      const { rows } = await database.query<{ id: string }>("SELECT id FROM chat.message_search_as(NULL,$1,NULL,NULL,50,NULL,false,true,ARRAY['relevance'])", [words])
+      await asService()
+      return rows.map(row => row.id)
+    }
+    const seen = []
+    await database.query('CREATE TEMP TABLE kept ON COMMIT DROP AS SELECT * FROM chat.message_search_docs')
+    for (const count of [8, 1]) {
+      await database.query('SAVEPOINT layout')
+      for (const name of await partitions()) await database.query(`DROP TABLE ${name}`)
+      for (let n = 0; n < count; n++) {
+        await database.query(`CREATE TABLE chat.message_search_docs_${n} PARTITION OF chat.message_search_docs FOR VALUES WITH (modulus ${count}, remainder ${n})`)
+      }
+      await database.query('INSERT INTO chat.message_search_docs SELECT * FROM kept')
+      expect(await partitions()).toHaveLength(count)
+      const found = await ranked('quince'), one = (await search(ada, rooms[5]!, 'quince')).map(row => row.id)
+      expect(new Set(found)).toEqual(new Set(ids))
+      expect(one).toEqual([ids[5]])
+      // Edited, retracted, deleted for everyone, erased: the triggers and the cascade write through the parent.
+      await database.query('UPDATE chat.messages SET content = $2 WHERE id = $1', [ids[1], 'medlar'])
+      await database.query('UPDATE chat.messages SET retracted_at = now(), deleted_at = now() WHERE id = $1', [ids[2]])
+      await database.query('UPDATE chat.messages SET deleted_at = now() WHERE id = $1', [ids[3]])
+      await database.query('DELETE FROM chat.messages WHERE id = $1', [ids[4]])
+      const left = await ranked('quince')
+      expect(new Set(left)).toEqual(new Set(ids.filter((_, n) => n < 1 || n > 4)))
+      expect(await ranked('medlar')).toEqual([ids[1]])
+      expect((await database.query('SELECT FROM chat.message_search_docs WHERE message_id = $1', [ids[4]])).rows).toHaveLength(0)
+      seen.push({ found, one, left })
+      await database.query('ROLLBACK TO SAVEPOINT layout')
+    }
+    expect(seen[1]).toEqual(seen[0])
+  })
+
   it('refuses a sequence cursor across chats', async () => {
     const ada = await human('Ada')
     await asUser(ada)
@@ -177,9 +220,10 @@ describe('the search index answers only the search (20261205220000, 202612052201
     // Words first: Groonga evaluates the index's conditions in column order (docs/message-search-index.md). The words
     // are what a reader reads, comments included; then the group's key and the chat's.
     expect(index[0]!.def).toMatch(/USING pgroonga \(body, \(\(group_id \|\| ''::text\)\) [\w.]+, \(\(chat_id \|\| ''::text\)\)/)
-    // Each of the eight partitions has its own copy, built and valid.
+    // Each partition has its own copy, built and valid.
     expect((await database.query(`SELECT count(*)::int AS n FROM pg_inherits h JOIN pg_index i ON i.indexrelid = h.inhrelid
-      WHERE h.inhparent = 'chat.message_search_docs_words_idx'::regclass AND i.indisvalid`)).rows).toEqual([{ n: 8 }])
+      WHERE h.inhparent = 'chat.message_search_docs_words_idx'::regclass AND i.indisvalid`)).rows)
+      .toEqual((await database.query(`SELECT count(*)::int AS n FROM pg_inherits WHERE inhparent = 'chat.message_search_docs'::regclass`)).rows)
     // The tokenizer and normalizer are mapped by the text column's name: a name that differs leaves the defaults.
     expect(index[0]!.options.join(' ')).toContain(`"${index[0]!.text}": "TokenNgram`)
     expect(index[0]!.options.join(' ')).toContain(`"${index[0]!.text}": "NormalizerNFKC150"`)

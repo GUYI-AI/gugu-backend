@@ -27,7 +27,9 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
   }
   try {
     assert.equal((await query("SELECT to_regnamespace('identity') AS existing"))[0].existing, null, 'use a fresh dedicated fixture')
-    assert.deepEqual(await installFoundation(query), { installed: true, digest: foundationDigest })
+    // What setup gives a new self-hosted server. GUGU_TEST_SEARCH_PARTITIONS=8 runs the same checks on the larger layout.
+    const searchPartitions = Number(process.env.GUGU_TEST_SEARCH_PARTITIONS ?? 1)
+    assert.deepEqual(await installFoundation(query, { searchPartitions }), { installed: true, digest: foundationDigest })
     assert.equal(await authAuditIndexPresent(query), false, 'fresh installation must not prebuild the Auth owner index')
     const versions = releases.map((release) => release.version)
     const settleRelease = releases.find(release => release.version === connectionSettleUnknownVersion)
@@ -35,6 +37,15 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
     const releaseQuery = (sql) => sql.includes(settleRelease.sql)
       ? installConnectionSettleUnknownWithEvidence({ db, query, sql, test: (name, action) => t.test(name, action) }) : query(sql)
     assert.deepEqual(await installReleases(releaseQuery), { applied: versions, versions })
+    await t.test('each search partition has every index of the table, and its grants', async () => {
+      assert.deepEqual(await query(`SELECT count(*)::integer AS partitions,
+          min((SELECT count(*) FROM pg_index i JOIN pg_inherits x ON x.inhrelid=i.indexrelid WHERE i.indrelid=h.inhrelid AND i.indisvalid))::integer
+            - (SELECT count(*) FROM pg_index WHERE indrelid=h.inhparent)::integer AS missing,
+          bool_and(has_table_privilege('service_role',h.inhrelid,'SELECT,INSERT,UPDATE,DELETE')) AS service,
+          bool_or(has_table_privilege('authenticated',h.inhrelid,'SELECT')) AS member
+        FROM pg_inherits h WHERE h.inhparent='chat.message_search_docs'::regclass GROUP BY h.inhparent`),
+      [{ partitions: searchPartitions, missing: 0, service: true, member: false }])
+    })
     for (const check of [assertConnectionAuthorityReader, assertConnectionManagementGate]) {
       await query('BEGIN')
       try { await check(db, (name, action) => t.test(name, action)) } finally { await query('ROLLBACK') }
@@ -100,8 +111,10 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
     })
     assert.equal((await query('SHOW row_security'))[0].row_security, 'on', 'dump settings stay local to the installation transaction')
     const before = await query('SELECT version,digest,installed_at FROM gugu_install.releases')
-    assert.deepEqual(await installFoundation(query), { installed: false, digest: foundationDigest })
+    // Running setup again never changes the number of search partitions, whichever it would give a new database.
+    for (const other of [1, 8]) assert.deepEqual(await installFoundation(query, { searchPartitions: other }), { installed: false, digest: foundationDigest })
     assert.deepEqual(await installReleases(query), { applied: [], versions })
+    assert.deepEqual(await query("SELECT count(*)::integer AS n FROM pg_inherits WHERE inhparent='chat.message_search_docs'::regclass"), [{ n: searchPartitions }])
     await assertAllocatedProjectPublisher(query)
     assert.deepEqual(await query('SELECT version,digest,installed_at FROM gugu_install.releases'), before)
     assert.equal((await query("SELECT count(*)::integer AS n FROM pg_policies WHERE schemaname='realtime' AND policyname LIKE 'gugu_%'"))[0].n, 8)

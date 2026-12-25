@@ -5,8 +5,8 @@ matched its words with `content ILIKE '%words%'`. No index answers that, so ever
 message in the actor's chats; once an actor's chats held about a tenth of the table, the planner read the whole table
 instead. Its time grew with the messages stored, not with what was searched for.
 
-Now `chat_private.message_read_text` gives a message's words and its comments, and `chat.message_search_docs`, eight
-partitions by group, keeps that text per message with its group (a topic's source chat, else its chat), chat, `created_at`
+Now `chat_private.message_read_text` gives a message's words and its comments, and `chat.message_search_docs`,
+partitioned by group (eight partitions, or one on a new self-hosted server), keeps that text per message with its group (a topic's source chat, else its chat), chat, `created_at`
 and `seq`. One trigger maintains it; each partition has a newest-first B-tree and a PGroonga index. The function walks
 newest first before asking the index. Two flags in `p_kinds` are independent: `relevance` ranks words across chats and
 `non_system` excludes notices before the limit.
