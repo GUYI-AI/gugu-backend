@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 /**
  * Per-conversation event numbers (20261201141000): each change an open reader must see takes the conversation's next
- * ev at commit, and the message keeps the ev of its latest change. Messages written before the release have no row
+ * ev at commit, and the message keeps the ev of its latest change. A transaction numbers everything it changed at once
+ * (20261225060000): one block a conversation, and of the changed messages the conversation hears the highest number. Messages written before the release have no row
  * and read their seq as their ev.
  */
 interface Client {
@@ -109,6 +110,68 @@ describe('chat event numbers', () => {
     expect(await head(chat)).toEqual({ next_ev: base + 10, next_head_seq: 6 })
   })
 
+  /** The numbers the conversation's channel broadcast a message row under. */
+  async function told(chat: string): Promise<number[]> {
+    return (await db.query<{ ev: string }>("SELECT payload->>'ev' AS ev FROM realtime.messages WHERE topic=$1 AND event='message' ORDER BY (payload->>'ev')::bigint", ['chat:' + chat])).rows.map(r => Number(r.ev))
+  }
+  async function since(chat: string, reader: string, from: number): Promise<{ ev: number; row: { id: string; sender_user_id: string | null } }[]> {
+    const x = await connect()
+    await x.query('BEGIN')
+    await x.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: reader, role: 'authenticated' })])
+    const { rows } = await x.query<{ v: { events: { ev: number; row: { id: string; sender_user_id: string | null } }[] } }>('SELECT chat.events_since($1,$2) AS v', [chat, from])
+    await x.query('ROLLBACK')
+    return rows[0]!.v.events
+  }
+
+  it('numbers what an account erasure changed as one block and tells each conversation once', async () => {
+    const [owner, reader] = await people(2)
+    const agent = randomUUID()
+    await db.query("INSERT INTO identity.users(id,type,display_name,owner_user_id) VALUES ($1,'agent','ev agent',$2)", [agent, owner])
+    users.push(agent)
+    const rooms = [await group([reader!, owner!, agent]), await group([reader!, owner!, agent])]
+    for (const chat of rooms) for (let i = 0; i < 30; i++) await db.query("INSERT INTO chat.messages(id,chat_id,sender_user_id,content,to_user_ids) VALUES ($1,$2,$3,'ev','{}')", [randomUUID(), chat, agent])
+    const before = await Promise.all(rooms.map(async chat => ({ ev: (await head(chat))!.next_ev, told: (await told(chat)).length })))
+    await db.query('SELECT identity.erase_human_account($1)', [owner])
+    for (const [i, chat] of rooms.entries()) {
+      const first = before[i]!.ev
+      expect((await evs(chat)).filter(n => n >= first), 'thirty changed messages take thirty numbers in a row')
+        .toEqual(Array.from({ length: 30 }, (_, n) => first + n))
+      expect((await told(chat)).slice(before[i]!.told), 'one broadcast, at the highest number').toEqual([first + 29])
+      // A client that sees the numbers jump reads the rest.
+      const got = await since(chat, reader!, first - 1)
+      expect(got.map(e => e.ev)).toEqual(Array.from({ length: 30 }, (_, n) => first + n))
+      expect(got.every(e => e.row.sender_user_id === null)).toBe(true)
+    }
+  })
+
+  it('tells each new message of a transaction, and the changed ones once', async () => {
+    const [a, b] = await people(2)
+    const chat = await group([a!, b!])
+    const old = [await send(chat, a!), await send(chat, a!), await send(chat, a!)]
+    const start = (await head(chat))!.next_ev, heard = (await told(chat)).length
+    const x = await connect()
+    await x.query('BEGIN')
+    await x.query("UPDATE chat.messages SET content='edited', edited_at=now() WHERE id=ANY($1)", [old.map(m => m.id)])
+    const fresh = [await send(chat, b!, x), await send(chat, b!, x)]
+    await x.query('COMMIT')
+    expect((await told(chat)).slice(heard)).toEqual([await ev(old[2]!.id), ...await Promise.all(fresh.map(m => ev(m.id)))])
+    expect((await head(chat))!.next_ev).toBe(start + 5)
+  })
+
+  it('asks for the numbering once however many messages a transaction changed', async () => {
+    const [a, b] = await people(2)
+    const chat = await group([a!, b!])
+    for (let i = 0; i < 5; i++) await send(chat, a!)
+    const x = await connect()
+    await x.query('BEGIN')
+    await x.query("SET LOCAL track_functions = 'all'")
+    await x.query('UPDATE chat.messages SET deleted_at=now() WHERE chat_id=$1', [chat])
+    await x.query('SET CONSTRAINTS ALL IMMEDIATE')
+    const { rows } = await x.query("SELECT calls::int AS calls FROM pg_stat_xact_user_functions WHERE funcid='chat.number_marked_message()'::regprocedure")
+    await x.query('COMMIT')
+    expect(rows).toEqual([{ calls: 1 }])
+  })
+
   it('takes no number for one member hiding a message for themselves', async () => {
     const [a, b] = await people(2)
     const chat = await group([a!, b!])
@@ -144,8 +207,8 @@ describe('chat event numbers', () => {
       const start = await nextSeq(chat)
       const x = await connect(), y = await connect()
       await x.query('BEGIN'); await y.query('BEGIN')
-      const first = x.query<{ ev: string }>('SELECT chat.take_ev($1) AS ev', [chat])
-      const second = y.query<{ ev: string }>('SELECT chat.take_ev($1) AS ev', [chat])
+      const first = x.query<{ ev: string }>('SELECT chat.take_ev($1, 1) AS ev', [chat])
+      const second = y.query<{ ev: string }>('SELECT chat.take_ev($1, 1) AS ev', [chat])
       const got = (await Promise.all([first.then(async r => { await x.query('COMMIT'); return r }), second.then(async r => { await y.query('COMMIT'); return r })]))
         .map(r => Number(r.rows[0]!.ev)).sort((p, q) => p - q)
       for (const c of [x, y]) { await c.end(); clients.splice(clients.indexOf(c), 1) }
@@ -210,8 +273,7 @@ describe('chat event numbers', () => {
       'a change to an existing message still reads its previous, committed ev').toBe(await ev(old.id))
     const oldBefore = await ev(old.id)
     await x.query('COMMIT')
-    expect(await ev(fresh.id)).toBeGreaterThan(oldBefore)
-    expect(await ev(old.id)).toBe(await ev(fresh.id) + 1)
+    expect([await ev(old.id), await ev(fresh.id)].sort((p, q) => p - q)).toEqual([oldBefore + 1, oldBefore + 2])
   })
 
   it('locks every conversation a transaction numbers in one order, so opposite orders do not deadlock', async () => {
@@ -231,11 +293,11 @@ describe('chat event numbers', () => {
     {
       const x = await connect(), y = await connect()
       await x.query('BEGIN'); await y.query('BEGIN')
-      await x.query('SELECT chat.take_ev($1)', [one]); await y.query('SELECT chat.take_ev($1)', [two])
+      await x.query('SELECT chat.take_ev($1, 1)', [one]); await y.query('SELECT chat.take_ev($1, 1)', [two])
       const px = await pid(x)
-      const first = x.query('SELECT chat.take_ev($1)', [two]).then(() => null, (e: { code?: string }) => e.code)
+      const first = x.query('SELECT chat.take_ev($1, 1)', [two]).then(() => null, (e: { code?: string }) => e.code)
       await waiting(px)
-      const second = await y.query('SELECT chat.take_ev($1)', [one]).then(() => null, (e: { code?: string }) => e.code)
+      const second = await y.query('SELECT chat.take_ev($1, 1)', [one]).then(() => null, (e: { code?: string }) => e.code)
       const codes = [await first, second]
       await x.query('ROLLBACK'); await y.query('ROLLBACK')
       expect(codes.sort()).toEqual(['40P01', null].sort())
@@ -246,14 +308,14 @@ describe('chat event numbers', () => {
       const x = await connect(), y = await connect()
       await x.query('BEGIN'); await y.query('BEGIN')
       for (const [c, chats] of [[x, [one, two]], [y, [two, one]]] as const) for (const chat of chats) await c.query('SELECT chat.note_ev_chat($1)', [chat])
-      await x.query('SELECT chat.touch_message($1)', [m2.id])
+      await x.query('SELECT chat.number_messages(ARRAY[$1])', [m2.id])
       const py = await pid(y)
-      const late = y.query('SELECT chat.touch_message($1)', [m1.id]).then(() => null, (e: { code?: string }) => e.code)
+      const late = y.query('SELECT chat.number_messages(ARRAY[$1])', [m1.id]).then(() => null, (e: { code?: string }) => e.code)
       await waiting(py)
-      expect(await x.query('SELECT chat.touch_message($1)', [m1.id]).then(() => null, (e: { code?: string }) => e.code)).toBeNull()
+      expect(await x.query('SELECT chat.number_messages(ARRAY[$1])', [m1.id]).then(() => null, (e: { code?: string }) => e.code)).toBeNull()
       await x.query('COMMIT')
       expect(await late).toBeNull()
-      expect(await y.query('SELECT chat.touch_message($1)', [m2.id]).then(() => null, (e: { code?: string }) => e.code)).toBeNull()
+      expect(await y.query('SELECT chat.number_messages(ARRAY[$1])', [m2.id]).then(() => null, (e: { code?: string }) => e.code)).toBeNull()
       await y.query('COMMIT')
       for (const c of [x, y]) { await c.end(); clients.splice(clients.indexOf(c), 1) }
     }
