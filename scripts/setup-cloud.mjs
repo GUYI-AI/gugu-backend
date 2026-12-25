@@ -31,7 +31,7 @@ export async function installCloud({ ref, token }) {
   }
 
   await api('')
-  const result = await installFoundation(query)
+  const result = await installFoundation(query, { searchPartitions: 1 })
   console.log(result.installed ? 'Foundation installed and verified.' : 'Matching foundation verified; existing data preserved.')
   const auditIndex = await authAuditIndexPresent(query)
   // A Management API request takes over a second however small it is, so send releases in batches.

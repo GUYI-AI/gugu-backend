@@ -19,7 +19,7 @@ Companion to [self-hosting.md](self-hosting.md). Check [current pricing](https:/
 
 ## Check database size
 
-Check the database after setup and again after people start using different groups. Message search has [eight partitions by group](message-search-index.md). A few messages across several partitions can use more space than many messages in one group.
+Check the database after setup and again as people use it. Message search has [one index on a new server](message-search-index.md); servers installed before release `20261225125000` have eight, one for each partition by group, and keep them. There, a few messages across several partitions can use more space than many messages in one group. The measurements below are of eight.
 
 | Installation | Data at measurement | Current database |
 | --- | --- | ---: |
