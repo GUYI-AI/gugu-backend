@@ -1,7 +1,6 @@
 -- Restores what 20261225070000_agent_sharing_removed.sql replaced. The requests it refused stay refused.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
-LOCK TABLE identity.users IN ACCESS EXCLUSIVE MODE;
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
@@ -129,19 +128,6 @@ $$;
 
 REVOKE ALL ON FUNCTION chat.request_group_invitation_as(p_chat_id text, p_invitee_user_id text, p_message text, p_as_user_id text) FROM PUBLIC;
 GRANT ALL ON FUNCTION chat.request_group_invitation_as(p_chat_id text, p_invitee_user_id text, p_message text, p_as_user_id text) TO authenticated;
-
-DROP POLICY freq_insert ON identity.friend_requests;
-CREATE POLICY freq_insert ON identity.friend_requests FOR INSERT TO authenticated WITH CHECK (((sender_id = ( SELECT (auth.uid())::text AS uid)) AND (sender_id <> receiver_id) AND ((EXISTS ( SELECT 1
-   FROM identity.users receiver
-  WHERE ((receiver.id = friend_requests.receiver_id) AND (receiver.type <> 'agent'::text)))) OR (EXISTS ( SELECT 1
-   FROM identity.users receiver
-  WHERE ((receiver.id = friend_requests.receiver_id) AND (receiver.type = 'agent'::text) AND (receiver.agent_public = true)))))));
-
-CREATE POLICY agent_profiles_select_public ON identity.agent_profiles FOR SELECT TO authenticated USING ((EXISTS ( SELECT 1
-   FROM identity.users u
-  WHERE ((u.id = (agent_profiles.id)::text) AND (u.type = 'agent'::text) AND (u.agent_public = true)))));
-
-CREATE INDEX idx_users_public_agents ON identity.users USING btree (owner_user_id, display_name) WHERE ((type = 'agent'::text) AND (agent_public = true));
 
 CREATE OR REPLACE FUNCTION identity.accept_friend_request_by_id(p_request_id text, p_locale text DEFAULT NULL::text) RETURNS TABLE(chat_id text, name text, kind text, created boolean)
     LANGUAGE plpgsql SECURITY DEFINER

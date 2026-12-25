@@ -186,8 +186,6 @@ describe('Agent group invitation consent', () => {
     expect(await reject('SELECT chat.request_group_invitation_as($1,$2,$3,$4)', [group, externalAgent, '请协助评审', ownAgent]))
       .toMatch(/invitee_not_visible/)
     expect(await reject('SELECT identity.set_agent_public($1,true)', [ownAgent])).toMatch(/agent_sharing_removed/)
-    expect(await reject('INSERT INTO identity.friend_requests (id,sender_id,receiver_id,message) VALUES ($1,$2,$3,$4)',
-      [randomUUID(), owner, externalAgent, 'May I use it?'])).toMatch(/row-level security/)
     const found = await database.query<{ id: string }>('SELECT id FROM identity.search_users($1)', ['External'])
     expect(found.rows.map((row) => row.id)).not.toContain(externalAgent)
     expect(await members(group)).toEqual([owner, ownAgent].sort())

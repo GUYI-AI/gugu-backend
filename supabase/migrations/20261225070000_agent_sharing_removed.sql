@@ -4,15 +4,15 @@
 --
 -- identity.users.agent_public stays, because released clients select it. Nothing can set it any more; the rows that
 -- are still true are turned off by hand on the day the client without sharing ships. The sync snapshot and the
--- account broadcast still carry the column.
+-- account broadcast still carry the column. Turn those rows off before installing this: the friend request insert
+-- policy, the public agent profile policy and their index are left in place (changing them locks tables that live
+-- traffic reads) and go with a later policy change. A request let in that way can no longer be accepted.
 --
 -- Requests to another account's agent that are still waiting are refused, so none of them can be accepted afterwards.
 -- Requests between people are not touched.
 --
 -- Rollback: ops/rollback-agent-sharing-removed.sql
 SET LOCAL lock_timeout = '5s';
--- Sends read identity.users while they hold other rows; taking it first keeps this install out of a deadlock with them.
-LOCK TABLE identity.users IN ACCESS EXCLUSIVE MODE;
 
 -- Released clients still call this from "make public"; they get a refusal by name.
 CREATE OR REPLACE FUNCTION identity.set_agent_public(p_agent_user_id text, p_agent_public boolean)
@@ -107,16 +107,6 @@ GRANT EXECUTE ON FUNCTION identity.search_users(text) TO authenticated;
 REVOKE ALL ON FUNCTION chat.request_group_invitation_as(text, text, text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION chat.request_group_invitation_as(text, text, text, text) TO authenticated;
 
--- A friend request goes to a person; asking to use an agent is gone.
-DROP POLICY freq_insert ON identity.friend_requests;
-CREATE POLICY freq_insert ON identity.friend_requests FOR INSERT TO authenticated WITH CHECK (
-    sender_id = (SELECT auth.uid())::text AND sender_id <> receiver_id
-    AND EXISTS (SELECT 1 FROM identity.users receiver
-                 WHERE receiver.id = friend_requests.receiver_id AND receiver.type <> 'agent'));
-
-DROP POLICY agent_profiles_select_public ON identity.agent_profiles;
-DROP INDEX identity.idx_users_public_agents;
-
 -- Accepting is for people: an agent is neither befriended nor brought into a group by someone else's request.
 CREATE OR REPLACE FUNCTION identity.accept_friend_request_by_id(p_request_id text, p_locale text DEFAULT NULL::text) RETURNS TABLE(chat_id text, name text, kind text, created boolean)
     LANGUAGE plpgsql SECURITY DEFINER
@@ -133,9 +123,6 @@ DECLARE
     v_a_id TEXT;
     v_b_id TEXT;
     v_target_chat_id TEXT;
-    v_target_name TEXT;
-    v_target_kind TEXT;
-    v_target_created BOOLEAN := false;
     v_message_row RECORD;
 BEGIN
     SELECT fr.sender_id,
@@ -233,9 +220,7 @@ BEGIN
     END IF;
 
     chat_id := v_target_chat_id;
-    name := v_target_name;
-    kind := v_target_kind;
-    created := v_target_created;
+    created := false;
     RETURN NEXT;
 END;
 $$;
@@ -289,10 +274,8 @@ DROP FUNCTION chat.get_or_create_agent_social_group(text, text[]);
 
 UPDATE identity.friend_requests request SET status = 'rejected', updated_at = now()
   FROM identity.users receiver
- WHERE request.status = 'pending' AND receiver.id = request.receiver_id AND receiver.type = 'agent'
-   AND request.sender_id IS DISTINCT FROM receiver.owner_user_id;
+ WHERE request.status = 'pending' AND receiver.id = request.receiver_id AND receiver.type = 'agent';
 
 UPDATE chat.group_invitations invitation SET status = 'rejected', updated_at = now()
   FROM identity.users invitee
- WHERE invitation.status = 'pending' AND invitee.id = invitation.invitee_user_id AND invitee.type = 'agent'
-   AND invitation.inviter_account_user_id IS DISTINCT FROM invitee.owner_user_id;
+ WHERE invitation.status = 'pending' AND invitee.id = invitation.invitee_user_id AND invitee.type = 'agent';
