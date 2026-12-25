@@ -1,15 +1,22 @@
-import OSS from 'npm:ali-oss@6.23.0'
 import { objectKey, type OssConfig } from './oss.ts'
 import { type AttachmentObjectStorage, ObjectStorageError } from './object-storage.ts'
 
-/** Origin reads use the official SDK. Its current-clock signature must fit the original reservation. */
+/** Origin reads use the official SDK. Its current-clock signature must fit the original reservation.
+ * The first signature loads the SDK, once for however many ask together: evaluating it is most of a worker's start-up
+ * CPU, and a worker is retired once its CPU allowance is used. A failed load is that signature's error; the next retries. */
 export function ossDirectSigner(config:OssConfig):AttachmentObjectStorage['sign'] {
-  const sdk=new OSS({accessKeyId:config.accessKeyId,accessKeySecret:config.accessKeySecret,bucket:config.bucket,
-    region:'oss-'+config.region,endpoint:config.endpointPublic,secure:true,authorizationV4:true})
+  const load=async()=>{
+    const {default:OSS}=await import('npm:ali-oss@6.23.0')
+    return new OSS({accessKeyId:config.accessKeyId,accessKeySecret:config.accessKeySecret,bucket:config.bucket,
+      region:'oss-'+config.region,endpoint:config.endpointPublic,secure:true,authorizationV4:true})
+  }
+  let loading:ReturnType<typeof load>|undefined
+  const client=()=>loading??=load().catch((error)=>{loading=undefined;throw error})
   return async(key,signedAt,permit)=>{
     if(!permit||permit.expiresSeconds!==60||permit.trafficBits!==undefined&&(!Number.isSafeInteger(permit.trafficBits)||permit.trafficBits<819200||permit.trafficBits>838860800)) {
       throw new ObjectStorageError(503,'not_configured','Invalid origin download limits')
     }
+    const sdk=await client()
     const deadline=signedAt.getTime()+permit.expiresSeconds*1000
     const sign=async()=>{
       const remaining=Math.floor((deadline-Date.now())/1000)
