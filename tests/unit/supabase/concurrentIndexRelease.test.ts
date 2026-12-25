@@ -69,6 +69,7 @@ describe('a concurrent index release', () => {
     ['keeps a valid index that was not recorded', { present: true }, null],
     ['leaves an index another session is building', { present: true, invalid: true, building: true }, /being built by another session/],
     ['leaves an invalid index of the same name on another table', { present: true, invalid: true, ours: false }, /exists on another table/],
+    ['refuses a valid index of the same name on another table', { present: true, ours: false }, /exists on another table/],
   ])('%s', async (_name, state, refused) => {
     const f = fixture(state)
     if (refused) await expect(installReleases(f.query)).rejects.toThrow(refused)

@@ -8,7 +8,7 @@ Put a function that reads a new index in a later release than the index.
 
 ## Failure and retry
 
-Run the installer again; no manual repair is needed. A cancelled or failed concurrent build leaves an INVALID index, which `IF NOT EXISTS` alone would silently keep. The installer drops it and builds it again, but only when it is invalid, has this release's name on this release's table, and no session is building it. It never drops a valid index: one whose ledger write was interrupted is reused, and so is a completed validation. Do not delete or edit ledger rows.
+Run the installer again; no manual repair is needed. A cancelled or failed concurrent build leaves an INVALID index, which `IF NOT EXISTS` alone would silently keep. The installer drops it and builds it again, but only when it is invalid, has this release's name on this release's table, and no session is building it. An index of that name on another table, valid or not, stops the installation: rename or remove it, then run the installer again. It never drops a valid index: one whose ledger write was interrupted is reused, and so is a completed validation. Do not delete or edit ledger rows.
 
 A build waits for every older transaction that wrote the table, and at its end for every older snapshot. The installer ends each such wait after 60 seconds with `55P03`. Find the transaction, let it end, then run the installer again:
 
