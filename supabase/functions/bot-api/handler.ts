@@ -177,8 +177,71 @@ const escapeMarkdown = (text: string) => text.replace(MARKDOWN_SPECIAL, '\\$&')
 const unescapeHtml = (text: string) =>
   text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
 
+// @@@verbatim - Markdown reads no backslash escape inside a URL it links by itself, or inside code: an escape added there
+// is shown to the reader and the link goes elsewhere. URLs and code are therefore written so that nothing is added.
+
+// Where a bare URL ends: a space, <, >, a quote, a backtick or CJK punctuation, as the clients cut a member's.
+const URL_END = '\\s<>"`。．，、？！：；（）【】「」『』〈〉《》'
+const BARE_URL = new RegExp(`(?<![A-Za-z0-9])(?:https?://|www\\.)[^${URL_END}]+`, 'gi')
+/**
+ * A bare URL as one link, and what follows it that is not part of it: closing punctuation and unopened brackets, as
+ * GFM leaves them out. `units` are the URL's characters, an escaped one (`\.`) as one unit, so the rest comes back as
+ * the sender wrote it. An http URL is an autolink in <>, whose content Markdown takes literally; a www. address has no
+ * such form, so it is a link with its text escaped.
+ */
+function linkUrl(units: string[]): { link: string; rest: string } {
+  // How many more of each closing bracket there are than of its opening one.
+  const unopened: Record<string, number> = { ')': 0, ']': 0 }
+  for (const unit of units) {
+    const char = unit.slice(-1)
+    if (char === ')' || char === ']') unopened[char]++
+    else if (char === '(' || char === '[') unopened[char === '(' ? ')' : ']']--
+  }
+  let end = units.length
+  for (; end > 0; end--) {
+    const char = units[end - 1].slice(-1)
+    if (unopened[char] > 0) unopened[char]--
+    else if (!'?!.,:;*_~|\''.includes(char)) break
+  }
+  const url = units.slice(0, end).map((unit) => unit.slice(-1)).join('')
+  const rest = units.slice(end).join('')
+  if (/^(https?:\/\/|www\.?)$/i.test(url) || !/^(https?:\/\/|www\.)/i.test(url)) return { link: '', rest: units.join('') }
+  const link = /^www\./i.test(url) ? `[${escapeMarkdown(url)}](http://${url.replace(/[()\\&]/g, '\\$&')})` : `<${url}>`
+  return { link, rest }
+}
+
+/** Text to be shown as it is: every Markdown character escaped, its bare URLs left whole. */
+function literalText(text: string): string {
+  let out = ''
+  let from = 0
+  for (const match of text.matchAll(BARE_URL)) {
+    const { link, rest } = linkUrl([...match[0]])
+    if (!link) continue
+    out += escapeMarkdown(text.slice(from, match.index)) + link + escapeMarkdown(rest)
+    from = match.index + match[0].length
+  }
+  return out + escapeMarkdown(text.slice(from))
+}
+
+const longestRun = (text: string, char: string) =>
+  (text.match(new RegExp(`${char}+`, 'g')) ?? []).reduce((longest, run) => Math.max(longest, run.length), 0)
+/** `code` as a code span, fenced by more backticks than it holds. */
+function codeSpan(code: string): string {
+  if (code === '') return ''
+  if (code.includes('\n')) return codeBlock(code, '')
+  const fence = '`'.repeat(longestRun(code, '`') + 1)
+  // Markdown drops one space from each end when both ends have one, so those are doubled and a backtick is set off.
+  const bothSpaces = code.startsWith(' ') && code.endsWith(' ') && code.trim() !== ''
+  const pad = code.startsWith('`') || code.endsWith('`') || bothSpaces ? ' ' : ''
+  return `${fence}${pad}${code}${pad}${fence}`
+}
+function codeBlock(code: string, language: string): string {
+  const fence = '`'.repeat(Math.max(3, longestRun(code, '`') + 1))
+  return `\n${fence}${language}\n${code}\n${fence}\n`
+}
+
 const HTML_TAG: Record<string, string> = {
-  b: '**', strong: '**', i: '*', em: '*', s: '~~', strike: '~~', del: '~~', code: '`', pre: '\n```\n',
+  b: '**', strong: '**', i: '*', em: '*', s: '~~', strike: '~~', del: '~~', code: '', pre: '',
   u: '', ins: '', 'tg-spoiler': '', span: '', blockquote: '',
 }
 
@@ -191,11 +254,29 @@ function allowedLink(url: string): string {
 function htmlToMarkdown(text: string): string {
   let out = ''
   let link: string | null = null
+  // Inside <code> or <pre>: the text is gathered as it is and written out as code at the closing tag.
+  let code: { tag: string; text: string; language: string } | null = null
+  const endCode = () => {
+    if (code) out += code.tag === 'pre' ? codeBlock(code.text, code.language) : codeSpan(code.text)
+    code = null
+  }
   for (const part of text.split(/(<[^>]*>)/)) {
     const tag = /^<(\/?)([a-z-]+)([^>]*)>$/i.exec(part)
-    if (!tag) { out += escapeMarkdown(unescapeHtml(part)); continue }
+    if (!tag) {
+      if (code) code.text += unescapeHtml(part)
+      // A link's text is not linked again inside it.
+      else out += link === null ? literalText(unescapeHtml(part)) : escapeMarkdown(unescapeHtml(part))
+      continue
+    }
     const [, closing, name, attrs] = tag
     const lower = name.toLowerCase()
+    if (lower === 'code' || lower === 'pre') {
+      if (closing) { if (code?.tag === lower) endCode(); continue }
+      code ??= { tag: lower, text: '', language: '' }
+      // <pre><code class="language-x">: the inner tag only names the block's language.
+      code.language ||= /class\s*=\s*"language-([A-Za-z0-9+#._-]{1,32})"/i.exec(attrs)?.[1] ?? ''
+      continue
+    }
     if (lower === 'a') {
       if (closing) { out += link === null ? '' : `](${link})`; link = null; continue }
       const href = /href\s*=\s*"([^"]*)"/i.exec(attrs)
@@ -207,6 +288,7 @@ function htmlToMarkdown(text: string): string {
     if (!(lower in HTML_TAG)) throw new Refusal(400, `Bad Request: can't parse entities: unsupported start tag "${lower}"`)
     out += HTML_TAG[lower]
   }
+  endCode()
   return out
 }
 
@@ -218,18 +300,59 @@ function telegramMarkdownToMarkdown(text: string, v2: boolean): string {
   for (const link of text.matchAll(/\]\(\s*([^)\s]*)|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>]+)|<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*)>/gm)) {
     allowedLink(link[1] ?? link[2] ?? link[3])
   }
-  let out = text.replace(/(?<!\\)\*([^*\n]+?)(?<!\\)\*/g, '**$1**')
+  const { marked, kept } = setApart(text, v2)
+  let out = marked.replace(/(?<!\\)\*([^*\n]+?)(?<!\\)\*/g, '**$1**')
   if (v2) {
     out = out.replace(/(?<!\\)__(.+?)(?<!\\)__/g, '$1')
       .replace(/(?<!\\)~([^~\n]+?)(?<!\\)~/g, '~~$1~~')
       .replace(/(?<!\\)\|\|(.+?)(?<!\\)\|\|/g, '$1')
   }
-  return out
+  return out.replace(/\0(\d+)\0/g, (_, at) => kept[Number(at)])
+}
+
+// One escape, or a part no format rewrite may touch: a code block, a code span, a link's destination, an autolink, a
+// reference definition. Legacy Markdown has no escapes in code.
+const ESCAPE = String.raw`\\[!-/:-@[-\`{-~]`
+const PARTS = (v2: boolean) => new RegExp([
+  String.raw`(?<block>\`\`\`(?<language>[^\n\`]*)\n(?<lines>[\s\S]*?)\n?\`\`\`)`,
+  v2 ? String.raw`(?<span>\`(?<inline>(?:\\[\s\S]|[^\`\\])+)\`)` : String.raw`(?<span>\`[^\`]+\`)`,
+  String.raw`(?<destination>\]\((?:\\[\s\S]|[^)\\\n])*\))`,
+  String.raw`(?<angle><[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*>)`,
+  String.raw`(?<definition>^[ \t]{0,3}\[[^\]\n]+\]:[^\n]*)`,
+  `(?<url>(?<![A-Za-z0-9])(?:https?://|www(?:\\\\)?\\.)(?:${ESCAPE}|[^\\\\${URL_END}])+)`,
+  `(?<escape>${ESCAPE})`,
+].join('|'), 'gmi')
+// A link's text, where a URL stays as it is: a link holds no other link.
+const LINK_TEXT = /\[(?:\\[\s\S]|[^[\]\\])*\](?=[([])/g
+
+/** The text with those parts taken out (NUL, their number, NUL; a message holds no NUL), and what goes back for each. */
+function setApart(text: string, v2: boolean): { marked: string; kept: string[] } {
+  const source = text.replaceAll('\0', '')
+  const labels = [...source.matchAll(LINK_TEXT)].map((m) => [m.index, m.index + m[0].length])
+  const kept: string[] = []
+  const keep = (part: string) => `\0${kept.push(part) - 1}\0`
+  const unescaped = (code: string) => code.replace(/\\([\\`])/g, '$1')
+  const marked = source.replace(PARTS(v2), (...args) => {
+    const part = args[0] as string
+    const offset = args[args.length - 3] as number
+    const groups = args[args.length - 1] as Record<string, string | undefined>
+    // Read as it is by the rewrites too: they skip what a backslash escapes.
+    if (groups.escape) return part
+    // MarkdownV2 escapes ` and \ inside code, where Markdown shows the backslash.
+    if (v2 && groups.block && /\\[\\`]/.test(groups.lines!)) return keep(codeBlock(unescaped(groups.lines!), groups.language!).slice(1, -1))
+    if (v2 && groups.span && /\\[\\`]/.test(groups.inline!)) return keep(codeSpan(unescaped(groups.inline!)))
+    if (groups.url && !labels.some(([from, to]) => offset > from && offset < to)) {
+      const { link, rest } = linkUrl(part.match(new RegExp(`${ESCAPE}|[\\s\\S]`, 'g'))!)
+      return link ? keep(link) + rest : part
+    }
+    return keep(part)
+  })
+  return { marked, kept }
 }
 
 export function toMarkdown(text: string, parseMode: string | undefined): string {
   switch ((parseMode ?? '').toLowerCase()) {
-    case '': return escapeMarkdown(text)
+    case '': return literalText(text)
     case 'markdownv2': return telegramMarkdownToMarkdown(text, true)
     case 'markdown': return telegramMarkdownToMarkdown(text, false)
     case 'html': return htmlToMarkdown(text)

@@ -463,6 +463,34 @@ describe('formatting → Markdown', () => {
     }
     expect(() => toMarkdown('x', 'Textile')).toThrow(/unsupported parse_mode/)
   })
+
+  // A backslash added inside a URL or code is shown to the reader, and the link goes elsewhere.
+  it('adds no escape inside a bare URL', () => {
+    for (const mode of [undefined, 'HTML']) {
+      expect(toMarkdown('see https://e.x/a_b/c-d.html?q=[1]#f.', mode)).toBe('see <https://e.x/a_b/c-d.html?q=[1]#f>\\.')
+      expect(toMarkdown('(https://e.x/a_(b)) 看 https://e.x/c_d。', mode)).toBe('\\(<https://e.x/a_(b)>\\) 看 <https://e.x/c_d>。')
+      expect(toMarkdown('www.e.x/a_b!', mode)).toBe('[www\\.e\\.x/a\\_b](http://www.e.x/a_b)\\!')
+    }
+    expect(toMarkdown('https:// and www.', undefined)).toBe('https:// and www\\.')
+    // Inside a link's text nothing is linked again.
+    expect(toMarkdown('<a href="https://e.x/a_b">https://e.x/a_b</a>', 'HTML')).toBe('[https://e\\.x/a\\_b](https://e.x/a_b)')
+    expect(toMarkdown('[https://e\\.x/a\\_b](https://e.x/a_b)', 'MarkdownV2')).toBe('[https://e\\.x/a\\_b](https://e.x/a_b)')
+    // MarkdownV2 has a sender escape a URL's characters; the escaped full stop after it stays outside.
+    expect(toMarkdown('*at https://e\\.x/a\\_b\\.*', 'MarkdownV2')).toBe('**at <https://e.x/a_b>\\.**')
+    expect(toMarkdown('__https://e.x/a__b__', 'MarkdownV2')).toBe('<https://e.x/a__b>')
+    expect(toMarkdown('https://e.x/__init__.py?x=a*b*c', 'Markdown')).toBe('<https://e.x/__init__.py?x=a*b*c>')
+  })
+
+  it('leaves code as it was written', () => {
+    expect(toMarkdown('<code>__a__ *b* &lt;c&gt;</code> <code>a`b</code>', 'HTML')).toBe('`__a__ *b* <c>` ``a`b``')
+    expect(toMarkdown('<pre><code class="language-python">x_y = 1\n```</code></pre>', 'HTML'))
+      .toBe('\n````python\nx_y = 1\n```\n````\n')
+    expect(toMarkdown('`__a__ *b*` ```\n__c__ ||d||\n```', 'MarkdownV2')).toBe('`__a__ *b*` ```\n__c__ ||d||\n```')
+    // MarkdownV2 escapes ` and \ inside code.
+    expect(toMarkdown('`a\\`b\\\\c`', 'MarkdownV2')).toBe('``a`b\\c``')
+    expect(toMarkdown('```\na\\\\b\n```', 'MarkdownV2')).toBe('```\na\\b\n```')
+    expect(toMarkdown('`x*y*z` *bold*', 'Markdown')).toBe('`x*y*z` **bold**')
+  })
 })
 
 describe('Message objects', () => {
