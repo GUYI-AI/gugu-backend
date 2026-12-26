@@ -308,6 +308,7 @@ it('the release changes six functions and adds one; the rollback puts every func
     FROM pg_proc p WHERE p.prokind IN ('f','p') AND p.pronamespace IN (SELECT oid FROM pg_namespace WHERE nspname IN ('identity','chat','chat_private'))`)).rows.map(row => [row.fn, row.is]))
   await admin.query('BEGIN')
   try {
+    await rewindLaterReleases(admin, RELEASE)
     const after = await functions()
     await rewindLaterReleases(admin, { through: 'rollback-line-first-agent-lifecycle.sql' })
     const before = await functions()
