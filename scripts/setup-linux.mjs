@@ -110,7 +110,7 @@ if (!lstatSync(envFile).isFile()) throw new Error('Expected a regular stack .env
 chmodSync(envFile, 0o600)
 const settings = validateSettings(read(envFile))
 const inbox = settings.SMTP_HOST === 'gugu-inbox'
-const schemas = [...(settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean), ...apiSchemas, ...extension?.schemas ?? []]
+const schemas = [...(settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean), ...apiSchemas]
 // The upgrade test also bootstraps historical releases that predate the file service API.
 const documents = existsSync(path.join(source, 'supabase/migrations/20261220250000_files_api.sql'))
 // An older source has nowhere to declare the service. The next upgrade declares it.
@@ -162,6 +162,9 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
     if (missing) {
       throw new Error(missing + ' Nothing was changed. Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
     }
+    // Before the Compose file below stops naming them: whatever stops setup from here on, a service somebody creates again has its list.
+    const own = await connect()
+    try { await exposeSchemas(own.query, schemas) } finally { await own.db.end() }
   }
 }
 const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
@@ -328,8 +331,8 @@ try {
     console.log('Stopping the API, the functions and the document service until the installation is complete.')
     compose('stop', 'api-gw', 'functions', 'rest', 'gugu-files')
   }
-  // Before the releases: if one fails, a service somebody starts again still finds its list.
-  await exposeSchemas(query, schemas)
+  // An extension's schemas only now: while the old service runs, it must not be told of one that does not exist yet.
+  await exposeSchemas(query, [...schemas, ...extension?.schemas ?? []])
   if (!layered) await installFoundation(query, { searchPartitions: 1 })
   // Only the Auth table owner prepares the optional index. All application releases run as postgres.
   if (!(await authAuditIndexPresent(query))) run('docker', [...composeArgs,

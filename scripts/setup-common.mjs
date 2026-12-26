@@ -30,8 +30,8 @@ export async function exposeSchemas(query, schemas) {
   const [row] = await query(`SELECT substr(c, length('pgrst.db_schemas=') + 1) AS list FROM pg_db_role_setting s, unnest(s.setconfig) c
     WHERE s.setrole = 'authenticator'::regrole AND s.setdatabase = 0 AND c LIKE 'pgrst.db\\_schemas=%'`, true)
   const present = row ? row.list.split(',').map(s => s.trim()).filter(Boolean) : []
+  if (schemas.every(schema => present.includes(schema))) return
   const wanted = [...new Set([...present, ...schemas])]
-  if (wanted.length === present.length) return
   const [{ statement }] = await query("SELECT format('ALTER ROLE authenticator SET pgrst.db_schemas = %L', $1::text) AS statement", true, [wanted.join(',')])
   await query(statement)
 }

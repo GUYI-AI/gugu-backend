@@ -377,16 +377,20 @@ try {
   // Compose expands what follows a "$" in .env. The password the database got is the one without it.
   const password = readFileSync(envFile, 'utf8').match(/^POSTGRES_PASSWORD=.*$/m)[0]
   writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(password, () => password + '$GUGU_TEST_UNSET'))
-  // An upgrade that fails among its releases leaves the server as people use it, also for whoever then recreates its services.
+  const stops = (args, reason) => {
+    assert.throws(() => execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client, ...args], { cwd: root, stdio: 'pipe' }), reason)
+    run('docker', ['compose', 'up', '-d', '--wait', '--no-deps', '--force-recreate', 'rest'], stack)
+  }
+  // An upgrade that stops early, or fails among its releases, leaves the server as people use it, also for whoever then recreates its services.
+  stops(['--api-port', String(port + 2)], /--api-port differs/)
+  await verify(accounts[1])
   const last = releases.at(-3).version
   sql(`ALTER TABLE gugu_install.releases ADD CONSTRAINT test_stops_here CHECK (version <= '${last}' OR version='foundation-v1')`)
-  assert.throws(() => execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client], { cwd: root, stdio: 'pipe' }), /test_stops_here/)
+  stops([], /test_stops_here/)
   sql('ALTER TABLE gugu_install.releases DROP CONSTRAINT test_stops_here')
   assert.notEqual(ledger(), String(releases.length))
   await verify(accounts[1])
-  run('docker', ['compose', 'up', '-d', '--wait', '--no-deps', '--force-recreate', 'rest'], stack)
-  await verify(accounts[1])
-  console.log('An upgrade that failed half-way left the server in use.')
+  console.log('An upgrade that stopped twice left the server in use.')
   for (const next of ['upgrade','re-run']) {
     install(root)
     assert.equal(ledger(),String(releases.length))
