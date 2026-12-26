@@ -504,6 +504,15 @@ describe('formatting → Markdown', () => {
     expect(toMarkdown('[https://e.x/a](https://e.x/b)', undefined)).toBe('\\[<https://e.x/a>\\]\\(<https://e.x/b>\\)')
     expect(toMarkdown('\\\\[https://e\\.x/a\\_b](https://e.x/a_b)', 'MarkdownV2')).toBe('\\\\[https://e\\.x/a\\_b](https://e.x/a_b)')
   })
+
+  // A "<" that nothing closes is text; a message full of them is converted in one pass.
+  it('keeps unclosed tags as text, however many there are', () => {
+    expect(toMarkdown('<code>a</code> 1 < 2 <u', 'HTML')).toBe('`a` 1 \\< 2 \\<u')
+    const started = performance.now()
+    expect(toMarkdown('<a'.repeat(30_000), 'HTML')).toBe('\\<a'.repeat(30_000))
+    expect(toMarkdown(`<${'a'.repeat(60_000)}`, 'HTML')).toBe(`\\<${'a'.repeat(60_000)}`)
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
 })
 
 describe('Message objects', () => {
