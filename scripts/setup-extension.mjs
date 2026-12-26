@@ -17,7 +17,8 @@ import { pathToFileURL } from 'node:url'
  *                            source is not the one it was made for
  *   installed(query)         whether this database already has the layer. A layer creates the schema `billing`: that is how the
  *                            community installer knows it is there
- *   install(db, community, { publicUrl, settings })  brings the layer up to date. On a database that has it, that includes
+ *   install(db, community, { publicUrl, settings, log })  brings the layer up to date. `log` takes lines for whoever
+ *                            looks into a failure: they go to gugu-setup.log in the stack, not to the screen. On a database that has it, that includes
  *                            the community releases, in the order the two layers need; otherwise they are already in
  */
 export async function loadExtension(directory, source) {

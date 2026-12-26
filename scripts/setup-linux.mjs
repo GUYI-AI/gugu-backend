@@ -1,7 +1,7 @@
 // Run from a backend checkout, with a dedicated directory for the Supabase Docker stack.
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -121,6 +121,9 @@ if (extension) {
   if (!declares) throw new Error('This backend source is too old for an extension')
   await extension.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source })
 }
+const docker = (...args) => run('docker', args)
+const packaged = offlinePackage(source)
+await packaged?.load(docker)
 if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
   const reach = step => {
     try { return step() } catch (error) {
@@ -140,7 +143,11 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
   }
 }
 const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
-const overrides = `services:
+// On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
+// As long as Compose waits; a container that exits still ends the wait at once.
+const overrides = `x-patient: &patient
+  start_period: 240s
+services:
   studio:
     profiles: [dashboard]
   meta:
@@ -149,17 +156,21 @@ const overrides = `services:
     profiles: [pooler]
   db:
     container_name: !reset null
+    healthcheck: *patient
     ports: !override ["127.0.0.1::5432"]
   api-gw:
     container_name: !reset null
+    healthcheck: *patient
     ports: !override ["127.0.0.1:\${API_GW_HTTP_PORT:-8000}:8000"]
 ${documents ? `    volumes:
       - ./volumes/gugu-files/lds.template.yaml:/etc/envoy/lds.template.yaml:ro
       - ./volumes/gugu-files/cds.yaml:/etc/envoy/cds.yaml:ro
   gugu-files:
+    healthcheck: *patient
 ${files}
 ` : ''}  auth:
     container_name: !reset null
+    healthcheck: *patient
     environment:
       # A phone number always takes a text message code, whatever .env says. The template turns this off,
       # and existing installations still carry its setting.
@@ -173,16 +184,21 @@ ${files}
     volumes: ["./volumes/gugu-mail:/usr/share/nginx/html:ro"]
   rest:
     container_name: !reset null
+    healthcheck: *patient
     environment:
       PGRST_DB_SCHEMAS: ${JSON.stringify([...schemas].join(','))}
   realtime:
     container_name: !reset null
+    healthcheck: *patient
   storage:
     container_name: !reset null
+    healthcheck: *patient
   imgproxy:
     container_name: !reset null
+    healthcheck: *patient
   functions:
     container_name: !reset null
+    healthcheck: *patient
     environment:
       GUGU_PUBLIC_SUPABASE_URL: "\${SUPABASE_PUBLIC_URL}"
 ` + Object.entries(extension?.environment(settings) ?? {}).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (documents ? '      GUGU_FILES_URL: http://gugu-files:18320\n' : '') + (inbox ? `  gugu-inbox:
@@ -231,10 +247,7 @@ if (!existsSync(otp)) {
 if (!lstatSync(otp).isFile() || !(lstatSync(mail).mode & 0o001) || !(lstatSync(otp).mode & 0o004)) {
   throw Error('The mail container needs access to volumes/gugu-mail/otp.html. Restore the template and its directory permissions.')
 }
-const packaged = offlinePackage(source)
 if (packaged) {
-  const docker = (...args) => run('docker', args)
-  packaged.load(docker)
   packaged.fill(docker, { name: volumes['deno-cache'].name, project, image: services.functions.image })
 }
 console.log('Starting the Supabase services on loopback.')
@@ -306,7 +319,9 @@ try {
   const { applied, versions } = layered ? { applied: [], versions: [] } : await installReleases(query)
   if (extension) {
     console.log(`Installing ${extension.name}${layered ? ' and the backend releases' : ''}.`)
-    await extension.install(db, community, { publicUrl, settings })
+    const journal = path.join(stack, 'gugu-setup.log')
+    console.log('Its details go to ' + journal)
+    await extension.install(db, community, { publicUrl, settings, log: line => appendFileSync(journal, new Date().toISOString() + ' ' + line + '\n', { mode: 0o600 }) })
     await declareCapabilities(db, extension.capabilities)
   }
   if (documents) {

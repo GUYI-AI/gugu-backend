@@ -2,7 +2,9 @@
 // docs/self-hosting-linux.md, "Restore".
 import { chmodSync, existsSync, mkdirSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
+import { offlinePackage } from './offline-package.mjs'
 import { command, interruptible, outliveTerminal, tar, toolImage } from './setup-session.mjs'
 
 const { values } = parseArgs({ options: { 'stack-dir': { type: 'string' }, from: { type: 'string' } } })
@@ -20,6 +22,7 @@ if ((await docker('volume', 'ls', '-q')).split('\n').includes(volume) ||
   (await docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project)).trim()) {
   throw Error(`This machine already has containers or a volume of ${project}. Restore on another machine, or remove that installation first.`)
 }
+await offlinePackage(fileURLToPath(new URL('../', import.meta.url)))?.load(docker)
 const container = 'gugu-restore-' + process.pid
 const inside = (script, ...mounts) => docker('run', '--rm', '--name', container, '--network', 'none', '--user', '0', '--entrypoint', 'bash',
   '-v', partial + ':/backup/stack', ...mounts, image, '-ec', script)

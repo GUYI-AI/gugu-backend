@@ -1,9 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statfsSync } from 'node:fs'
 import path from 'node:path'
 
+/** GB: the images take 6.1. */
+const space = 8
+
 /**
- * @@@offline-package - scripts/package-linux.mjs puts this checkout beside the images and packages it needs. Setup takes
- * them from there, whatever is missing on the machine. In an ordinary checkout there is no such file and nothing happens.
+ * @@@offline-package - scripts/package-linux.mjs puts this checkout beside the images and packages it needs. Setup, backup and
+ * restore take them from there, whatever is missing on the machine. In an ordinary checkout there is no such file and nothing happens.
  */
 export function offlinePackage(root) {
   const at = path.join(root, '..'), manifest = path.join(at, 'gugu-package.json')
@@ -11,11 +14,17 @@ export function offlinePackage(root) {
   const { images } = JSON.parse(readFileSync(manifest, 'utf8'))
   return {
     /** The images, into the local Docker engine. */
-    load(docker) {
-      const here = new Set(docker('image', 'ls', '--format', '{{.Repository}}:{{.Tag}}').split('\n'))
+    async load(docker) {
+      const here = new Set((await docker('image', 'ls', '--format', '{{.Repository}}:{{.Tag}}')).split('\n'))
       if (images.every(image => here.has(image))) return
+      const engine = (await docker('info', '--format', '{{.DockerRootDir}}')).trim()
+      // An engine in a virtual machine keeps them where this one cannot look.
+      if (existsSync(engine)) {
+        const { bavail, bsize } = statfsSync(engine), free = bavail * bsize / 1e9
+        if (free < space) throw Error(`The images and a new server need ${space} GB, and ${engine} has ${free.toFixed(1)} GB free. Nothing was changed. Free some space, then run the same command again.`)
+      }
       console.log('Loading the images from the package. This takes a few minutes.')
-      docker('load', '-q', '-i', path.join(at, 'images.tar'))
+      await docker('load', '-q', '-i', path.join(at, 'images.tar'))
     },
     /** The functions' npm packages, into the volume their runtime reads. What is there already stays. */
     fill(docker, { name, project, image }) {

@@ -160,7 +160,39 @@ Then rerun setup, and:
 
 ## Connect from other devices
 
-Configure an [HTTPS reverse proxy](https://supabase.com/docs/guides/self-hosting/self-hosted-proxy-https) with WebSocket support to forward the public API to the loopback API port. Keep the other ports private. In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Keep Supabase's email rate limits appropriate for your provider.
+The API listens on `127.0.0.1:8000` of the server only (`API_GW_HTTP_PORT` in the stack's `.env`). Put an HTTPS reverse proxy on the same machine in front of it. With nginx, set the domain and the two certificate paths, then save this as `/etc/nginx/conf.d/gugu.conf`:
+
+```nginx
+map $http_upgrade $connection_upgrade {
+  default upgrade;
+  ''      '';
+}
+server {
+  listen 443 ssl;
+  server_name gugu.example.com;
+  ssl_certificate     /etc/nginx/certs/gugu.example.com.pem;  # with the intermediate certificates
+  ssl_certificate_key /etc/nginx/certs/gugu.example.com.key;
+
+  client_max_body_size 0;  # nginx refuses uploads above 1 MB otherwise
+  location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+  }
+}
+```
+
+Check and load it with `nginx -t && nginx -s reload`. Any other proxy works if it forwards WebSocket upgrades, does not limit the size of a request and does not close quiet connections early. Keep the other ports private.
+
+In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Some providers want an authorization code or app password in `SMTP_PASS` instead of the mailbox password. Keep Supabase's email rate limits appropriate for your provider.
 
 Rerun the installation command and rebuild the client with the updated public configuration. Only the public URL and public anonymous key are needed for API access. Keep server credentials on the host. The website, relay and server package site are separate optional client settings.
 
@@ -218,7 +250,7 @@ pnpm run package:linux --template ../supabase-source/docker --stack-dir ../gugu-
 
 Add `--extension <checkout>` if the server has one. The package holds nothing from the test server except the names of its images.
 
-The other machine needs Docker Engine, Docker Compose, Git, OpenSSL and about 6 GB of free disk space. Copy the `.tar` and `.tar.sha256` files there:
+The other machine needs Docker Engine, Docker Compose, Git, OpenSSL and at least 12 GB of free disk space: 3.5 GB for the package and its contents, 6.1 GB for the images, the rest for a new server. Messages and files come on top. Setup stops before it loads the images if less than 8 GB are left. Keep the unpacked directory: setup, backup and restore read from it. Copy the `.tar` and `.tar.sha256` files there:
 
 ```sh
 sha256sum -c gugu-linux-*.tar.sha256
@@ -230,7 +262,7 @@ cd backend
 pnpm run setup:linux --stack-dir ../../gugu-stack
 ```
 
-With an extension, add `--extension ../extension`. The first run then stops and lists the settings it needs. Fill them in `../../gugu-stack/.env` and run the same command again. Setup ends by starting every function once. If one does not start, it says which.
+With an extension, add `--extension ../extension`. The first run then stops and lists the settings it needs. Fill them in `../../gugu-stack/.env` and run the same command again. Setup ends by starting every function once. If one does not start, it says which. What an extension's installation reports beyond that is in `gugu-setup.log` in the stack directory.
 
 **Upgrade.** Unpack the new package beside the old one. From the directory that holds both:
 
