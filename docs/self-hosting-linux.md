@@ -230,7 +230,31 @@ cd backend
 pnpm run setup:linux --stack-dir ../../gugu-stack
 ```
 
-With an extension, add `--extension ../extension`. To upgrade, unpack the new package beside the old one, set `PATH` as above, back up, and run the same setup command from its `backend` directory. To restore on a new machine, unpack the package and run `restore:linux` from there, then setup.
+With an extension, add `--extension ../extension`. The first run then stops and lists the settings it needs. Fill them in `../../gugu-stack/.env` and run the same command again. Setup ends by starting every function once. If one does not start, it says which.
+
+**Upgrade.** Unpack the new package beside the old one. From the directory that holds both:
+
+```sh
+cd gugu-linux-NEW/
+export PATH="$PWD/tools/bin:$PATH"
+cd backend
+pnpm run backup:linux --stack-dir ../../gugu-stack --to ../../backups
+pnpm run setup:linux --stack-dir ../../gugu-stack
+```
+
+**Restore on a new machine.** Copy the package the server ran, or a newer one, and the backup there. Do not copy the template: the backup brings its own stack directory, and `gugu-stack` must not exist yet.
+
+```sh
+sha256sum -c gugu-linux-*.tar.sha256
+tar -xf gugu-linux-*.tar
+cd gugu-linux-*/
+export PATH="$PWD/tools/bin:$PATH"
+cd backend
+pnpm run restore:linux --from /path/to/backups/gugu-DATE.tar.gz --stack-dir ../../gugu-stack
+pnpm run setup:linux --stack-dir ../../gugu-stack
+```
+
+Add `--extension ../extension` to each setup command if the server has one. The server keeps its ports, address and keys. See [Restore](#restore) for the checks afterwards and for going back after a failed upgrade.
 
 ## Upgrade and verify
 
