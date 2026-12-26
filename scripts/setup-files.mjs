@@ -127,18 +127,5 @@ export async function configureFiles(db, stack, keys) {
   privateFile(path.join(dir, 'jwks'), keys, 0o400)
 }
 
-// Keep the original function rather than freezing the result of an operator's dynamic capability check.
-export async function offerFiles(db) {
-  await db.query(`DO $setup$
-  BEGIN
-    IF 'collab_files' = ANY(hooks.capabilities()) THEN RETURN; END IF;
-    IF to_regprocedure('hooks.capabilities_before_files()') IS NOT NULL THEN
-      RAISE EXCEPTION 'Document service capability hook changed. Preserve the existing hooks and add collab_files.';
-    END IF;
-    ALTER FUNCTION hooks.capabilities() RENAME TO capabilities_before_files;
-    CREATE FUNCTION hooks.capabilities() RETURNS text[]
-    LANGUAGE sql STABLE SET search_path = pg_catalog
-    AS $body$ SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') $body$;
-    REVOKE ALL ON FUNCTION hooks.capabilities() FROM PUBLIC, anon, authenticated, service_role;
-  END $setup$`)
-}
+// Clients open the document service once public.capabilities() names it.
+export const offerFiles = db => db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files') ON CONFLICT DO NOTHING")

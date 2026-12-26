@@ -205,14 +205,16 @@ try {
   appendFileSync(path.join(client,'.envs/local.env'), 'GUGU_SERVER_DOWNLOAD_BASE=https://packages.example.org/server\n')
   sql(`UPDATE chat.file_transfer_limits SET settings=(settings - 'sign_account_count') || '{"sign_group_count":87}' WHERE scope='global'`)
   appendFileSync(path.join(client,'.envs/local.env'), 'VITE_GUGU_FILES_URL=https://docs.example.org/files\n')
-  // The release installed first already offers documents. Take its wrapper off, so the operator's hook below is one that
-  // predates the document service and the upgrade has to wrap it.
-  sql('DROP FUNCTION hooks.capabilities(); ALTER FUNCTION hooks.capabilities_before_files() RENAME TO capabilities')
-  // The operator's hook predates the upgrade. A frozen copy of its result would lose later changes.
+  // An operator's own function, which can change its answer later. That release's own setup then renamed it and put a
+  // function in front that adds the document service. Today's setup, which ran here, does not: do it as that one did.
   sql(`CREATE OR REPLACE FUNCTION hooks.capabilities() RETURNS text[]
     LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
       SELECT ARRAY[coalesce(current_setting('gugu.test_extension', true), 'custom_extension')]::text[]
-    $$`)
+    $$;
+    ALTER FUNCTION hooks.capabilities() RENAME TO capabilities_before_files;
+    CREATE FUNCTION hooks.capabilities() RETURNS text[] LANGUAGE sql STABLE SET search_path = pg_catalog
+    AS $body$ SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') $body$;
+    REVOKE ALL ON FUNCTION hooks.capabilities() FROM PUBLIC, anon, authenticated, service_role`)
   for (const next of ['upgrade','re-run']) {
     install(root)
     assert.equal(ledger(),String(releases.length))
@@ -241,8 +243,10 @@ try {
     // Phone sign-in stays on as configured, with no SMS provider to deliver the code.
     await phoneSignUp(/Unable to get SMS provider/)
     assert.equal(config().VITE_GUGU_FILES_URL, 'https://docs.example.org/files')
-    assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT 'another_extension' = ANY(hooks.capabilities())"), 't')
-    assert.equal(sql("SELECT 'custom_extension' = ANY(hooks.capabilities())"), 't')
+    // The operator's function has its name back, alone, and its answer still changes with its setting.
+    assert.equal(sql("SELECT string_agg(proname, ',') FROM pg_proc WHERE pronamespace='hooks'::regnamespace AND proname LIKE 'capabilities%'"), 'capabilities')
+    assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "collab_files"]')
+    assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT public.capabilities()->>'capabilities'"), '["another_extension", "collab_files"]')
   }
 } finally {
   for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')
