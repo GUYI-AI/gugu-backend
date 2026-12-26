@@ -14,15 +14,17 @@ CREATE TABLE gugu_install.capabilities (
 REVOKE ALL ON gugu_install.capabilities FROM PUBLIC, anon, authenticated, service_role;
 
 DO $unwrap$
+DECLARE
+    wrapper text;
 BEGIN
     IF to_regprocedure('hooks.capabilities_before_files()') IS NULL THEN RETURN; END IF;
-    IF (SELECT prosrc FROM pg_proc WHERE oid = 'hooks.capabilities()'::regprocedure) LIKE '%hooks.capabilities_before_files()%' THEN
-        IF 'collab_files' = ANY (hooks.capabilities()) THEN
-            INSERT INTO gugu_install.capabilities (name) VALUES ('collab_files');
-        END IF;
+    SELECT prosrc INTO STRICT wrapper FROM pg_proc WHERE oid = 'hooks.capabilities()'::regprocedure;
+    -- Only setup's own text is taken off. People were told to edit this function, and names they added to it stay.
+    IF wrapper = $body$ SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') $body$ THEN
+        INSERT INTO gugu_install.capabilities (name) VALUES ('collab_files');
         DROP FUNCTION hooks.capabilities();
         ALTER FUNCTION hooks.capabilities_before_files() RENAME TO capabilities;
-    ELSE
+    ELSIF wrapper NOT ILIKE '%capabilities_before_files%' THEN
         -- An extension has replaced the wrapper since. Its answer stands and nothing calls the older function.
         DROP FUNCTION hooks.capabilities_before_files();
     END IF;
@@ -35,7 +37,8 @@ CREATE OR REPLACE FUNCTION public.capabilities() RETURNS jsonb
     SELECT jsonb_build_object(
         'release', (SELECT max(left(version, 14)) FROM gugu_install.releases WHERE version <> 'foundation-v1'),
         'capabilities', extension.names || ARRAY(
-            SELECT c.name FROM gugu_install.capabilities c WHERE c.name <> ALL (extension.names) ORDER BY c.position))
+            -- array_position, because the hook may answer NULL or name one: <> ALL would then drop every row.
+            SELECT c.name FROM gugu_install.capabilities c WHERE array_position(extension.names, c.name) IS NULL ORDER BY c.position))
     FROM (SELECT hooks.capabilities() AS names) extension
 $$;
 REVOKE ALL ON FUNCTION public.capabilities() FROM PUBLIC;

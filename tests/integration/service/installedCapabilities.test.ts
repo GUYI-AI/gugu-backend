@@ -99,6 +99,29 @@ it('keeps the function of an extension that has replaced the wrapper', async () 
   expect((await functions()).map(row => row.proname)).toEqual(['capabilities'])
 })
 
+it.each([
+  ['added a name', "SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') || ARRAY['mine']"],
+  ['calls the older function in another spelling', `SELECT HOOKS."capabilities_before_files"() || ARRAY['collab_files', 'mine']`],
+])('leaves a wrapper alone whose operator %s', async (_, body) => {
+  await before()
+  await hook("SELECT ARRAY['own']")
+  await wrap()
+  await hook(body)
+  const installed = await functions()
+  await release()
+  expect(await told()).toEqual(['own', 'collab_files', 'mine'])
+  expect(await functions()).toEqual(installed)
+})
+
+it.each([
+  ['nothing', 'SELECT NULL::text[]', []],
+  ['an empty name', "SELECT ARRAY['mine', NULL]::text[]", ['mine', null]],
+])('still names the declared services when the hook answers %s', async (_, body, own) => {
+  await hook(body)
+  await db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files')")
+  expect(await told()).toEqual([...own, 'collab_files'])
+})
+
 it('rolls back without clients losing documents, and not under an extension that declares its own', async () => {
   await db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files')")
   await before()
