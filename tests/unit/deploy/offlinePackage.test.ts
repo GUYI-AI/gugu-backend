@@ -17,5 +17,5 @@ it('loads the images only when one is missing', () => {
   offlinePackage(path.join(dir, 'backend'))!.load(docker('a/db:1\ngugu-files:2\nother:3\n'))
   expect(asked.map(args => args[0])).toEqual(['image'])
   offlinePackage(path.join(dir, 'backend'))!.load(docker('a/db:1\n'))
-  expect(asked.at(-1)).toEqual(['load', '-q', '-i', path.join(dir, 'images.tar.gz')])
+  expect(asked.at(-1)).toEqual(['load', '-q', '-i', path.join(dir, 'images.tar')])
 })

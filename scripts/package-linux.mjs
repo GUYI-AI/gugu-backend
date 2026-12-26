@@ -54,7 +54,7 @@ try {
   console.log("Fetching the functions' npm packages.")
   await denoCache(path.join(staging, 'deno-cache.tar.gz'))
   console.log(`Saving ${images.length} images.`)
-  await command('bash', ['-o', 'pipefail', '-c', 'docker save "${@:2}" | gzip -6 > "$1"', 'save', path.join(staging, 'images.tar.gz'), ...images])
+  await command('docker', ['save', '-o', path.join(staging, 'images.tar'), ...images])
   writeFileSync(path.join(staging, 'gugu-package.json'), JSON.stringify(manifest, null, 2) + '\n')
   writeFileSync(path.join(staging, 'README.txt'), 'Install, upgrade and restore: "Install without internet access" in backend/docs/self-hosting-linux.md\n')
   await command('tar', ['--owner=0', '--group=0', '-C', to, '-cf', file + '.part', name])

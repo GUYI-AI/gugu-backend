@@ -15,7 +15,7 @@ export function offlinePackage(root) {
       const here = new Set(docker('image', 'ls', '--format', '{{.Repository}}:{{.Tag}}').split('\n'))
       if (images.every(image => here.has(image))) return
       console.log('Loading the images from the package. This takes a few minutes.')
-      docker('load', '-q', '-i', path.join(at, 'images.tar.gz'))
+      docker('load', '-q', '-i', path.join(at, 'images.tar'))
     },
     /** The functions' npm packages, into the volume their runtime reads. What is there already stays. */
     fill(docker, { name, project, image }) {
