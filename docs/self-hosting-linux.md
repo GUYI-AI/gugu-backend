@@ -190,6 +190,8 @@ server {
 }
 ```
 
+The certificate must come from a public authority such as Let's Encrypt. Certificates of a company's own authority are not supported. A server that only the internal network can reach can have a public certificate too: request it with DNS validation.
+
 Check and load it with `nginx -t && nginx -s reload`. Any other proxy works if it forwards WebSocket upgrades, does not limit the size of a request and does not close quiet connections early. Keep the other ports private.
 
 In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Some providers want an authorization code or app password in `SMTP_PASS` instead of the mailbox password. Keep Supabase's email rate limits appropriate for your provider.
@@ -227,6 +229,8 @@ pnpm run setup:linux --stack-dir ../gugu-stack
 `restore:linux` needs a new directory and refuses a machine that still has containers or a volume of the same installation. Add to the last command the options the server was installed with, such as `--extension`. Afterwards sign in, read an old message and download an old file. If the address changed, update the URLs in `.env` before running setup. A backup made by root has to be restored by root, and one made by an ordinary user by an ordinary user. A restore that fails removes what it made.
 
 To go back after a failed upgrade, restore the backup taken before it. On the same machine, run `docker compose down` in the stack directory, rename that directory, remove the `<COMPOSE_PROJECT_NAME>_db-config` volume named in its `.env`, then restore into the original path and run setup from the previous source. The archive holds that volume too. Delete the renamed directory only after you have checked the restored server.
+
+Do not set up a new, empty server at an address that clients have already used: they keep the old server's public key, and every request is refused. Restore a backup, which keeps the keys, or use another address.
 
 ## Extensions
 
