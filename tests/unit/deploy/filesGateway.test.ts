@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parse, stringify } from 'yaml'
-import { filesGateway } from '../../../scripts/setup-files.mjs'
+import { filesGateway, filesImage } from '../../../scripts/setup-files.mjs'
 
 const policies = { 'envoy.filters.http.basic_auth': { disabled: true } }
 const existing = { name: 'functions-v1-all', match: { prefix: '/functions/v1/' }, route: { cluster: 'functions' },
@@ -30,10 +34,35 @@ describe('Linux setup document service', () => {
       .toEqual({ address: 'gugu-files', port_value: 18320 })
   })
 
+  it('serves an extension page at its exact path, before every other route', () => {
+    const [lds, cds] = filesGateway(listener([existing]), stringify(clusters), { '/team/page': 'page.html' }).map((text: string) => parse(text))
+    const [page, ...rest] = lds.resources[0].filter_chains[0].filters[0].typed_config.route_config.virtual_hosts[0].routes
+    expect(page.match).toEqual({ path: '/team/page' })
+    expect(page.route).toEqual({ cluster: 'gugu-pages', prefix_rewrite: '/page.html' })
+    expect(page.typed_per_filter_config).toEqual(policies)
+    expect(rest).toHaveLength(3)
+    expect(cds.resources.map((c: { name: string }) => c.name)).toEqual(['functions', 'gugu-files', 'gugu-pages'])
+    expect(cds.resources[2].load_assignment.endpoints[0].lb_endpoints[0].endpoint.address.socket_address)
+      .toEqual({ address: 'gugu-pages', port_value: 80 })
+  })
+
   it('refuses to take over an existing route or install on an unknown template', () => {
     for (const match of [{ path: '/files' }, { prefix: '/files/' }]) {
       expect(() => filesGateway(listener([existing, { match }]), stringify(clusters))).toThrow(/already routes/)
     }
     expect(() => filesGateway(listener([]), stringify(clusters))).toThrow(/functions route/)
+  })
+
+  it('names the image by what it is built from', () => {
+    const root = fileURLToPath(new URL('../../../', import.meta.url))
+    const copy = mkdtempSync(path.join(tmpdir(), 'files-image-'))
+    try {
+      for (const name of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'packages/files-core', 'services/files']) {
+        cpSync(path.join(root, name), path.join(copy, name), { recursive: true })
+      }
+      expect(filesImage(copy)).toBe(filesImage(root))
+      writeFileSync(path.join(copy, 'services/files/src/main.mjs'), '')
+      expect(filesImage(copy)).not.toBe(filesImage(root))
+    } finally { rmSync(copy, { recursive: true }) }
   })
 })

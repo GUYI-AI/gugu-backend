@@ -14,6 +14,8 @@
     "check:functions": "deno check supabase/functions/server-info/index.ts supabase/functions/server-login/index.ts supabase/functions/attachments/index.ts supabase/functions/group-webhook/index.ts supabase/functions/face/index.ts supabase/functions/account-deletion/index.ts supabase/functions/bot-api/index.ts",
     "setup": "node scripts/setup.mjs",
     "setup:linux": "node scripts/setup-linux.mjs",
+    "backup:linux": "node scripts/backup-linux.mjs",
+    "restore:linux": "node scripts/restore-linux.mjs",
     "test:db:start": "node scripts/test-db.mjs start",
     "test:db:stop": "node scripts/test-db.mjs stop",
     "test:installation": "node --test tests/installation/*.test.mjs"

@@ -57,7 +57,7 @@ pnpm run setup:linux --stack-dir ../gugu-stack --client-dir ../gugu
 
 The defaults are `127.0.0.1:8000` for the API and `127.0.0.1:8025` for the test inbox. To choose different free ports, append `--api-port 18000 --inbox-port 18025` on the first run. Later runs read the stack’s `.env`. The database gets a Docker-assigned loopback port. Studio, Meta and the connection pooler are disabled by default.
 
-Setup generates private settings, runs the application migrations as `postgres` and checks the API. Only the separate [Auth audit index preparation](auth-audit-retention.md) uses the platform owner's script. Back up the configuration, database and Storage together.
+Setup generates private settings, runs the application migrations as `postgres` and checks the API. Only the separate [Auth audit index preparation](auth-audit-retention.md) uses the platform owner's script. To back it up, see [Back up](#back-up).
 
 ## Check the installation
 
@@ -166,22 +166,55 @@ Rerun the installation command and rebuild the client with the updated public co
 
 ## Collaborative documents
 
-Linux setup builds the bundled document service with Docker. The first build needs network access to the pinned Node image and the package registry. It uses the same origin as the Supabase API. Forward WebSocket upgrades for `/files` and keep `/files/` available for HTTP reads. Both routes reach the container through Envoy. Its admin port stays internal. The original Envoy templates stay in place.
+Linux setup builds the bundled document service with Docker, once for each version of its source. The build needs network access to the pinned Node image and the package registry. It uses the same origin as the Supabase API. Forward WebSocket upgrades for `/files` and keep `/files/` available for HTTP reads. Both routes reach the container through Envoy. Its admin port stays internal. The original Envoy templates stay in place.
 
 Setup creates a limited login called `gugu_files_app` under the existing `gugu_files` role. Back up the private `volumes/gugu-files/private` directory with the stack. Its database connection file is reused, and the service key set is refreshed from the Edge configuration during setup. Rerun setup after a key rotation. Do not commit the stack directory, copy its contents into the client, or print its configuration.
 
 Check `docker compose ps gugu-files` and confirm that `capabilities()` includes `collab_files`. An anonymous WebSocket request to `/files` should return 401. A regular HTTP authorization header alone does not establish a document session. To check editing, open the same Markdown file from two signed-in clients, type on both and reopen it. For a custom setup, see [document service configuration](files-service.md). Supabase Cloud setup does not install a Docker service.
 
+## Back up
+
+From the backend checkout:
+
+```sh
+pnpm run backup:linux --stack-dir ../gugu-stack --to /path/to/backups
+```
+
+The command stops the services, writes one archive and starts them again. It goes on if your connection drops, and Ctrl-C starts the services too. The target needs as much free space as the server holds. To keep the database or files on another disk, mount it at `volumes/db/data` or `volumes/storage`: the command refuses a symbolic link there. The archive holds the whole stack directory (database, uploaded files, `.env`, document service login) and the Compose project's `db-config` volume. **Without that volume the secrets stored in the database cannot be decrypted**, so a copy of the directory alone is not a backup. The archive contains every key and message: keep it private and keep a copy on another machine.
+
+## Restore
+
+On the new machine, install the tools listed at the top and check out the backend source the server ran, or a newer one. Then:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run restore:linux --from /path/to/backups/gugu-DATE.tar.gz --stack-dir ../gugu-stack
+pnpm run setup:linux --stack-dir ../gugu-stack
+```
+
+`restore:linux` needs a new directory and refuses a machine that still has containers or a volume of the same installation. Add to the last command the options the server was installed with, such as `--extension`. Afterwards sign in, read an old message and download an old file. If the address changed, update the URLs in `.env` before running setup. A backup made by root has to be restored by root, and one made by an ordinary user by an ordinary user. A restore that fails removes what it made.
+
+To go back after a failed upgrade, restore the backup taken before it. On the same machine, run `docker compose down` in the stack directory, rename that directory, remove the `<COMPOSE_PROJECT_NAME>_db-config` volume named in its `.env`, then restore into the original path and run setup from the previous source. The archive holds that volume too. Delete the renamed directory only after you have checked the restored server.
+
+## Extensions
+
+`--extension <checkout>` installs a second layer together with the backend, such as one your vendor supplies. The same command upgrades both later: update the two checkouts to versions that belong together, back up, and repeat it with the option. Setup refuses to run without the option once the layer is in the database.
+
+With an extension, setup stops the API, the functions and the document service while it installs, and on a server that has accounts it first asks for a backup made in the last 24 hours. If the installation fails, the server stays down and setup says so. Correct the error and run the same command again.
+
+[`scripts/setup-extension.mjs`](../scripts/setup-extension.mjs) describes what an extension provides.
+
+## Limited network access
+
+Setup downloads only what the machine does not have. Each of these can be put in place beforehand:
+
+- **Container images.** An image that is already in the local Docker engine is used without contacting a registry. That includes the document service, whose image is otherwise built here: its name, `gugu-files:<hash>` in `docker-compose.gugu.yml`, depends only on the source.
+- **Packages of the Edge Functions.** The function runtime downloads them from the npm registry at first use and keeps them in the Compose project's `deno-cache` volume. A server that cannot reach the registry needs this volume filled from another installation of the same version.
+
 ## Upgrade and verify
 
-For a local Docker installation, schedule downtime and take a [cold backup](https://www.postgresql.org/docs/17/backup-file.html) before upgrading.
-
-1. From the original stack directory, run [`docker compose stop`](https://docs.docker.com/reference/cli/docker/compose/stop/) and check `docker compose ps --all`. Confirm the database and all writers have stopped cleanly.
-2. Back up the entire stack directory including hidden files, `.env`, `volumes/db/data`, `volumes/storage` and `volumes/gugu-files/private`. Include the Compose project’s `db-config` volume. Keep ownership and permissions intact and store the backup privately outside the stack.
-3. Verify the backup in isolation. If backup or verification fails, stop the upgrade and use `docker compose start` to resume the previous installation.
-
-Return to the backend checkout. Update the source, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command checks the migration ledger, applies missing releases and refreshes the deployed Edge Functions. Setup manages the six Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
+Schedule downtime and take a [backup](#back-up) first. Then update the source in the backend checkout, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command checks the migration ledger, applies missing releases and refreshes the deployed Edge Functions. Setup manages the Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
 
 Check service health with `docker compose ps` in the stack directory. A repeat installation with no new releases should report zero applied. Sign in and confirm the previous messages and file downloads still work. If setup stops, fix the reported error and rerun it. Preserve the database, keys and release ledger. Upgrading Supabase itself is a separate [upstream operation](https://supabase.com/docs/guides/self-hosting/updating).
 
-The repository's Linux upgrade check installs an earlier release, signs in two test users, sends a message and a file, changes one transfer limit, upgrades and reruns setup. It checks the original reader session, message text, file bytes, custom settings, service role, capability list and document WebSocket after each run. The check uses `--source-dir` to select a trusted checkout for the initial installation. This option executes the selected checkout’s installer code and deploys its functions.
+The repository's Linux upgrade check installs an earlier release, signs in two test users, sends a message and a file, changes one transfer limit, upgrades and reruns setup. It then installs a sample extension, interrupts that installation once, and restores a backup into a new directory. It checks the original reader session, message text, file bytes, custom settings, service role, capability list and document WebSocket after each run. The check uses `--source-dir` to select a trusted checkout for the initial installation. This option executes the selected checkout’s installer code and deploys its functions.

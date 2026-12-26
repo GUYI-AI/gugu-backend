@@ -96,7 +96,8 @@ export async function installFoundation(query, { searchPartitions = 8 } = {}) {
   if (!state || Number(state.version) < 170000) throw new Error('Gugu foundation requires PostgreSQL 17 or newer')
   if (!state.has_platform) throw new Error('Initialize Supabase Auth, Storage and Realtime before installing the foundation')
   if (state.has_ledger) {
-    if (!state.has_identity || state.has_billing) throw new Error('This is not a standalone community foundation')
+    if (state.has_billing) throw new Error('This database has an extension installed. Run setup with --extension <its checkout>')
+    if (!state.has_identity) throw new Error('This is not a standalone community foundation')
     const recorded = async () => {
       const rows = await query("SELECT digest FROM gugu_install.releases WHERE version='foundation-v1'", true)
       return rows.length === 1 ? rows[0].digest : null
