@@ -360,6 +360,13 @@ const response = await fetch('http://127.0.0.1:' + apiPort + '/rest/v1/rpc/capab
 if (!response.ok) throw new Error('Backend capabilities check failed with HTTP ' + response.status)
 const result = await response.json()
 if (declares && !result.capabilities?.includes('collab_files')) throw Error('Missing collab_files after setup')
+// The runtime loads a function, and its npm packages, on the first request. Without them the server looks installed and sends no mail or file.
+const silent = []
+for (const name of [...edgeFunctions, ...extension?.functions.names ?? []]) {
+  const answer = await fetch('http://127.0.0.1:' + apiPort + '/functions/v1/' + name, { headers: { apikey: functions.SUPABASE_ANON_KEY }, signal: AbortSignal.timeout(150000) })
+  if ((await answer.text()).includes('BOOT_ERROR')) silent.push(name)
+}
+if (silent.length) throw Error(`The server is up, but these functions do not start: ${silent.join(', ')}. They need their npm packages from registry.npmjs.org once. Run docker compose logs functions in the stack directory for the reason, then run setup again.`)
 writeClientConfig(clientDir, publicUrl, functions.SUPABASE_ANON_KEY)
 console.log(`Gugu backend installed. Verified the local API at http://127.0.0.1:${apiPort}.`)
 console.log(inbox ? `Sign-in codes go to the local test inbox at http://127.0.0.1:${inboxPort}. Keep it private.`

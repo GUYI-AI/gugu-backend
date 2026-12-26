@@ -26,7 +26,8 @@ const images = [...new Set((await command('docker', [...compose, 'config', '--im
 if (!images.includes(filesImage(root))) throw Error('The test server was installed from another backend source. Run setup:linux on it from this one first.')
 // The same question the customer's setup will ask: do these two sources belong together?
 const settings = parseEnv(readFileSync(path.join(stack, '.env'), 'utf8'))
-await (await loadExtension(values.extension, root))?.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source: root })
+const extension = await loadExtension(values.extension, root)
+await extension?.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source: root })
 
 const commit = async checkout => {
   if ((await command('git', ['status', '--porcelain'], { cwd: checkout })).trim()) throw Error(checkout + ' has uncommitted changes')
@@ -74,31 +75,62 @@ for await (const chunk of createReadStream(file)) hash.update(chunk)
 writeFileSync(file + '.sha256', `${hash.digest('hex')}  ${path.basename(file)}\n`)
 console.log('Package: ' + file)
 
-/** What the functions import from npm and JSR, fetched by the runtime that will run them, in the layout it reads. */
+/**
+ * What the functions load from npm and JSR, fetched by the runtime that will run them. Each function is started as a server
+ * starts it, because the runtime also asks for packages no source names. Then all of them start again without a network.
+ */
 async function denoCache(target) {
-  const wanted = new Set()
-  for (const directory of [path.join(template, 'volumes/functions'), ...Object.values(sources).map(source => path.join(source, 'supabase/functions'))]) {
-    for (const entry of readdirSync(directory, { recursive: true })) {
-      if (!/\.(ts|js|mjs)$/.test(entry)) continue
-      for (const [, name] of readFileSync(path.join(directory, entry), 'utf8').matchAll(/(?:from|import)\s*\(?\s*['"]((?:npm|jsr|https):[^'"]+)['"]/g)) wanted.add(name)
-    }
+  const work = path.join(staging, 'fetch'), functions = path.join(work, 'functions')
+  cpSync(path.join(template, 'volumes/functions'), functions, { recursive: true })
+  cpSync(path.join(root, 'supabase/functions'), functions, { recursive: true })
+  for (const name of extension ? [...extension.functions.names, '_shared'] : []) {
+    const from = path.join(extension.functions.directory, name)
+    if (existsSync(from)) cpSync(from, path.join(functions, name), { recursive: true })
   }
-  const work = path.join(staging, 'fetch'), volume = 'gugu-package-' + process.pid, image = toolImage(composeFile)
-  mkdirSync(path.join(work, 'main'), { recursive: true })
-  writeFileSync(path.join(work, 'main/index.ts'), `const names = [${[...wanted].map(name => `() => import(${JSON.stringify(name)})`).join(', ')}]
-    let answer = Promise.all(names.map(load => load())).then(() => 'fetched', error => String(error))
+  // An import() inside a function runs too late for its start to fetch it.
+  const wanted = new Set()
+  for (const entry of readdirSync(functions, { recursive: true })) {
+    if (!/\.(ts|js|mjs)$/.test(entry)) continue
+    for (const [, name] of readFileSync(path.join(functions, entry), 'utf8').matchAll(/(?:from|import)\s*\(?\s*['"]((?:npm|jsr|https):[^'"]+)['"]/g)) wanted.add(name)
+  }
+  for (const name of ['main', 'gugu-packages']) mkdirSync(path.join(functions, name), { recursive: true })
+  writeFileSync(path.join(functions, 'gugu-packages/index.ts'), `const names = [${[...wanted].map(name => `() => import(${JSON.stringify(name)})`).join(', ')}]
+    Deno.serve(async () => { await Promise.all(names.map(load => load())); return new Response('fetched') })`)
+  const names = readdirSync(functions).filter(name => name !== 'main' && existsSync(path.join(functions, name, 'index.ts')))
+  writeFileSync(path.join(functions, 'main/index.ts'), `const envVars = [['SUPABASE_URL', 'http://127.0.0.1'], ['SUPABASE_ANON_KEY', 'none'], ['SUPABASE_SERVICE_ROLE_KEY', 'none']]
+    const start = async name => {
+      try {
+        const worker = await EdgeRuntime.userWorkers.create({ servicePath: '/home/deno/functions/' + name, memoryLimitMb: 256, workerTimeoutMs: 100000,
+          noModuleCache: false, importMapPath: '/home/deno/functions/deno.jsonc', envVars })
+        const answer = await worker.fetch(new Request('http://127.0.0.1/' + name))
+        const text = await answer.text()
+        return name === 'gugu-packages' && text !== 'fetched' ? 'not fetched: ' + text : ''
+      } catch (error) { return String(error) }
+    }
+    const answer = (async () => { const said = {}; for (const name of ${JSON.stringify(names)}) said[name] = await start(name); return JSON.stringify(said) })()
     Deno.serve(async () => new Response(await answer))`)
-  try {
-    await command('docker', ['run', '-d', '--name', volume, '-v', work + ':/home/deno/functions:ro', '-v', volume + ':/root/.cache/deno', image, 'start', '--main-service', '/home/deno/functions/main'])
+
+  const volume = 'gugu-package-' + process.pid, image = toolImage(composeFile)
+  /** Starts every function and returns what kept each from answering; '' if nothing did. */
+  const startAll = async network => {
+    await command('docker', ['run', '-d', '--name', volume, '--network', network, '-v', functions + ':/home/deno/functions:ro', '-v', volume + ':/root/.cache/deno', image, 'start', '--main-service', '/home/deno/functions/main'])
     let said
     for (let n = 0; n < 60 && !said; n++) {
       await new Promise(resolve => setTimeout(resolve, 2000))
       // From inside: the container needs no published port.
-      said = (await command('docker', ['exec', volume, 'bash', '-c', "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET / HTTP/1.0\\r\\nHost: x\\r\\n\\r\\n' >&3 && timeout 100 cat <&3"]).catch(() => '')).split('\r\n\r\n')[1]
+      said = (await command('docker', ['exec', volume, 'bash', '-c', "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET / HTTP/1.0\\r\\nHost: x\\r\\n\\r\\n' >&3 && timeout 200 cat <&3"]).catch(() => '')).split('\r\n\r\n')[1]
     }
-    if (!said?.includes('fetched')) throw Error('The functions\' packages could not be fetched: ' + (said ?? 'the runtime gave no answer'))
-    console.log('  ' + [...wanted].sort().join('\n  '))
-    await command('docker', ['stop', volume])
+    await command('docker', ['rm', '-f', volume])
+    if (!said) throw Error('The function runtime gave no answer')
+    return JSON.parse(said)
+  }
+  try {
+    const online = await startAll('bridge'), offline = await startAll('none')
+    // Some functions refuse to start without this server's settings. That is the same with and without a network.
+    const failed = names.filter(name => /create the graph|not fetched/.test(online[name]) || offline[name] && !online[name] || /create the graph|not fetched/.test(offline[name]))
+    if (failed.length) throw Error('These functions would not start without a network:\n' + failed.map(name => `  ${name}: ${offline[name] || online[name]}`).join('\n'))
+    console.log(`  ${names.length - 1} functions start without a network.`)
+    for (const name of names) if (offline[name]) console.log(`  ${name} needs a server's settings: ${offline[name].slice(0, 200)}`)
     await command('bash', ['-o', 'pipefail', '-c', 'docker run --rm --network none --entrypoint tar -v "$1":/cache:ro "$2" -C /cache -czf - . > "$3"', 'cache', volume, image, target])
   } finally {
     await command('docker', ['rm', '-f', volume]).catch(() => {})
