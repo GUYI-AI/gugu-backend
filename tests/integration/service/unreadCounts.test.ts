@@ -1,4 +1,4 @@
-// 20261226177300_unread_counts: the number of unread messages behind a conversation's row. It counts what my_list's
+// 20261226177800_unread_counts: the number of unread messages behind a conversation's row. It counts what my_list's
 // first_unread starts from, for my own seats only. Every case rolls back.
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
 import { rewindLaterReleases } from '../../support/opsRollback'
 import { releases } from '../../../scripts/foundation.mjs'
 
-const RELEASE = '20261226177300_unread_counts'
+const RELEASE = '20261226177800_unread_counts'
 let db: pg.Client
 beforeAll(async () => {
   const url = new URL(process.env.GUGU_INTEGRATION_DATABASE_URL ?? '')
@@ -90,14 +90,48 @@ it('counts what arrived in the main line after my read position and that I can s
   expect((await listRow(me!, g)).first_unread).toMatchObject({ message_id: first })
 })
 
-it('stops at 1000', async () => {
+// The list looks for a first unread only after another's public message or a call; the number goes by the same rule.
+it('has no number for a whisper I only see as its agent\'s owner, until the list has an unread too', async () => {
+  const [me, b, agent] = await people(3)
+  await db.query("UPDATE identity.users SET type='agent', owner_user_id=$1 WHERE id=$2", [me, agent])
+  const g = await group([me!, b!, agent!])
+  const seen = await send(g, b!)
+  await read(g, me!, seen)
+  const whisper = await send(g, agent!, { whisper: true, to: [b!] })
+  expect((await listRow(me!, g)).first_unread).toBeFalsy()
+  expect(await counts(me!, [g])).toEqual({ [g]: 0 })
+  // Both then start at the whisper.
+  await send(g, b!)
+  expect((await listRow(me!, g)).first_unread).toMatchObject({ message_id: whisper })
+  expect(await counts(me!, [g])).toEqual({ [g]: 2 })
+})
+
+it('counts a whisper to me that is the only new message', async () => {
   const [me, b] = await people(2)
   const g = await group([me!, b!])
-  for (let i = 0; i < 999; i++) await send(g, b!)
+  const whisper = await send(g, b!, { whisper: true, to: [me!] })
+  expect((await listRow(me!, g)).first_unread).toMatchObject({ message_id: whisper })
+  expect(await counts(me!, [g])).toEqual({ [g]: 1 })
+})
+
+it('stops at 1000 sends, files sent together counting as one', async () => {
+  const [me, b] = await people(2)
+  const g = await group([me!, b!])
+  // n sends of two files each.
+  const pairs = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      const together = randomUUID()
+      await send(g, b!, { together })
+      await send(g, b!, { together })
+    }
+  }
+  await pairs(600)
+  expect(await counts(me!, [g])).toEqual({ [g]: 600 })                    // 1200 rows
+  for (let i = 0; i < 399; i++) await send(g, b!)
   expect(await counts(me!, [g])).toEqual({ [g]: 999 })
-  for (let i = 0; i < 3; i++) await send(g, b!)
+  await pairs(3)
   expect(await counts(me!, [g])).toEqual({ [g]: 1000 })
-}, 60_000)
+}, 120_000)
 
 it('answers for my own seats only', async () => {
   const [me, b, outsider] = await people(3)
@@ -118,14 +152,14 @@ it('refuses a caller who is not signed in or not live, and a call without a shor
   await refused(() => as(me!, 'SELECT * FROM chat.unread_counts(NULL)'), '22023')
   await refused(async () => { await db.query('SET LOCAL ROLE anon'); await db.query("SELECT * FROM chat.unread_counts(ARRAY['x'])") }, '42501')
   // The shared rule takes any viewer, so no client may call it.
-  await refused(() => as(me!, "SELECT * FROM chat_private.unread_messages('x', 'y', 0)"), '42501')
+  await refused(() => as(me!, "SELECT * FROM chat_private.unread_messages('x', 'y', 0, NULL, 1)"), '42501')
   await db.query('UPDATE identity.users SET removed_at=now() WHERE id=$1', [me])
   await refused(() => counts(me!, []), '42501')
 })
 
 it('inlines the shared rule into the reads that use it', async () => {
   const { rows } = await db.query(`EXPLAIN (VERBOSE, COSTS OFF)
-    SELECT m.id FROM chat_private.unread_messages('x', 'y', 0) m ORDER BY m.seq LIMIT 1`)
+    SELECT m.id FROM chat_private.unread_messages('x', 'y', 0, NULL, 1) m ORDER BY m.seq LIMIT 1`)
   // A call left in the plan is a function that was not inlined.
   expect(rows.map(r => r['QUERY PLAN']).join('\n')).not.toMatch(/unread_messages/)
 })

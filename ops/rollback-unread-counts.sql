@@ -1,13 +1,13 @@
--- Rollback of 20261226177300_unread_counts.sql: unread_counts goes, and the list states what is unread by itself again.
+-- Rollback of 20261226177800_unread_counts.sql: unread_counts goes, and the list states what is unread by itself again.
 -- Clients that ask for a number get "function not found" and keep their unread dot.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261226177300_unread_counts')
-       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261226177300_unread_counts') THEN
-        RAISE EXCEPTION '20261226177300_unread_counts rollback requires its release and no later release';
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261226177800_unread_counts')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261226177800_unread_counts') THEN
+        RAISE EXCEPTION '20261226177800_unread_counts rollback requires its release and no later release';
     END IF;
 END $order$;
 
@@ -52,8 +52,8 @@ CREATE OR REPLACE FUNCTION chat_private.list_details_of(p_viewer text, p_chat_id
       ) last_m ON true
 $$;
 
-DROP FUNCTION chat_private.unread_messages(text, text, bigint);
+DROP FUNCTION chat_private.unread_messages(text, text, bigint, chat_private.list_heads, bigint);
 
-DELETE FROM gugu_install.releases WHERE version = '20261226177300_unread_counts';
+DELETE FROM gugu_install.releases WHERE version = '20261226177800_unread_counts';
 NOTIFY pgrst, 'reload schema';
 COMMIT;
