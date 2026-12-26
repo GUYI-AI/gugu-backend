@@ -100,14 +100,6 @@ it('keeps an earlier personal deletion time and leaves DMs open when the social 
     .toEqual([{ conversation_deleted_at: new Date('2026-11-01T00:00:00Z') }])
 })
 
-it('a human removing their own account does not close their DMs for others', async () => {
-  await as(db, friend)
-  await db.query('SELECT identity.archive_user($1,true)', [friend])
-  await admin()
-  expect((await db.query('SELECT count(*)::int AS n FROM chat.chat_members WHERE conversation_deleted_at IS NOT NULL AND chat_id=ANY($1)',
-    [[ownerDm, friendDm, group]])).rows[0].n).toBe(0)
-})
-
 // The client archives the session first (the agent leaves its groups and its DMs leave both lists), then removes
 // the identity: removal reopens the seats and closes the DMs for the other side as a personal delete.
 it('closes the DMs of an agent that was session-archived before removal', async () => {

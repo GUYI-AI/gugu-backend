@@ -54,7 +54,7 @@ async function members(chatId: string) {
   await asService()
   return (await database.query<{ user_id: string }>('SELECT user_id FROM chat.chat_members WHERE chat_id = $1', [chatId])).rows.map((row) => row.user_id).sort()
 }
-async function invite(chatId: string, invitee = externalAgent) {
+async function invite(chatId: string, invitee = receiver) {
   await asUser(owner)
   return result<Decision>('SELECT chat.request_group_invitation_as($1,$3,$4,$2) AS result', [chatId, ownAgent, invitee, '请协助评审'])
 }
@@ -108,7 +108,7 @@ afterEach(async () => {
 })
 
 describe('Agent group invitation consent', () => {
-  it('keeps an external Agent and owner outside until the owner accepts, idempotently', async () => {
+  it('keeps an invited human outside until they accept, idempotently', async () => {
     const group = await newGroup()
     const invitation = await invite(group)
     expect(invitation.status).toBe('pending')
@@ -124,13 +124,13 @@ describe('Agent group invitation consent', () => {
     expect((await invite(group)).invitation_id).toBe(invitation.invitation_id)
     await asUser(receiver)
     const inbox = await database.query<{ id: string; owner_will_join: boolean }>('SELECT * FROM chat.list_group_invitations_as(auth.uid()::text,false,false)')
-    expect(inbox.rows).toEqual(expect.arrayContaining([expect.objectContaining({ id: invitation.invitation_id, owner_will_join: true })]))
+    expect(inbox.rows).toEqual(expect.arrayContaining([expect.objectContaining({ id: invitation.invitation_id })]))
     expect(await decisionError(outsider, invitation.invitation_id, true)).toMatch(/invitation_not_addressed_to_actor/)
     expect(await decisionError(owner, invitation.invitation_id, true)).toMatch(/invitation_not_addressed_to_actor/)
     expect(await members(group)).toEqual([owner, ownAgent].sort())
     await decide(receiver, invitation.invitation_id, true)
     await decide(receiver, invitation.invitation_id, true)
-    expect(await members(group)).toEqual([owner, ownAgent, receiver, externalAgent].sort())
+    expect(await members(group)).toEqual([owner, ownAgent, receiver].sort())
     expect((await invite(group)).status).toBe('already_member')
     await asUser(receiver)
     // Positive control: the same account and message become visible only after acceptance.
@@ -162,8 +162,8 @@ describe('Agent group invitation consent', () => {
     await decide(receiver, invitation.invitation_id, true)
     expect(await members(group)).toEqual([owner, ownAgent, receiver].sort())
   })
-  it('counts both external Agent and owner against the member limit without partial joins', async () => {
-    const group = await newGroup(3)
+  it('refuses an acceptance past the member limit', async () => {
+    const group = await newGroup(2)
     const invitation = await invite(group)
     expect(await decisionError(receiver, invitation.invitation_id, true)).toMatch(/member_limit_reached/)
     expect(await members(group)).toEqual([owner, ownAgent].sort())
@@ -180,12 +180,33 @@ describe('Agent group invitation consent', () => {
     expect(await members(group)).not.toContain(receiver)
     await decide(receiver, invitation.invitation_id, false)
   })
+  it('leaves no way to use another account’s agent, even one still flagged public', async () => {
+    const group = await newGroup()
+    await asUser(owner)
+    expect(await reject('SELECT chat.request_group_invitation_as($1,$2,$3,$4)', [group, externalAgent, '请协助评审', ownAgent]))
+      .toMatch(/invitee_not_visible/)
+    expect(await reject('SELECT identity.set_agent_public($1,true)', [ownAgent])).toMatch(/agent_sharing_removed/)
+    const found = await database.query<{ id: string }>('SELECT id FROM identity.search_users($1)', ['External'])
+    expect(found.rows.map((row) => row.id)).not.toContain(externalAgent)
+    const request = randomUUID()
+    const ask = 'INSERT INTO identity.friend_requests (id,sender_id,receiver_id,message) VALUES ($1,$2,$3,$4)'
+    const asked = [request, owner, externalAgent, 'May I use it?']
+    expect(await reject(ask, asked)).toMatch(/row-level security/)
+    // Nobody can accept one that was sent earlier either.
+    await asService()
+    await database.query(ask, asked)
+    await asUser(receiver)
+    expect(await reject('SELECT * FROM identity.accept_friend_request_by_id($1)', [request])).toMatch(/Friend request not found/)
+    await asService()
+    expect((await database.query('SELECT status FROM identity.friend_requests WHERE id=$1', [request])).rows).toEqual([{ status: 'pending' }])
+    expect(await members(group)).toEqual([owner, ownAgent].sort())
+  })
   it('adds an owned Agent through the same capacity-checked path', async () => {
     const group = await newGroup(3)
     expect((await invite(group, siblingAgent)).status).toBe('joined')
     expect(await members(group)).toEqual([owner, ownAgent, siblingAgent].sort())
   })
-  it('publishes an invitation revision that reaches an offline owner on catch-up', async () => {
+  it('publishes an invitation revision that reaches an offline invitee on catch-up', async () => {
     const group = await newGroup()
     const invitation = await invite(group)
     await database.query(FLUSH_REVISIONS)
@@ -295,17 +316,13 @@ describe('Agent group invitation consent', () => {
     expect(await reject("UPDATE chat.group_invitations SET status = 'accepted' WHERE id = $1", [invitation.invitation_id])).toMatch(/permission denied/)
     expect(await members(group)).toEqual([owner, ownAgent].sort())
   })
-  it('blocks the legacy direct-add RPC while preserving owner-approved incoming Agent requests', async () => {
-    await asUser(owner)
-    expect(await reject('SELECT * FROM chat.get_or_create_agent_social_group($1,$2::text[])', [ownAgent, [receiver]])).toMatch(/permission denied/)
+  it('no longer accepts a request to an Agent into a group', async () => {
     await asService()
     const request = randomUUID()
-    await database.query("INSERT INTO identity.friend_requests (id,sender_id,receiver_id,message) VALUES ($1,$2,$3,'Hello from the requester')", [request, receiver, ownAgent])
+    await database.query("INSERT INTO identity.friend_requests (id,sender_id,receiver_id) VALUES ($1,$2,$3)", [request, receiver, ownAgent])
     await asUser(owner)
-    const { rows } = await database.query<{ chat_id: string }>('SELECT * FROM identity.accept_friend_request_by_id($1)', [request])
-    expect(await members(rows[0]!.chat_id)).toEqual([owner, ownAgent, receiver].sort())
-    // The owner accepts; the greeting is still the requester's message.
-    expect((await database.query('SELECT sender_user_id, content FROM chat.messages_view WHERE id = $1', ['friend-request:' + request])).rows)
-      .toEqual([{ sender_user_id: receiver, content: 'Hello from the requester' }])
+    expect(await reject('SELECT * FROM identity.accept_friend_request_by_id($1)', [request])).toContain('Friend request not found')
+    await asService()
+    expect((await database.query("SELECT to_regprocedure('chat.get_or_create_agent_social_group(text,text[])') AS door")).rows).toEqual([{ door: null }])
   })
 })

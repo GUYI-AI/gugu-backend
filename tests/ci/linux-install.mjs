@@ -1,8 +1,9 @@
 // A disposable copy of the upstream Docker directory and a separate checkout of the release to upgrade from.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnv } from 'node:util'
@@ -12,20 +13,45 @@ import { releases } from '../../scripts/foundation.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const first = path.resolve(process.argv[2])
-const stack = path.resolve(process.argv[3])
+let stack = path.resolve(process.argv[3])
 const port = Number(process.env.GUGU_TEST_API_PORT || 54551)
 const origin = 'http://127.0.0.1:' + port
 const inbox = 'http://127.0.0.1:' + (port + 1)
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim()
 assert.equal(run('git', ['rev-parse','HEAD'], first), '6ac6d2ab9f2a3703c2991a4cd734d87075e49a07')
 assert.ok(!existsSync(path.join(stack, '.env')), 'Use a new, empty stack')
-const client = mkdtempSync(path.join(stack, 'test-client-'))
+let client = mkdtempSync(path.join(stack, 'test-client-'))
 writeFileSync(path.join(client, 'package.json'), '{"name":"gugu"}')
 const sql = query => run('docker', ['compose','exec','-T','db','psql','-X','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres','-Atq','-c',query], stack)
 const ledger = () => sql("SELECT count(*) FROM gugu_install.releases WHERE version<>'foundation-v1'")
-const install = source => execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack,
-  '--client-dir', client, '--source-dir', source, '--api-port', String(port), '--inbox-port', String(port + 1)],
-  { cwd: root, stdio: 'inherit' })
+function install(source) {
+  try {
+    execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack,
+      '--client-dir', client, '--source-dir', source, '--api-port', String(port), '--inbox-port', String(port + 1)],
+      { cwd: root, stdio: 'inherit' })
+  } catch (error) {
+    reportPulls()
+    throw error
+  }
+}
+// Setup withholds Docker's output, which can quote the stack's settings. After a failure, pull each image the host
+// still lacks by name: `docker pull` reads no .env, so its message is safe in a public log.
+function reportPulls() {
+  let images
+  try {
+    const { services } = JSON.parse(run('docker', ['compose','config','--format','json'], stack))
+    images = [...new Set(Object.values(services).filter(service => service.image && !service.build).map(service => service.image))]
+  } catch {
+    // Compose's own error can quote settings too.
+    return console.log('Image check: could not read the Compose configuration.')
+  }
+  const missing = images.filter(image => spawnSync('docker', ['image','inspect',image], {stdio:'ignore'}).status !== 0)
+  console.log(`Image check: ${missing.length} of ${images.length} images are not on this host.`)
+  for (const image of missing) {
+    const pull = spawnSync('docker', ['pull','--quiet',image], {encoding:'utf8', timeout:120000})
+    console.log(`Image check: ${image}: ` + (pull.status === 0 ? 'pulled on this attempt' : pull.stderr?.trim() || String(pull.error?.code ?? pull.signal)))
+  }
+}
 const config = () => parseEnv(readFileSync(path.join(client,'.envs/local.env'),'utf8'))
 function check(ok, what) { if (!ok) throw Error(what) }
 async function ready(url) {
@@ -54,6 +80,14 @@ async function login() {
     return {client, id:data.user.id}
   }
   throw Error('No confirmation email')
+}
+async function phoneSignUp(refusal) {
+  const client = createClient(origin, config().VITE_SUPABASE_ANON_KEY, {auth:{autoRefreshToken:false,persistSession:false}})
+  const digits = '1555' + String(Date.now()).slice(-7)
+  const { data, error } = await client.auth.signUp({phone:'+' + digits, password:randomUUID()})
+  assert.equal(data.session, null, 'A phone number must not sign in before its code is checked')
+  assert.match(String(error?.message), refusal)
+  assert.equal(sql(`SELECT count(*) FROM auth.users WHERE phone='${digits}'`), '0')
 }
 async function result(p, stage) {
   const {data,error}=await p
@@ -130,6 +164,112 @@ async function verifyDocuments(user) {
   } finally { socket.close() }
 }
 
+// tests/fixtures/extension on the upgraded server: its backup, an installation that fails half-way, a repeat, and a restore.
+async function withExtension() {
+  const envFile = () => path.join(stack, '.env')
+  const setup = (extension = ['--extension', path.join(root, 'tests/fixtures/extension')]) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client, ...extension], { cwd: root, encoding: 'utf8' })
+    return { status, output: stdout + stderr }
+  }
+  const done = answer => { if (answer.status !== 0) { console.log(answer.output); reportPulls(); throw Error('Setup with an extension failed') } }
+  const refused = (answer, reason) => { assert.notEqual(answer.status, 0); assert.match(answer.output, reason) }
+  const running = () => run('docker', ['compose', 'ps', '--services', '--status', 'running'], stack).split('\n')
+  // Storage keeps a file's type in an extended attribute, which a plain copy leaves behind.
+  const typed = async (route, options) => {
+    const { SERVICE_ROLE_KEY: key } = parseEnv(readFileSync(envFile(), 'utf8'))
+    const answer = await fetch(origin + '/storage/v1/' + route, { ...options, headers: { apikey: key, Authorization: 'Bearer ' + key, ...options?.headers } })
+    check(answer.ok, 'Storage ' + route + ' failed: HTTP ' + answer.status)
+    return answer
+  }
+  const present = async runs => {
+    await ready(origin + '/auth/v1/health')
+    assert.equal((await typed('object/sample/kept')).headers.get('content-type'), 'image/png')
+    assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "sample_extension", "collab_files"]')
+    assert.deepEqual(await (await fetch(origin + '/functions/v1/sample-extension', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json(), { greeting: 'hello $5' })
+    assert.match(await (await fetch(origin + '/sample/page?t=1')).text(), /Sample extension page/)
+    const api = createClient(origin, config().VITE_SUPABASE_ANON_KEY, { auth: { persistSession: false } })
+    assert.equal((await result(api.schema('sample_api').from('runs').select('n'), 'extension schema')).length, runs)
+    await verify(accounts[1])
+    await verifyDocuments(accounts[1])
+  }
+
+  const written = () => ['docker-compose.gugu.yml', 'volumes/gugu-files/lds.template.yaml', 'volumes/gugu-files/cds.yaml'].map(name => readFileSync(path.join(stack, name), 'utf8'))
+  const community = written()
+  refused(setup(), /Set SAMPLE_GREETING/)
+  appendFileSync(envFile(), "\nSAMPLE_GREETING='hello $5'\n")
+  refused(setup(), /No backup of this server is on record[\s\S]*backup:linux/)
+  assert.ok(running().includes('api-gw'), 'A refusal leaves the server running')
+  assert.deepEqual(written(), community, 'A refusal changes nothing')
+  done(setup([]))
+  await verify(accounts[1])
+
+  await typed('bucket', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'sample', name: 'sample', public: false }) })
+  await typed('object/sample/kept', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes })
+  const backups = mkdtempSync(path.join(path.dirname(stack), 'backups-'))
+  const command = ['scripts/backup-linux.mjs', '--stack-dir', stack, '--to', backups]
+  const backup = () => execFileSync(process.execPath, command, { cwd: root, stdio: 'inherit' })
+  const storage = path.join(stack, 'volumes/storage')
+  renameSync(storage, storage + '-elsewhere')
+  symlinkSync(storage + '-elsewhere', storage)
+  const linked = spawnSync(process.execPath, command, { cwd: root, encoding: 'utf8' })
+  unlinkSync(storage)
+  renameSync(storage + '-elsewhere', storage)
+  refused({ status: linked.status, output: linked.stdout + linked.stderr }, /volumes\/storage is not a directory/)
+  // As a terminal does it: the signal reaches the whole process group while the archive is being written.
+  const signalled = async signal => {
+    const child = spawn(process.execPath, command, { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'inherit'] })
+    child.stdout.on('data', text => { if (String(text).includes('Writing the backup')) process.kill(-child.pid, signal) })
+    const [code] = await once(child, 'close')
+    assert.ok(running().includes('api-gw'), 'The services run again after ' + signal)
+    return code
+  }
+  assert.notEqual(await signalled('SIGINT'), 0)
+  assert.deepEqual(readdirSync(backups), [], 'An interrupted backup leaves nothing')
+  assert.equal(await signalled('SIGHUP'), 0, 'A closed terminal does not end the backup')
+  assert.equal(readdirSync(backups).length, 1)
+  await ready(origin + '/auth/v1/health')
+  await verify(accounts[1])
+  appendFileSync(envFile(), 'SAMPLE_BREAK=1\n')
+  refused(setup(), /THE SERVER IS DOWN[\s\S]*run the same command again[\s\S]*told to fail/)
+  assert.ok(!running().includes('api-gw'), 'No client reaches a half-installed server')
+  writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', ''))
+  done(setup())
+  await present(1)
+  const configured = written()
+  refused(setup([]), /has an extension installed. Nothing was changed/)
+  assert.deepEqual(written(), configured, 'Forgetting the extension changes nothing')
+  // The second run installs from what is on the machine: the document service's image is neither built nor fetched again.
+  const image = () => run('docker', ['inspect', '--format', '{{.Image}}', run('docker', ['compose', 'ps', '-q', 'gugu-files'], stack)])
+  const before = image()
+  done(setup())
+  assert.equal(image(), before)
+  await present(2)
+  console.log('The extension survived a failed installation and a repeat.')
+
+  backup()
+  const file = readdirSync(backups).sort().at(-1), restored = stack + '-restored'
+  run('docker', ['compose', 'down', '-v', '--remove-orphans'], stack)
+  const restore = to => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/restore-linux.mjs', '--from', path.join(backups, file), '--stack-dir', to], { cwd: root, encoding: 'utf8' })
+    return { status, output: stdout + stderr }
+  }
+  refused(restore(stack), /Restore into a new directory/)
+  assert.equal(restore(restored).status, 0)
+  refused(restore(stack + '-again'), /already has containers or a volume/)
+  assert.ok(!existsSync(stack + '-again') && !existsSync(stack + '-again.partial'), 'A refused restore leaves nothing')
+  client = path.join(restored, path.relative(stack, client))
+  stack = restored
+  done(setup())
+  await present(3)
+  console.log('Restored to a new directory with accounts, messages, files and documents.')
+}
+
+// The old release takes its document service's base image from public.ecr.aws, whose anonymous quota runs out on shared
+// runners. Take the same image, by the same digest, from Docker Hub.
+const dockerfile = path.join(first, 'services/files/Dockerfile')
+const oldDockerfile = readFileSync(dockerfile, 'utf8')
+assert.ok(oldDockerfile.includes('public.ecr.aws/docker/library/node:'))
+writeFileSync(dockerfile, oldDockerfile.replace('public.ecr.aws/docker/library/', 'docker.io/library/'))
 // Use the same Linux entrypoint with the old release's actual installer, migrations and functions.
 install(first)
 assert.equal(ledger(), String((await import(path.join(first, 'scripts/foundation.mjs'))).releases.length))
@@ -141,27 +281,41 @@ assert.deepEqual(Object.keys(config()).sort(), [
 assert.equal(statSync(path.join(client,'.envs/local.env')).mode & 0o777, 0o600)
 assert.equal(statSync(path.join(stack,'.env')).mode & 0o777, 0o600)
 assert.equal(sql("SELECT current_user || ':' || rolsuper::text FROM pg_roles WHERE rolname=current_user"),'postgres:false')
+// That release's own setup also left the service key in Vault for cleanup. Today's setup, which ran here, does not: put it
+// there, so the upgrade below has to replace it.
+sql(`SELECT vault.create_secret('${parseEnv(readFileSync(path.join(stack,'.env'),'utf8')).SERVICE_ROLE_KEY}','attachments_gc_key')`)
 assert.equal(sql("SELECT count(*) FROM vault.secrets WHERE name IN ('attachments_gc_url','attachments_gc_key')"),'2')
 assert.equal(sql("SELECT settings->>'file_max_bytes' FROM chat.file_transfer_limits WHERE scope='global'"),'26214400')
 await ready(origin+'/auth/v1/health')
+await phoneSignUp(/Phone signups are disabled/)
+// An installation made before these settings has the template's values. The upgrade below must still ask for a code.
+const envFile = path.join(stack, '.env')
+writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(/^(ENABLE_PHONE_(?:SIGNUP|AUTOCONFIRM))=.*$/gm, '$1=true'))
 const accounts=[]
+const searchPartitions = () => sql("SELECT count(*) FROM pg_inherits WHERE inhparent='chat.message_search_docs'::regclass")
+const search = async kinds => (await result(accounts[1].client.schema('chat').rpc('message_search_as', { p_chat_id: null, p_query: text, p_kinds: kinds }), 'search')).map(row => row.id)
 try {
   accounts.push(await login())
   accounts.push(await login())
   console.log('Two new registrations with six-digit codes.')
   await communicate(...accounts)
   await verify(accounts[1])
+  const found = [await search(null), await search(['relevance'])]
+  assert.ok(found.every(ids => ids.includes(message)), 'The message should be found')
+  const partitions = searchPartitions()
   appendFileSync(path.join(client,'.envs/local.env'), 'GUGU_SERVER_DOWNLOAD_BASE=https://packages.example.org/server\n')
   sql(`UPDATE chat.file_transfer_limits SET settings=(settings - 'sign_account_count') || '{"sign_group_count":87}' WHERE scope='global'`)
   appendFileSync(path.join(client,'.envs/local.env'), 'VITE_GUGU_FILES_URL=https://docs.example.org/files\n')
-  // The release installed first already offers documents. Take its wrapper off, so the operator's hook below is one that
-  // predates the document service and the upgrade has to wrap it.
-  sql('DROP FUNCTION hooks.capabilities(); ALTER FUNCTION hooks.capabilities_before_files() RENAME TO capabilities')
-  // The operator's hook predates the upgrade. A frozen copy of its result would lose later changes.
+  // An operator's own function, which can change its answer later. That release's own setup then renamed it and put a
+  // function in front that adds the document service. Today's setup, which ran here, does not: do it as that one did.
   sql(`CREATE OR REPLACE FUNCTION hooks.capabilities() RETURNS text[]
     LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
       SELECT ARRAY[coalesce(current_setting('gugu.test_extension', true), 'custom_extension')]::text[]
-    $$`)
+    $$;
+    ALTER FUNCTION hooks.capabilities() RENAME TO capabilities_before_files;
+    CREATE FUNCTION hooks.capabilities() RETURNS text[] LANGUAGE sql STABLE SET search_path = pg_catalog
+    AS $body$ SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') $body$;
+    REVOKE ALL ON FUNCTION hooks.capabilities() FROM PUBLIC, anon, authenticated, service_role`)
   for (const next of ['upgrade','re-run']) {
     install(root)
     assert.equal(ledger(),String(releases.length))
@@ -170,11 +324,32 @@ try {
     assert.equal(config().GUGU_SERVER_DOWNLOAD_BASE, 'https://packages.example.org/server')
     console.log(next, 'preserved the custom limit and client settings and filled the missing limit.')
     await verify(accounts[1])
+    assert.deepEqual([await search(null), await search(['relevance'])], found)
+    assert.equal(searchPartitions(), partitions, 'An installed server keeps its search partitions')
     await verifyDocuments(accounts[1])
+    // This stack has both key pairs. Its functions read the older one (_shared/project-keys.ts).
+    assert.ok(parseEnv(readFileSync(envFile, 'utf8')).SUPABASE_PUBLISHABLE_KEY, 'The stack should have a publishable key too')
+    const info = await (await fetch(origin + '/functions/v1/server-info')).json()
+    assert.ok(info.service === 'gugu' && info.anonKey === config().VITE_SUPABASE_ANON_KEY, 'server-info should give the stack\'s anon key')
+    // The first install left the service key in Vault. Cleanup now runs for the database's own key only.
+    const gcKey = sql("SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name='attachments_gc_key'")
+    const gc = key => fetch(origin + '/functions/v1/attachments/gc', { method: 'POST', headers: { authorization: 'Bearer ' + key }, body: '{}' })
+    assert.match(gcKey, /^[0-9a-f]{64}$/)
+    assert.equal((await gc(gcKey)).status, 200)
+    assert.equal((await gc(parseEnv(readFileSync(envFile, 'utf8')).SERVICE_ROLE_KEY)).status, 401)
+    // The job's request, its key included, waits in pg_net's queue. A signed-in account reaches neither that nor Vault.
+    for (const [schema, table] of [['net', 'http_request_queue'], ['vault', 'decrypted_secrets']])
+      assert.equal((await accounts[1].client.schema(schema).from(table).select('*')).error?.code, 'PGRST106')
+    await ready(origin+'/auth/v1/health')
+    // Phone sign-in stays on as configured, with no SMS provider to deliver the code.
+    await phoneSignUp(/Unable to get SMS provider/)
     assert.equal(config().VITE_GUGU_FILES_URL, 'https://docs.example.org/files')
-    assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT 'another_extension' = ANY(hooks.capabilities())"), 't')
-    assert.equal(sql("SELECT 'custom_extension' = ANY(hooks.capabilities())"), 't')
+    // The operator's function has its name back, alone, and its answer still changes with its setting.
+    assert.equal(sql("SELECT string_agg(proname, ',') FROM pg_proc WHERE pronamespace='hooks'::regnamespace AND proname LIKE 'capabilities%'"), 'capabilities')
+    assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "collab_files"]')
+    assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT public.capabilities()->>'capabilities'"), '["another_extension", "collab_files"]')
   }
+  await withExtension()
 } finally {
   for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')
 }

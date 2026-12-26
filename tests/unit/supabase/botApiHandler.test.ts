@@ -16,6 +16,7 @@ import {
   type MessageRow,
   type Upload,
 } from '../../../supabase/functions/bot-api/handler'
+import type { Waits } from '../../../supabase/functions/bot-api/updates'
 
 const TOKEN = '1234567:' + 'Ab3_-'.repeat(7) + 'x'
 const BASE = `https://project.example/functions/v1/bot-api/bot${TOKEN}`
@@ -296,15 +297,87 @@ describe('deleteWebhook', () => {
 })
 
 describe('getUpdates', () => {
-  it('answers timeout > 0 at once (as timeout = 0) and shapes Updates with text_mention entities', async () => {
+  it('shapes Updates with text_mention entities', async () => {
     const { calls, send } = harness({ ok: true, result: [row()] })
-    const answer = await send('getUpdates?offset=10&limit=5&timeout=50')
+    const answer = await send('getUpdates?offset=10&limit=5')
     expect(calls[0].args).toEqual({ offset: '10', limit: '5' })
     expect(answer.body).toEqual({ ok: true, result: [{ update_id: 9001, message: {
       message_id: 42, date: 1766000000, from: { id: 108369, is_bot: false, first_name: 'Ann' },
       chat: { id: 216009, type: 'supergroup', title: 'Bots' }, text: '@Helper hi',
       entities: [{ type: 'text_mention', offset: 0, length: 7, user: { id: 555, is_bot: true, first_name: 'Helper' } }],
     } }] })
+  })
+})
+
+describe('getUpdates with a timeout', () => {
+  // `answers` are chat.bot_api_call's for getUpdates, in order; `wakes` what each wait for a signal comes to.
+  function waiting(answers: Envelope[], wakes: boolean[], me: Envelope = { ok: true, result: { user_id: 'bot-1' } }) {
+    const log: unknown[] = []
+    const call = async (_token: string, method: string, args: Record<string, unknown>) => {
+      const { wait, ...rest } = args
+      log.push([method, { ...rest, ...(wait ? { wait: typeof wait } : {}) }])
+      return method === '_bot' ? me : answers.shift()!
+    }
+    let until = 0
+    const waits: Waits = async (bot) => {
+      log.push(`listen ${bot}`)
+      return { next: async (at) => { until = at; log.push('wait'); return wakes.shift()! }, close: () => { log.push('close') } }
+    }
+    const get = async (query: string) => {
+      const response = await handleBotApiRequest(new Request(`${BASE}/getUpdates${query}`), call, async () => { throw new Error('no file read') },
+        undefined, undefined, waits)
+      return { status: response.status, body: await response.json() as Record<string, any> }
+    }
+    return { log, get, seconds: (from: number) => Math.round((until - from) / 1000) }
+  }
+  const none: Envelope = { ok: true, result: [] }, one: Envelope = { ok: true, result: [row()] }
+
+  it('listens, reads, and reads again when it is woken; an empty look goes on waiting', async () => {
+    const { log, get } = waiting([none, none, one], [true, true])
+    const answer = await get('?timeout=50&offset=7&limit=5')
+    expect(answer.body.result.map((u: any) => u.update_id)).toEqual([9001])
+    expect(log).toEqual([['_bot', {}], 'listen bot-1', ['getUpdates', { offset: '7', limit: '5', seconds: 50, wait: 'string' }],
+      'wait', ['getUpdates', { limit: '5', again: true, wait: 'string' }], 'wait', ['getUpdates', { limit: '5', again: true, wait: 'string' }], 'close'])
+  })
+
+  it('answers at once when something is already there', async () => {
+    const { log, get } = waiting([one], [])
+    expect((await get('?timeout=50')).body.result).toHaveLength(1)
+    expect(log).not.toContain('wait')
+  })
+
+  it('answers an empty list when the time is up, without another read (a lost signal ends so too)', async () => {
+    const { log, get } = waiting([none], [false])
+    expect(await get('?timeout=50')).toEqual({ status: 200, body: { ok: true, result: [] } })
+    expect(log.filter((entry) => Array.isArray(entry) && entry[0] === 'getUpdates')).toHaveLength(1)
+  })
+
+  it('waits as long as asked, at most 50 seconds', async () => {
+    for (const [asked, waited] of [[3, 3], [50, 50], [600, 50]]) {
+      const from = Date.now(), { get, seconds } = waiting([none], [false])
+      await get(`?timeout=${asked}`)
+      expect(seconds(from)).toBe(waited)
+    }
+  })
+
+  it('without a timeout, or with 0, it neither listens nor waits; a timeout that is no number is a 400', async () => {
+    for (const query of ['', '?timeout=0', '?timeout=']) {
+      const { log, get } = waiting([none], [])
+      expect((await get(query)).body).toEqual({ ok: true, result: [] })
+      expect(log).toEqual([['getUpdates', {}]])
+    }
+    for (const bad of ['-1', 'soon', '1.5']) expect((await waiting([], []).get(`?timeout=${bad}`)).status).toBe(400)
+  })
+
+  it('passes on what a later look is refused with (409, 401, 403), and listens for no unknown token', async () => {
+    for (const code of [409, 401, 403]) {
+      const { log, get } = waiting([none, { ok: false, error_code: code, description: 'no' }], [true])
+      expect(await get('?timeout=50')).toEqual({ status: code, body: { ok: false, error_code: code, description: 'no' } })
+      expect(log.at(-1)).toBe('close')
+    }
+    const { log, get } = waiting([], [], { ok: false, error_code: 401, description: 'Unauthorized' })
+    expect((await get('?timeout=50')).status).toBe(401)
+    expect(log).toEqual([['_bot', {}]])
   })
 })
 

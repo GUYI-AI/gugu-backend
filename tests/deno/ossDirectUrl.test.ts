@@ -38,3 +38,15 @@ Deno.test('official origin signer binds limits and cannot refresh an existing re
   }finally{globalThis.Date=NativeDate}
 })
 
+Deno.test('signatures asked for together load the SDK once; a failed load is an error, and the next signature loads again',async()=>{
+  let clients=0,bucket='not a bucket'
+  const sign=ossDirectSigner({...config,get accessKeyId(){clients++;return 'fixture-id'},get bucket(){return bucket}} as typeof config)
+  const ask=()=>sign('u/file',new Date(),permit)
+  const failed=await Promise.allSettled([ask(),ask()])
+  assert(failed.every(({status})=>status==='rejected'),'a signer that cannot be built refuses')
+  assert(clients===1,'both waited for one load')
+  bucket=config.bucket
+  const signed=await Promise.all([ask(),ask(),ask()])
+  assert(signed.every(({url})=>new URL(url).searchParams.has('x-oss-signature')),'the next signatures succeed')
+  assert(clients===2,'one more load served all three')
+})

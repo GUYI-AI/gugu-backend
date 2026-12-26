@@ -213,6 +213,11 @@ jobs:
       - name: Stop the disposable stack
         if: always()
         run: |
+          if test -f .local/platform/docker-restored/docker-compose.gugu.yml; then
+            cd .local/platform/docker-restored
+            docker compose down --volumes --remove-orphans
+            exit
+          fi
           if test -f .local/platform/docker/docker-compose.gugu.yml; then
             cd .local/platform/docker
             docker compose down --volumes

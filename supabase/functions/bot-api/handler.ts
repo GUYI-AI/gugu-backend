@@ -23,6 +23,7 @@
 import { type DbError, Refusal as MemberRefusal, refusalFromDb, tooLarge } from '../_shared/attachments-core.ts'
 import { BotAnswer, type BotFiles, downloadFile as fileBytes, getFile as fileOf } from './files.ts'
 import { boundaryOf, MultipartError, readForm } from './multipart.ts'
+import type { Waits } from './updates.ts'
 
 export const MAX_BODY_BYTES = 64 * 1024
 const TOKEN = /^[0-9]{1,15}:[A-Za-z0-9_-]{20,64}$/
@@ -290,12 +291,40 @@ export function telegramMessage(row: MessageRow): Record<string, unknown> {
 
 // ── methods ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-async function getUpdates(call: Call, token: string, params: Record<string, unknown>): Promise<Envelope> {
-  // timeout > 0 (long polling) is answered at once, as timeout = 0, not refused: off-the-shelf libraries send it.
-  const answer = await call(token, 'getUpdates', { offset: scalar(params.offset), limit: scalar(params.limit) })
+/** The longest a getUpdates waits, whatever its timeout asks for (Telegram's own bound). */
+const MAX_WAIT_SECONDS = 50
+
+async function getUpdates(call: Call, token: string, params: Record<string, unknown>, waits: Waits | undefined,
+  gone: AbortSignal): Promise<Envelope> {
+  const timeout = scalar(params.timeout) ?? ''
+  if (!/^([0-9]{1,9})?$/.test(timeout)) throw new Refusal(400, 'Bad Request: timeout must be a non-negative integer')
+  const seconds = Math.min(Number(timeout), MAX_WAIT_SECONDS)
+  const args = { offset: scalar(params.offset), limit: scalar(params.limit) }
+  const answer = seconds > 0 && waits ? await longPoll(call, token, args, seconds, waits, gone) : await call(token, 'getUpdates', args)
   if (!answer.ok) return answer
   const rows = answer.result as MessageRow[]
   return { ok: true, result: rows.map((row) => ({ update_id: row.update_id, message: telegramMessage(row) })) }
+}
+
+/** Long polling: one read, then one more each time the database signals this bot (updates.ts). It listens before it
+ * reads, so a message between the two is not missed. Each read is a call of its own: nothing is held while it waits.
+ * Whether the wait still stands (the token, the bot, a later wait) is each read's answer, never decided here. */
+async function longPoll(call: Call, token: string, args: { offset?: string; limit?: string }, seconds: number, waits: Waits,
+  gone: AbortSignal): Promise<Envelope> {
+  const until = Date.now() + seconds * 1000
+  const me = await call(token, '_bot', {})
+  if (!me.ok) return me
+  const id = crypto.randomUUID()
+  const wait = await waits((me.result as { user_id: string }).user_id, gone)
+  try {
+    let answer = await call(token, 'getUpdates', { ...args, wait: id, seconds })
+    while (answer.ok && (answer.result as MessageRow[]).length === 0 && await wait.next(until)) {
+      answer = await call(token, 'getUpdates', { limit: args.limit, wait: id, again: true })
+    }
+    return answer
+  } finally {
+    wait.close()
+  }
 }
 
 // @name in a text, as Telegram reads a mention: an @ that does not follow a letter, digit, _, @, / or \ (so not an
@@ -561,7 +590,7 @@ async function downloadFile(rest: string[], token: string, call: Call, files: Bo
 }
 
 export async function handleBotApiRequest(request: Request, call: Call, files: BotFiles, log: Log = () => {},
-  upload?: Upload): Promise<Response> {
+  upload?: Upload, waits?: Waits): Promise<Response> {
   const url = new URL(request.url)
   const parts = url.pathname.split('/').filter((part) => part !== '')
   const at = parts.lastIndexOf('bot-api')
@@ -581,7 +610,7 @@ export async function handleBotApiRequest(request: Request, call: Call, files: B
     const form = method === 'senddocument' && request.method === 'POST' && /^multipart\/form-data/i.test(request.headers.get('content-type') ?? '')
     const params = form ? {} : await parameters(request, url)
     const answer = form ? await sendDocumentForm(request, url, call, token, upload, log)
-      : method === 'getupdates' ? await getUpdates(call, token, params)
+      : method === 'getupdates' ? await getUpdates(call, token, params, waits, request.signal)
       : method === 'sendmessage' ? await sendMessage(call, token, params)
       : method === 'senddocument' ? await sendDocumentCall(call, token, { ...documentArgs(params), file_id: fileIdOf(params.document) }, 0)
       : method === 'getfile' ? await asBot(call, files, token, (deps, bot) => fileOf(deps, bot, scalar(params.file_id))) as Envelope

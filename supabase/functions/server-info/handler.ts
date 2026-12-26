@@ -1,5 +1,6 @@
 // What a client needs to use this installation when all it has is the address the person typed.
-// The anon key is public by design (every client ships it), so no sign-in is required.
+// The key is public by design (every client ships it), so no sign-in is required. `anonKey` is the field's name in
+// released clients; the value is the project's publishable key where it has one (_shared/project-keys.ts).
 const HEADERS = {
   'Content-Type': 'application/json',
   'Cache-Control': 'no-store',

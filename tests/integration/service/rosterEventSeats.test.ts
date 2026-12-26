@@ -125,6 +125,14 @@ describe('roster events carry who joined or left', () => {
     expect(head(both, g)).toEqual([{ chat_id: g, v: 3, seats: [] }])
   })
 
+  it('a seat that leaves because its account was erased still carries a type', async () => {
+    const [a, b, c] = await people(3)
+    const g = await group([a!, b!, c!])
+    const before = (await db.query<{ t: string }>('SELECT clock_timestamp()::text AS t')).rows[0]!.t
+    await db.query('DELETE FROM auth.users WHERE id=$1', [b])
+    expect(room(await sentSince(before), g).flatMap(event => event.seats)).toEqual([{ user_id: b, type: 'human', left: true }])
+  })
+
   it('a role or listen_mode change is a seat with left: false and no person', async () => {
     const [a, b] = await people(2)
     const g = await group([a!, b!])

@@ -18,7 +18,7 @@ vi.mock('../../../supabase/functions/_shared/log-db-code.ts', async (importOrigi
   const module = await importOriginal<typeof import('../../../supabase/functions/_shared/log-db-code.ts')>()
   return { logDbCode: vi.fn(module.logDbCode) }
 })
-vi.stubGlobal('Deno', { env: { get: () => 'fixture-only' }, serve: (handler: typeof f.handler) => { f.handler = handler } })
+vi.stubGlobal('Deno', { env: { get: (name: string) => name.endsWith('_KEYS') ? undefined : 'fixture-only' }, serve: (handler: typeof f.handler) => { f.handler = handler } })
 await import('../../../supabase/functions/face/index.ts')
 beforeEach(() => {
   f.read.mockReset()

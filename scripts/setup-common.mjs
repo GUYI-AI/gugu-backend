@@ -25,9 +25,8 @@ async function vaultSecret(query, name, value) {
 }
 
 // Native Supabase Storage reserves the bucket ceiling for each upload. Never replace operator settings.
-export async function configureAttachments(query, url, service) {
+export async function configureAttachments(query, url) {
   await vaultSecret(query, 'attachments_gc_url', url + '/functions/v1/attachments/gc')
-  await vaultSecret(query, 'attachments_gc_key', service)
   const GiB = 1024 ** 3
   const defaults = {
     storage_global_bytes: GiB, storage_account_bytes: GiB, storage_group_bytes: GiB,

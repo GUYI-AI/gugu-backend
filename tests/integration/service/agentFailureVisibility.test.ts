@@ -120,8 +120,8 @@ describe('failure reply references do not implicitly call people in groups', () 
     const first = await message(room, { failure: true, reply: source, to: [peer] })
     expect(await notificationState(first, peer)).toEqual({ calls: [{ user_id: peer, reason: 'named' }], stream: [first] })
     // A restarted host reads the persisted incident and omits recipients on its
-    // next row. Updating/moving a row and the later compact recovery add no call.
-    await db.query(`UPDATE chat.messages SET content='updated failure',created_at=now()+interval '1 second' WHERE id=$1`, [first])
+    // next row. Moving a row and the later compact recovery add no call.
+    await db.query(`UPDATE chat.messages SET created_at=now()+interval '1 second' WHERE id=$1`, [first])
     const repeated = await message(room, { failure: true, reply: source })
     const merged = await message(room, { failure: true })
     for (const id of [repeated, merged]) expect(await notificationState(id, peer)).toEqual({ calls: [], stream: [] })

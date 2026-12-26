@@ -11,8 +11,10 @@ import { attachmentStorageConfig } from '../_shared/attachment-storage-config.ts
 import { attachmentObjects, storageSigner } from '../_shared/attachment-store.ts'
 import { Refusal as MemberRefusal } from '../_shared/attachments-core.ts'
 import { WORKSPACE_TEXT_MAX_BYTES, workspaceTextKind } from '../_shared/document-import-core.ts'
+import { publishableKey, secretKey } from '../_shared/project-keys.ts'
 import { botFiles } from './download.ts'
 import { handleBotApiRequest, RpcError, rpcCall } from './handler.ts'
+import { botWaits } from './updates.ts'
 import { botUpload } from './upload.ts'
 
 function env(name: string): string {
@@ -23,7 +25,7 @@ function env(name: string): string {
 const optional = (name: string) => Deno.env.get(name)?.trim() ?? ''
 const BUCKET_READS: BucketReads = new Map()
 
-const connect = () => createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), {
+const connect = () => createClient(env('SUPABASE_URL'), secretKey(optional), {
   db: { schema: 'chat' }, auth: { persistSession: false, autoRefreshToken: false },
 })
 let service: ReturnType<typeof connect> | null = null
@@ -36,7 +38,7 @@ const serviceRpc = async (fn: string, args: Record<string, unknown>) => {
 }
 const files = botFiles({ service: { get storage() { return client().storage } }, serviceRpc, url: env('SUPABASE_URL'),
   env: optional, bucketReads: BUCKET_READS, fetch: (url) => fetch(url),
-  capabilities: async () => await createClient(env('SUPABASE_URL'), env('SUPABASE_ANON_KEY'),
+  capabilities: async () => await createClient(env('SUPABASE_URL'), publishableKey(optional),
     { auth: { persistSession: false, autoRefreshToken: false } }).rpc('capabilities') })
 // The same store and text classifier the attachments function uses (attachment-store.ts, its textFiles).
 const upload = botUpload({
@@ -46,11 +48,13 @@ const upload = botUpload({
   textFiles: { maxBytes: WORKSPACE_TEXT_MAX_BYTES, classify: (name, bytes, documentType = null) => workspaceTextKind(name, documentType, bytes) },
 })
 
+const waits = botWaits(client)
+
 const log = (event: Record<string, string | number>) => console.log(JSON.stringify(event))
 
 Deno.serve(async (request) => {
   try {
-    return await handleBotApiRequest(request, call, files, log, upload)
+    return await handleBotApiRequest(request, call, files, log, upload, waits)
   } catch (error) {
     // A database failure names its code (in the error's name) and HINT, never its message.
     log({ fn: 'bot-api', outcome: 'error', reason: error instanceof Error ? error.name : 'unknown',

@@ -133,6 +133,8 @@ it('patches only the bodies it was written from and keeps every grant', async ()
 })
 
 it('its rollback restores the earlier reads and grants; the release installs again', async () => {
+  // Later releases patch these bodies too. Take them back first, so this release is compared with its own result.
+  await rewindLaterReleases(db, '20261220150000_read_rule_one_door')
   const after = await installed()
   await rewindLaterReleases(db, { through: 'rollback-read-rule-one-door.sql' })
   // Before the release: the owner-only agent saw the group's topics and members, and history answered empty.

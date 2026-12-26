@@ -32,12 +32,15 @@ Re-running only accepts an installation with matching versions and digests; an u
 - Every later `supabase/migrations/<version>_<name>.sql` is a release, installed in order and recorded in `gugu_install.releases`. Published files are never edited, except the reviewed rewrites listed with their old and new digests in `scripts/foundation.mjs`; other changes ship as new files.
 - New API functions are closed to clients by default and granted explicitly in the release that adds them.
 - Replacing a function (`CREATE OR REPLACE`, including a patch that executes an edited `pg_get_functiondef`) fires the event trigger `gg_revoke_public_execute_on_functions`, which revokes EXECUTE from `PUBLIC`, `anon` and `authenticated`. A release or rollback that replaces a function those roles call must record its grants first (`aclexplode(proacl)`) and give them back after, as `20261219130000_attachment_reply_inherits_recipients.sql` does. Grants to `service_role` are not touched.
-- Before or after login, call `public.capabilities()` to get the latest installed community migration timestamp and the enabled features, e.g. `{"release":"20261215190000","capabilities":[]}`. Feature names control visibility only. The database still checks each operation.
+- Before or after login, call `public.capabilities()` to get the latest installed community migration timestamp and the enabled features, e.g. `{"release":"20261215190000","capabilities":[]}`. The list is what `hooks.capabilities()` names, followed by the rows of `gugu_install.capabilities` it did not name. The hook is only for names you add on your own server. Installers and extensions declare rows and leave it alone. Feature names control visibility only. The database still checks each operation.
 - [Extension hooks](extension-surface.json) live in the private `hooks` schema. Extensions can replace bodies while preserving signatures, attributes and privileges. Community migrations add functions with `CREATE FUNCTION` only. For an incompatible contract, add a new name such as `_v2` and keep the old one.
 - `identity.machine_limits_for(uuid)` calls `hooks.machine_limits(uuid)`, which reads installation-level settings by default. Device ownership, group membership, message and file permissions are all enforced by the database.
 - `hooks.storage_object_is_referenced(text, text)` protects retained objects during account erasure and byte collection. Its default returns false, so nothing is retained beyond the community rules. Internal call and read-position views are unavailable to API roles.
 
 Topics share the files and App data of their source chat; see [topic resource containers](docs/topic-resources.md).
+
+Bots can wait for messages (`getUpdates` with a timeout); see [bots waiting for messages](docs/bot-updates-waiting.md) for how
+many that holds for and the order to deploy it in.
 
 A concurrent index or the validation of a large constraint is its own release, run outside a transaction; see
 [releases that run outside a transaction](docs/concurrent-index-releases.md).
