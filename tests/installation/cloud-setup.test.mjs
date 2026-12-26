@@ -35,3 +35,16 @@ test('A failed CLI command names itself and gives its own reason, without the to
   assert.match(printed, /Supabase CLI functions deploy attachments failed \(exit 1\): unexpected deploy status 503: upstream unavailable/)
   for (const value of ['fixture-access-token', 'fixture-service-role-key', secret, jwt]) assert.ok(!printed.includes(value))
 })
+
+test('A caller can follow the steps and keep the terminal lines to itself', () => {
+  const script = `import { installCloud } from './scripts/setup-cloud.mjs'
+    const steps = [], lines = []
+    const { publicUrl } = await installCloud({ ref: 'fixtureref01', token: 'fixture-access-token', onStep: (...step) => steps.push(step), log: (line) => lines.push(line), warn: (line) => lines.push(line) })
+    process.stdout.write(JSON.stringify({ steps, lines: lines.length, publicUrl }))`
+  const env = { PATH: process.env.PATH, FIXTURE_ANON: 'fixture-public-anon-key', FIXTURE_SERVICE: 'fixture-service-role-key' }
+  const output = execFileSync(process.execPath, ['--import', './tests/installation/cloud-setup-fixture.mjs', '--input-type=module', '--eval', script], { cwd: root, env, encoding: 'utf8' })
+  const { steps, lines, publicUrl } = JSON.parse(output)
+  assert.equal(publicUrl, 'https://fixtureref01.supabase.co')
+  assert.deepEqual(steps, [['database', 0, 1], ...Array.from({ length: 7 }, (_, done) => ['functions', done, 7])])
+  assert.ok(lines > 0)
+})

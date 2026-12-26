@@ -33,7 +33,7 @@ Several of these have free tiers that cover a small team; check their pricing pa
 2. Enable **Custom SMTP** and fill in: sender email (e.g. `no-reply@auth.example.com`), sender name (e.g. `Gugu`), host, port, username and password. Save.
 3. Supabase now allows 30 emails per hour. Raise it under **Authentication → Rate Limits** to fit your users ([rate limits](https://supabase.com/docs/guides/auth/rate-limits)).
 
-The same settings can be applied with the Management API (`PATCH /v1/projects/{ref}/config/auth` with `smtp_host`, `smtp_port`, `smtp_user`, `smtp_pass`, `smtp_admin_email`, `smtp_sender_name`); see the Supabase guide above.
+The same settings can be applied with the Management API (`PATCH /v1/projects/{ref}/config/auth` with `smtp_host`, `smtp_port`, `smtp_user`, `smtp_pass`, `smtp_admin_email`, `smtp_sender_name`). Also send `rate_limit_email_sent`: this route leaves the limit at 2 emails per hour. See the Supabase guide above.
 
 ## 3. Re-run setup
 
