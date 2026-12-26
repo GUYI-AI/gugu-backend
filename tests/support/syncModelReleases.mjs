@@ -47,7 +47,8 @@ export const later = [
   '20261225140000_system_notices_server_written',
   '20261225145000_accounts_by_email',
   '20261225150000_line_first_agent_lifecycle',
-  '20261226031500_search_by_verified_email']
+  '20261226031500_search_by_verified_email',
+  '20261226040000_friend_requests_own_rows_first']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
