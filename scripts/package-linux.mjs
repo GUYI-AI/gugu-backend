@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { parseArgs, parseEnv } from 'node:util'
+import { loadExtension } from './setup-extension.mjs'
 import { filesImage } from './setup-files.mjs'
 import { command, toolImage } from './setup-session.mjs'
 
@@ -23,6 +24,9 @@ if (release(composeFile) !== release(readFileSync(path.join(stack, 'docker-compo
 const compose = ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', 'docker-compose.gugu.yml']
 const images = [...new Set((await command('docker', [...compose, 'config', '--images'], { cwd: stack })).split('\n').filter(Boolean))].sort()
 if (!images.includes(filesImage(root))) throw Error('The test server was installed from another backend source. Run setup:linux on it from this one first.')
+// The same question the customer's setup will ask: do these two sources belong together?
+const settings = parseEnv(readFileSync(path.join(stack, '.env'), 'utf8'))
+await (await loadExtension(values.extension, root))?.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source: root })
 
 const commit = async checkout => {
   if ((await command('git', ['status', '--porcelain'], { cwd: checkout })).trim()) throw Error(checkout + ' has uncommitted changes')
