@@ -75,6 +75,26 @@ describe('identity.agents_with_inbox: one roster read for a waking host', () => 
     expect(await roster()).toEqual([])
   }))
 
+  it('hands the retired assistant nothing, including messages from before it was bound', async () => rollback(async () => {
+    await seed()
+    await as(OWNER)
+    expect(await roster()).toEqual([NAMED])
+    await db.query('RESET ROLE')
+    await db.query("INSERT INTO identity.app_agent_bindings(owner_user_id,app_id,agent_user_id) VALUES ($1,'fixture-app',$2)", [OWNER, NAMED])
+    await as(OWNER)
+    expect(await roster()).toEqual([NAMED])
+    expect(await pulled(NAMED)).toBe(true)
+    await db.query('RESET ROLE')
+    await db.query("INSERT INTO identity.app_agent_bindings(owner_user_id,app_id,agent_user_id) VALUES ($1,'gugu-assistant',$2)", [OWNER, NAMED])
+    await as(OWNER)
+    expect(await roster()).toEqual([])
+    expect(await pulled(NAMED)).toBe(false)
+    await db.query('RESET ROLE')
+    // Nothing was written for it: the message still counts as one that woke it and that it has not read.
+    expect((await db.query("SELECT 1 FROM chat.message_agent_wakes WHERE message_id='3336-at' AND agent_user_id=$1", [NAMED])).rows).toHaveLength(1)
+    expect((await db.query("SELECT 1 FROM chat.message_agent_delivery_blocks WHERE message_id='3336-at'")).rows).toHaveLength(0)
+  }))
+
   it('is closed to anonymous callers', async () => rollback(async () => {
     await db.query('SET LOCAL ROLE anon')
     await expect(db.query('SELECT * FROM identity.agents_with_inbox($1::text[])', [AGENTS])).rejects.toThrow(/permission denied/)
