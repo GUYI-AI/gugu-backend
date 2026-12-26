@@ -15,5 +15,5 @@ checkClientDir(clientDir)
 
 const { publicUrl, anon } = await installCloud({ ref, token })
 writeClientConfig(clientDir, publicUrl, anon)
-console.log('Database and functions configured. Use GUGU_DB_TARGET=local to start the client; configure your own model or CLI.')
+console.log('Database and functions configured.' + (clientDir ? ' Use GUGU_DB_TARGET=local to start the client from source.' : ''))
 printConnection(publicUrl, anon)
