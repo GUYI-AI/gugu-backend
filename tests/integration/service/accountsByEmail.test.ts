@@ -28,8 +28,8 @@ async function seed() {
   const address = `work-${tag}@accounts-by-email.invalid`
   for (const [name, id] of [['ann', ann], ['own', own], ['seat', seat], ['removed', removed], ['closed', closed]] as const) {
     const email = name === 'own' ? address : `${name}-${tag}@accounts-by-email.invalid`
-    await database.query(`INSERT INTO auth.users (id,aud,role,email,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
-      VALUES ($1,'authenticated','authenticated',$2,'{"provider":"email","providers":["email"]}','{}',now(),now())`, [id, email])
+    await database.query(`INSERT INTO auth.users (id,aud,role,email,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+      VALUES ($1,'authenticated','authenticated',$2,now(),'{"provider":"email","providers":["email"]}','{}',now(),now())`, [id, email])
     await database.query(`INSERT INTO identity.users (id,type,display_name,email) VALUES ($1,'human',$2,$3)
       ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name`, [id, `${name}-${tag}`, email])
   }
@@ -72,6 +72,46 @@ afterEach(async () => { await database.query('ROLLBACK') })
 
 it('finds only the account that signs in with an address until an extension says otherwise', async () => {
   expect(await search(ids.address)).toEqual([ids.own])
+})
+
+const unverify = (id: string) => database.query('UPDATE auth.users SET email_confirmed_at = NULL WHERE id=$1', [id])
+
+it('matches the sign-in address only once it is verified', async () => {
+  await unverify(ids.own)
+  expect(await search(ids.address)).toEqual([])
+  // Still found the other ways.
+  expect(await search(`own-${ids.tag}`)).toEqual([ids.own])
+  await database.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id=$1', [ids.own])
+  expect(await search(ids.address.toUpperCase())).toEqual([ids.own])
+})
+
+/** What changing or adding an address leaves behind: the sign-in record carries it, the profile keeps what it had. */
+const signInWith = (id: string, email: string) => database.query(
+  'UPDATE auth.users SET email=$2, email_confirmed_at=now() WHERE id=$1', [id, email])
+
+it('follows the sign-in address when it changes', async () => {
+  const next = `next-${ids.tag}@accounts-by-email.invalid`
+  await signInWith(ids.own, next)
+  expect(await search(next)).toEqual([ids.own])
+  expect(await search(ids.address)).toEqual([])
+})
+
+it('finds an account that signed up by phone once it has added an address', async () => {
+  const id = randomUUID(), added = `added-${ids.tag}@accounts-by-email.invalid`
+  await database.query(`INSERT INTO auth.users (id,aud,role,phone,phone_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+    VALUES ($1,'authenticated','authenticated',$2,now(),'{"provider":"phone","providers":["phone"]}','{}',now(),now())`,
+  [id, `861${String(Date.now()).slice(-10)}`])
+  await database.query(`INSERT INTO identity.users (id,type,display_name) VALUES ($1,'human',$2)
+    ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name`, [id, `phone-${ids.tag}`])
+  expect(await search(added)).toEqual([])
+  await signInWith(id, added)
+  expect(await search(added)).toEqual([id])
+})
+
+it('keeps what an extension adds when the sign-in address is not verified', async () => {
+  await extension(`SELECT '${ids.seat}'::text`)
+  await unverify(ids.own)
+  expect(await search(ids.address)).toEqual([ids.seat])
 })
 
 describe('an extension that knows the address', () => {
@@ -137,6 +177,12 @@ it('is closed to API roles', async () => {
     FROM pg_proc p, unnest(ARRAY['anon','authenticated','service_role']) r
     WHERE p.proname = 'accounts_by_email' AND has_function_privilege(r, p.oid, 'EXECUTE')`)
   expect(open).toEqual([])
+})
+
+it('rolls back the verification condition on its own', async () => {
+  await unverify(ids.own)
+  await rewindLaterReleases(database, { through: 'rollback-search-by-verified-email.sql' })
+  expect(await search(ids.address)).toEqual([ids.own])
 })
 
 it('rolls back to the sign-in address alone', async () => {
