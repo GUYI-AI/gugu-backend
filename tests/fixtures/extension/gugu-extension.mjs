@@ -19,7 +19,6 @@ export const extension = {
         const result = await db.query(sql, parameters)
         return (Array.isArray(result) ? result.at(-1) : result).rows
       }
-      await community.installFoundation(query, { searchPartitions: 1 })
       await community.installReleases(query)
     } else {
       await db.query(`CREATE SCHEMA billing; CREATE SCHEMA sample_api; CREATE TABLE sample_api.runs(n integer);
