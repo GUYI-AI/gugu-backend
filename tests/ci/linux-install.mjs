@@ -135,8 +135,6 @@ async function verify(reader) {
   const {urls}=await file(reader,'urls',{refs:[{message_id:attachment}]})
   const got=await fetch(local(urls[0].url),{redirect:'error'})
   check(got.ok && Buffer.from(await got.arrayBuffer()).equals(bytes),'File changed')
-  // Storage keeps it beside the file, in an extended attribute that a plain copy leaves behind.
-  check(got.headers.get('content-type')?.startsWith('text/plain'),'File type changed: '+got.headers.get('content-type'))
   console.log('Recipient verified original session, text and file bytes.')
 }
 
@@ -176,8 +174,16 @@ async function withExtension() {
   const done = answer => { if (answer.status !== 0) { console.log(answer.output); reportPulls(); throw Error('Setup with an extension failed') } }
   const refused = (answer, reason) => { assert.notEqual(answer.status, 0); assert.match(answer.output, reason) }
   const running = () => run('docker', ['compose', 'ps', '--services', '--status', 'running'], stack).split('\n')
+  // Storage keeps a file's type in an extended attribute, which a plain copy leaves behind.
+  const typed = async (route, options) => {
+    const { SERVICE_ROLE_KEY: key } = parseEnv(readFileSync(envFile(), 'utf8'))
+    const answer = await fetch(origin + '/storage/v1/' + route, { ...options, headers: { apikey: key, Authorization: 'Bearer ' + key, ...options?.headers } })
+    check(answer.ok, 'Storage ' + route + ' failed: HTTP ' + answer.status)
+    return answer
+  }
   const present = async runs => {
     await ready(origin + '/auth/v1/health')
+    assert.equal((await typed('object/sample/kept')).headers.get('content-type'), 'image/png')
     assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "sample_extension", "collab_files"]')
     assert.deepEqual(await (await fetch(origin + '/functions/v1/sample-extension', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json(), { greeting: 'hello $5' })
     assert.match(await (await fetch(origin + '/sample/page?t=1')).text(), /Sample extension page/)
@@ -193,6 +199,8 @@ async function withExtension() {
   assert.ok(running().includes('api-gw'), 'A refusal leaves the server running')
   await verify(accounts[1])
 
+  await typed('bucket', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'sample', name: 'sample', public: false }) })
+  await typed('object/sample/kept', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: bytes })
   const backups = mkdtempSync(path.join(path.dirname(stack), 'backups-'))
   const command = ['scripts/backup-linux.mjs', '--stack-dir', stack, '--to', backups]
   const backup = () => execFileSync(process.execPath, command, { cwd: root, stdio: 'inherit' })
