@@ -92,6 +92,9 @@ function publishSettings(original, compose, staged, envFile, backup) {
   unlinkSync(backup)
 }
 
+/** Receives the sign-in mail of every server until its operator sets a mail server. */
+export const inboxImage = 'ghcr.io/axllent/mailpit:v1.22.3'
+
 export function checkPort(port, option) {
   return new Promise((resolve, reject) => {
     const server = createServer()

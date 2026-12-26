@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
 import pg from 'pg'
-import { checkPort, imageProgress, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
+import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
 import { prepareFiles, configureFiles, declareCapabilities, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension } from './setup-extension.mjs'
 import { offlinePackage } from './offline-package.mjs'
@@ -202,7 +202,7 @@ ${files}
     environment:
       GUGU_PUBLIC_SUPABASE_URL: "\${SUPABASE_PUBLIC_URL}"
 ` + Object.entries(extension?.environment(settings) ?? {}).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (documents ? '      GUGU_FILES_URL: http://gugu-files:18320\n' : '') + (inbox ? `  gugu-inbox:
-    image: ghcr.io/axllent/mailpit:v1.22.3
+    image: ${inboxImage}
     restart: unless-stopped
     ports: ["127.0.0.1:\${GUGU_INBOX_PORT:-8025}:8025"]
 ` : '') + (extension ? `  gugu-pages:

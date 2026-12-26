@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
 import { loadExtension } from './setup-extension.mjs'
 import { filesImage } from './setup-files.mjs'
+import { inboxImage } from './setup-linux-stack.mjs'
 import { command, toolImage } from './setup-session.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -22,7 +23,8 @@ const composeFile = readFileSync(path.join(template, 'docker-compose.yml'), 'utf
 const release = text => text.match(/^\s+image: .*$/gm).join()
 if (release(composeFile) !== release(readFileSync(path.join(stack, 'docker-compose.yml'), 'utf8'))) throw Error('The test server was made from another template')
 const compose = ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', 'docker-compose.gugu.yml']
-const images = [...new Set((await command('docker', [...compose, 'config', '--images'], { cwd: stack })).split('\n').filter(Boolean))].sort()
+// The test server may send real mail. A new one starts with the local inbox.
+const images = [...new Set([inboxImage, ...(await command('docker', [...compose, 'config', '--images'], { cwd: stack })).split('\n').filter(Boolean)])].sort()
 if (!images.includes(filesImage(root))) throw Error('The test server was installed from another backend source. Run setup:linux on it from this one first.')
 // The same question the customer's setup will ask: do these two sources belong together?
 const settings = parseEnv(readFileSync(path.join(stack, '.env'), 'utf8'))
@@ -60,6 +62,7 @@ try {
 
   console.log("Fetching the functions' npm packages.")
   await denoCache(path.join(staging, 'deno-cache.tar.gz'))
+  if (!(await command('docker', ['image', 'ls', '-q', inboxImage])).trim()) await command('docker', ['pull', '-q', inboxImage])
   console.log(`Saving ${images.length} images.`)
   await command('docker', ['save', '-o', path.join(staging, 'images.tar'), ...images])
   writeFileSync(path.join(staging, 'gugu-package.json'), JSON.stringify(manifest, null, 2) + '\n')
