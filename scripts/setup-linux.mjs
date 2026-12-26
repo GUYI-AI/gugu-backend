@@ -122,7 +122,11 @@ if (extension) {
   await extension.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source })
 }
 if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
-  compose('up', '-d', '--wait', '--no-recreate', 'db')
+  try {
+    compose('up', '-d', '--wait', '--wait-timeout', '240', '--no-recreate', 'db')
+  } catch (error) {
+    throw new Error('Could not reach the database. Nothing was changed. Check docker compose ps --all in the stack directory. ' + error.message)
+  }
   const says = sql => run('docker', [...composeArgs, 'exec', '-T', 'db', 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', sql]).trim() === 't'
   if (says("SELECT to_regclass('gugu_install.releases') IS NOT NULL")) {
     if (!extension && says("SELECT to_regnamespace('billing') IS NOT NULL")) {
