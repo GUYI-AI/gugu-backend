@@ -74,6 +74,16 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
         assert.equal(await check(), true)
       } finally { await db.query('ROLLBACK') }
     })
+    await t.test('account erasure can find both kinds of message references in one GIN index', async () => {
+      assert.deepEqual(await query(`SELECT pg_get_indexdef(i.indexrelid, 1, true) AS recipients, pg_get_indexdef(i.indexrelid, 2, true) AS hidden,
+          first_key.opcname AS recipients_ops, second_key.opcname AS hidden_ops
+        FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam
+        JOIN pg_opclass first_key ON first_key.oid=i.indclass[0]
+        JOIN pg_opclass second_key ON second_key.oid=i.indclass[1]
+        WHERE i.indexrelid=to_regclass('chat.messages_erasure_refs_idx') AND i.indrelid='chat.messages'::regclass
+          AND am.amname='gin' AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indnkeyatts=2`),
+      [{ recipients: 'to_user_ids', hidden: 'deleted_for_user_ids', recipients_ops: 'array_ops', hidden_ops: 'jsonb_ops' }])
+    })
     await t.test('every cascade from a message finds its rows by index', async () => {
       // Without one, each deleted message reads the whole referencing table, and erasing an account outlasts its request.
       assert.deepEqual(await query(`SELECT c.conrelid::regclass::text AS unindexed FROM pg_constraint c
