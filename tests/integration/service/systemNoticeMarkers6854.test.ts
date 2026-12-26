@@ -155,8 +155,8 @@ describe('#6854 服务端系统行的标记形状', () => {
   it('agent 较多转被动:client_message_id 就是 agent-flood:<本行 id>,无发信人', async () => {
     await inRollback(async () => {
       const room = await seedRoom('6854c')
-      // 产品默认上限 5:第 6 个 agent 进群才落这一行(判据见 agentFloodThreshold5856)。
-      await joinAgents(room.group, room.agents.slice(0, 6))
+      // 产品默认上限 3:第 4 个 agent 进群才落这一行(判据见 agentFloodThreshold5856)。
+      await joinAgents(room.group, room.agents.slice(0, 4))
       const flood = await systemRows(room.group, 'agent-flood:')
       expect(flood).toHaveLength(1)
       expect(flood[0]).toMatchObject({ sender_user_id: null, client_message_id: `agent-flood:${flood[0]!.id}` })
