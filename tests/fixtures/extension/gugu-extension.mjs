@@ -19,10 +19,9 @@ export const extension = {
         const result = await db.query(sql, parameters)
         return (Array.isArray(result) ? result.at(-1) : result).rows
       }
-      await community.installFoundation(query, { searchPartitions: 1 })
       await community.installReleases(query)
     } else {
-      await db.query(`CREATE SCHEMA sample_api; CREATE TABLE sample_api.runs(n integer);
+      await db.query(`CREATE SCHEMA billing; CREATE SCHEMA sample_api; CREATE TABLE sample_api.runs(n integer);
         GRANT USAGE ON SCHEMA sample_api TO anon; GRANT SELECT ON sample_api.runs TO anon`)
     }
     if (settings.SAMPLE_BREAK) throw Error('The sample extension was told to fail')

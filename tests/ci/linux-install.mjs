@@ -193,10 +193,14 @@ async function withExtension() {
     await verifyDocuments(accounts[1])
   }
 
+  const written = () => ['docker-compose.gugu.yml', 'volumes/gugu-files/lds.template.yaml', 'volumes/gugu-files/cds.yaml'].map(name => readFileSync(path.join(stack, name), 'utf8'))
+  const community = written()
   refused(setup(), /Set SAMPLE_GREETING/)
   appendFileSync(envFile(), "\nSAMPLE_GREETING='hello $5'\n")
   refused(setup(), /No backup of this server is on record[\s\S]*backup:linux/)
   assert.ok(running().includes('api-gw'), 'A refusal leaves the server running')
+  assert.deepEqual(written(), community, 'A refusal changes nothing')
+  done(setup([]))
   await verify(accounts[1])
 
   await typed('bucket', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'sample', name: 'sample', public: false }) })
@@ -231,9 +235,8 @@ async function withExtension() {
   writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', ''))
   done(setup())
   await present(1)
-  const written = () => ['docker-compose.gugu.yml', 'volumes/gugu-files/lds.template.yaml'].map(name => readFileSync(path.join(stack, name), 'utf8'))
   const configured = written()
-  refused(setup([]), /installed with an extension/)
+  refused(setup([]), /has an extension installed. Nothing was changed/)
   assert.deepEqual(written(), configured, 'Forgetting the extension changes nothing')
   // The second run installs from what is on the machine: the document service's image is neither built nor fetched again.
   const image = () => run('docker', ['inspect', '--format', '{{.Image}}', run('docker', ['compose', 'ps', '-q', 'gugu-files'], stack)])
