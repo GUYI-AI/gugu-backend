@@ -125,7 +125,8 @@ const packaged = offlinePackage(source)
 await packaged?.load(docker)
 async function connect(options) {
   // As the database itself got it: Compose expands a "$" in .env.
-  const password = JSON.parse(compose('config', '--format', 'json')).services.db.environment.POSTGRES_PASSWORD
+  const { services } = JSON.parse(compose('config', '--format', 'json'))
+  const password = services.db.environment.POSTGRES_PASSWORD
   const address = compose('port', 'db', '5432').trim().match(/^127\.0\.0\.1:(\d+)$/)
   if (!address) throw new Error('Expected a loopback database port')
   const db = new pg.Client({ host: '127.0.0.1', port: Number(address[1]), database: 'postgres', user: 'postgres', password, options })
@@ -134,7 +135,7 @@ async function connect(options) {
     const result = await db.query(sql, parameters)
     return (Array.isArray(result) ? result.at(-1) : result).rows
   }
-  return { db, query }
+  return { db, query, restSchemas: services.rest.environment.PGRST_DB_SCHEMAS }
 }
 if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
   const reach = step => {
@@ -164,7 +165,11 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
     }
     // Before the Compose file below stops naming them: whatever stops setup from here on, a service somebody creates again has its list.
     const own = await connect()
-    try { await exposeSchemas(own.query, schemas) } finally { await own.db.end() }
+    try {
+      // Older extensions could expose schemas through Compose alone. Keep that list until the upgrade
+      // actually runs, without publishing any new schema named by the incoming extension.
+      await exposeSchemas(own.query, schemas, own.restSchemas)
+    } finally { await own.db.end() }
   }
 }
 const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''

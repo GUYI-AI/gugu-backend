@@ -24,6 +24,8 @@ assert.ok(!existsSync(path.join(stack, '.env')), 'Use a new, empty stack')
 let client = mkdtempSync(path.join(stack, 'test-client-'))
 writeFileSync(path.join(client, 'package.json'), '{"name":"gugu"}')
 const sql = query => run('docker', ['compose','exec','-T','db','psql','-X','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres','-Atq','-c',query], stack)
+const setting = name => sql(`SELECT substr(c, length('${name}=') + 1) FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE s.setrole='authenticator'::regrole AND s.setdatabase=0 AND starts_with(c, '${name}=')`)
+const recreateRest = () => run('docker', ['compose', 'up', '-d', '--wait', '--no-deps', '--force-recreate', 'rest'], stack)
 const ledger = () => sql("SELECT count(*) FROM gugu_install.releases WHERE version<>'foundation-v1'")
 function install(source) {
   try {
@@ -171,7 +173,6 @@ async function reconnects() {
   const { rest } = JSON.parse(run('docker', ['compose', 'config', '--format', 'json'], stack)).services
   assert.equal(rest.environment.PGRST_DB_SCHEMAS, schemaPlaceholder)
   assert.equal(sql(`SELECT to_regnamespace('${schemaPlaceholder}') IS NULL`), 't')
-  const setting = name => sql(`SELECT substr(c, length('${name}=') + 1) FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE s.setrole='authenticator'::regrole AND s.setdatabase=0 AND starts_with(c, '${name}=')`)
   assert.ok(setting('pgrst.db_pre_request'))
   const schemas = setting('pgrst.db_schemas').split(',')
   for (const schema of ['public', 'identity', 'chat', 'moments']) assert.ok(schemas.includes(schema), 'The role should expose ' + schema)
@@ -207,7 +208,8 @@ async function reconnects() {
 // tests/fixtures/extension on the upgraded server: its backup, an installation that fails half-way, a repeat, and a restore.
 async function withExtension() {
   const envFile = () => path.join(stack, '.env')
-  const setup = (extension = ['--extension', path.join(root, 'tests/fixtures/extension')]) => {
+  const fixture = ['--extension', path.join(root, 'tests/fixtures/extension')]
+  const setup = (extension = fixture) => {
     const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client, ...extension], { cwd: root, encoding: 'utf8' })
     return { status, output: stdout + stderr }
   }
@@ -276,6 +278,16 @@ async function withExtension() {
   writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', ''))
   done(setup())
   await present(1)
+  // Older setups kept the extension schemas only in Compose. Interrupt the upgrade after it replaces
+  // that file, recreate the service as an operator might, and read the extension through the gateway.
+  const override = path.join(stack, 'docker-compose.gugu.yml')
+  const list = setting('pgrst.db_schemas')
+  writeFileSync(override, readFileSync(override, 'utf8').replace('PGRST_DB_SCHEMAS: ' + schemaPlaceholder, 'PGRST_DB_SCHEMAS: ' + JSON.stringify(list)))
+  sql('ALTER ROLE authenticator RESET pgrst.db_schemas')
+  refused(setup([...fixture, '--api-port', String(port + 2)]), /--api-port differs/)
+  recreateRest()
+  await present(1)
+  console.log('The extension remained available after an interrupted upgrade from Compose settings.')
   const configured = written()
   // A source that does not fit is refused while people work: a newer database, another start, a release with another text.
   const misfit = (change, undo, reason) => {
@@ -379,7 +391,7 @@ try {
   writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(password, () => password + '$GUGU_TEST_UNSET'))
   const stops = (args, reason) => {
     assert.throws(() => execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client, ...args], { cwd: root, stdio: 'pipe' }), reason)
-    run('docker', ['compose', 'up', '-d', '--wait', '--no-deps', '--force-recreate', 'rest'], stack)
+    recreateRest()
   }
   // An upgrade that stops early, or fails among its releases, leaves the server as people use it, also for whoever then recreates its services.
   stops(['--api-port', String(port + 2)], /--api-port differs/)

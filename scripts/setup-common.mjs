@@ -26,10 +26,15 @@ export function checkClientDir(clientDir) {
  * has a name that cannot be loaded, and it serves nothing until it has read the role's settings again.
  * Adds to a list that is already there: an extension keeps its own.
  */
-export async function exposeSchemas(query, schemas) {
+export async function exposeSchemas(query, schemas, previous = '') {
   const [row] = await query(`SELECT substr(c, length('pgrst.db_schemas=') + 1) AS list FROM pg_db_role_setting s, unnest(s.setconfig) c
     WHERE s.setrole = 'authenticator'::regrole AND s.setdatabase = 0 AND c LIKE 'pgrst.db\\_schemas=%'`, true)
   const present = row ? row.list.split(',').map(s => s.trim()).filter(Boolean) : []
+  if (!row && previous && previous !== schemaPlaceholder) {
+    const names = previous.split(',').map(s => s.trim()).filter(s => s && !schemas.includes(s))
+    const existing = await query('SELECT nspname FROM pg_namespace WHERE nspname = ANY($1::text[])', true, [names])
+    schemas = [...schemas, ...existing.map(r => r.nspname)]
+  }
   if (schemas.every(schema => present.includes(schema))) return
   const wanted = [...new Set([...present, ...schemas])]
   const [{ statement }] = await query("SELECT format('ALTER ROLE authenticator SET pgrst.db_schemas = %L', $1::text) AS statement", true, [wanted.join(',')])
