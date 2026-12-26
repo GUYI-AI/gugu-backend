@@ -19,7 +19,7 @@ beforeEach(async () => {
 })
 afterEach(async () => { await db.query('ROLLBACK') })
 const configure = (enabled: boolean, limit = 5) => scalar('SELECT chat.configure_file_blob_gc($1,$2,$3,$4) AS v',
-  ['http://127.0.0.1:1/functions/v1/attachments/gc', 'synthetic-test-capability', enabled, limit])
+  ['http://127.0.0.1:1/functions/v1/attachments/gc', 'service-key-from-older-functions', enabled, limit])
 const begin = () => scalar('SELECT chat.file_blob_gc_run_begin() AS v')
 const end = (token: string) => scalar('SELECT chat.file_blob_gc_run_end($1) AS v', [token])
 // A released lease reads idle: nothing held, nothing permitted, nothing claimed.
@@ -62,10 +62,15 @@ it('with collection closed, a run never claims a due blob and leaves it due; ena
   expect(await end(collecting.token)).toBe(true)
   expect(await lease()).toEqual(idle)
 })
-it('configures both names without returning their contents and admits one five-candidate batch only', async () => {
+it('configures the address, keeps the key it has without returning it, and admits one five-candidate batch only', async () => {
+  const key = () => scalar('SELECT chat.file_blob_gc_key() AS v')
+  const before = await key()
   const status = await configure(true)
+  // The key it is given is ignored: functions deployed before this release still send the service key.
+  expect(before).toMatch(/^[0-9a-f]{64}$/)
+  expect(await key()).toBe(before)
   expect(status).toMatchObject({ configured: true, enabled: true, batch_limit: 5, concurrency: 1 })
-  expect(JSON.stringify(status)).not.toContain('synthetic-test-capability')
+  expect(JSON.stringify(status)).not.toContain(before)
   const user = randomUUID()
   await db.query(`INSERT INTO auth.users(id,aud,role,email,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
     VALUES($1,'authenticated','authenticated',$2,'{}','{}',now(),now())`, [user, user+'@gc-control.invalid'])
@@ -130,8 +135,16 @@ it('reclaims only a lease that expired more than 900 seconds ago, and the expire
   expect(await reclaim()).toMatchObject({ reclaimed: false, gc: { inflight: 1 } })
   expect(await end(next.token)).toBe(true)
 })
+it('keeps the key from anyone but the service', async () => {
+  for (const role of ['anon', 'authenticated']) for (const sql of ['SELECT chat.file_blob_gc_key()', 'SELECT decrypted_secret FROM vault.decrypted_secrets']) {
+    await db.query('SAVEPOINT expected')
+    await db.query(`SET LOCAL ROLE ${role}`)
+    await expect(db.query(sql)).rejects.toMatchObject({ code: '42501' })
+    await db.query('ROLLBACK TO SAVEPOINT expected')
+  }
+})
 it('restricts all new capabilities to the service and preserves the ten-minute cron', async () => {
-  for (const signature of ['chat.file_blob_gc_control_status()', 'chat.configure_file_blob_gc(text,text,boolean,integer)',
+  for (const signature of ['chat.file_blob_gc_control_status()', 'chat.configure_file_blob_gc(text,text,boolean,integer)', 'chat.file_blob_gc_key()',
     'chat.file_blob_gc_run_begin()', 'chat.file_blob_gc_run_renew(uuid)', 'chat.file_blob_gc_run_claim(uuid)', 'chat.file_blob_gc_run_end(uuid)',
     'chat.file_blob_gc_run_reclaim()']) {
     expect(await scalar("SELECT has_function_privilege('authenticated',$1,'EXECUTE') AS v", [signature])).toBe(false)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { createServer } from 'node:net'
@@ -106,6 +107,27 @@ test('an existing .env does not bypass the first database initialization check',
   assert.equal(readFileSync(path.join(stack, '.env'), 'utf8'), 'prepared')
 })
 
+test('an existing .env with template secrets is refused by key name only', t => {
+  const stack = template(t)
+  const sample = { POSTGRES_PASSWORD: 'example-a', JWT_SECRET: 'example-b', ANON_KEY: 'example-c', SERVICE_ROLE_KEY: 'example-d',
+    S3_PROTOCOL_ACCESS_KEY_ID: 'example-e', S3_PROTOCOL_ACCESS_KEY_SECRET: 'example-f', DASHBOARD_PASSWORD: 'example-g' }
+  const text = values => Object.entries(values).map(([key, value]) => key + '=' + value).join('\n')
+  writeFileSync(path.join(stack, 'docker-compose.yml'), 'services:\n  api-gw:\n  db:\n    image: supabase/postgres:17.6\n')
+  writeFileSync(path.join(stack, '.env.example'), text(sample))
+  mkdirSync(path.join(stack, 'volumes/db/data'))
+  writeFileSync(path.join(stack, 'volumes/db/data/PG_VERSION'), '17')
+  writeFileSync(path.join(stack, '.env'), text({ ...sample, POSTGRES_PASSWORD: 'own-a', JWT_SECRET: 'own-b', ANON_KEY: 'own-c',
+    SERVICE_ROLE_KEY: 'own-d', DASHBOARD_PASSWORD: 'own-g' }))
+  const script = path.resolve(import.meta.dirname, '../../scripts/setup-linux.mjs')
+  const result = spawnSync(process.execPath, [script, '--stack-dir', stack], { encoding: 'utf8' })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /template values for S3_PROTOCOL_ACCESS_KEY_ID, S3_PROTOCOL_ACCESS_KEY_SECRET\. Read/)
+  assert.match(result.stderr, /\n  S3_PROTOCOL_ACCESS_KEY_ID: openssl rand -hex 16\n  S3_PROTOCOL_ACCESS_KEY_SECRET: openssl rand -hex 32\n/)
+  assert.doesNotMatch(result.stderr, /DASHBOARD_PASSWORD: openssl/)
+  assert.doesNotMatch(result.stderr, /example-[a-g]/)
+  assert.equal(existsSync(path.join(stack, 'docker-compose.gugu.yml')), false)
+})
+
 test('backend-only installation does not depend on the client source', t => {
   const root = directory(t)
   checkClientDir(undefined)
@@ -184,6 +206,18 @@ test('cached startup, layer IDs and private Docker diagnostics never become imag
     'custom Pulled', 'Image private/repo Pulling', 'Image unknown Pulled', 'db Skipped - Image is already present locally']) {
     progress.line(line)
   }
+})
+
+test('a refused download is explained in our own words', () => {
+  const reason = line => {
+    const progress = imageProgress({}, assert.fail)
+    for (const each of ['gugu-inbox Error private.example/image', line, 'db Interrupted']) progress.line(each)
+    return progress.failure()
+  }
+  assert.match(reason('Error response from daemon: toomanyrequests: Data limit exceeded'), /^ An image registry refused a download: too many/)
+  assert.match(reason('failed to register layer: write /private: no space left on device'), /^ The disk is full\. [^/]+$/)
+  assert.match(reason('Get "https://private.example/v2/": net/http: TLS handshake timeout'), /^ An image registry could not be reached\. [^/]+$/)
+  assert.equal(reason('Error private'), '')
 })
 
 test('startup diagnosis reports only known service states and numeric exit codes', () => {

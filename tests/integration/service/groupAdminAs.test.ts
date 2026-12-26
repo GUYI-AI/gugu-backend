@@ -398,18 +398,9 @@ describe('related membership and external consent', () => {
     expect((await invite(agentOwner, agentOwner, adminAgent)).status).toBe('joined')
     expect(await present(agentOwner)).toBe(true)
   })
-  it('an external Agent requires its owner to consent; an admin cannot accept for them', async () => {
-    const invitation = await invite(externalAgent)
+  it('another account’s Agent cannot be invited', async () => {
+    expect(await rejected(() => invite(externalAgent))).toContain('invitee_not_visible')
     expect(await present(externalAgent)).toBe(false)
-    expect(await rejected(() => decide(invitation.invitation_id, owner))).toContain('invitation_not_addressed_to_actor')
-    expect((await decide(invitation.invitation_id, outsider)).status).toBe('accepted')
-    expect(await present(outsider)).toBe(true); expect(await present(externalAgent)).toBe(true)
-  })
-  it('approval exemption follows the inviting Agent admin, not its member owner', async () => {
-    await db.query('UPDATE chat.chats SET agent_join_approval=true WHERE id=$1', [room])
-    const invitation = await invite(externalAgent, agentOwner, adminAgent)
-    expect((await decide(invitation.invitation_id, outsider)).status).toBe('accepted')
-    expect(await present(externalAgent)).toBe(true)
   })
   it('a member Agent does not borrow its group owner’s approval exemption', async () => {
     await db.query('UPDATE chat.chats SET agent_join_approval=true WHERE id=$1', [room])

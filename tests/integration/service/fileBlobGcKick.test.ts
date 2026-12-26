@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 /**
  * 谁来叫回收(迁移 20261016124500;机制在 20261016104500):chat.file_blob_gc_kick 由 pg_cron 每 10 分钟叫一次 ——
  *   · 没有到期的活:什么都不发,回 NULL;
- *   · 有到期的(或租约过期该收回的):用 pg_net 带 service_role 的钥匙 POST attachments 函数的 /gc,地址和钥匙取 Vault;
+ *   · 有到期的(或租约过期该收回的):用 pg_net 带数据库自己那把随机钥匙(迁移 20261225100000,函数也读它来比) POST attachments 函数的 /gc,地址和钥匙取 Vault;
  *   · 有活、Vault 里没设:当场报错,❌ 安静地什么都不做。
  * pg_net 在事务提交以后才发:每条用例 BEGIN…ROLLBACK,排进 net.http_request_queue 的请求随它回滚,一个都不会真发出去。
  * 回收队列全库共享:先拿 advisory 锁 tests:file_blob_gc(见 messageFileRefsConcurrency)。
@@ -103,7 +103,7 @@ afterEach(async () => { await database?.query('ROLLBACK') })
 
 describe('chat.file_blob_gc_kick', () => {
   it('没有到期的活:不发请求、回 NULL(Vault 设没设都一样)', async () => {
-    await secrets(URL_SECRET, 'service-key-for-test')
+    await secrets(URL_SECRET, 'gc-key-for-test')
     await noUploadWork()
     await queued('later')
     const before = (await requests()).length
@@ -111,14 +111,14 @@ describe('chat.file_blob_gc_kick', () => {
     expect((await requests()).length).toBe(before)
   })
 
-  it('有到期的:带 service_role 的钥匙 POST Vault 里的地址,事务提交以后才发;租约过期该收回的也算', async () => {
-    await secrets(URL_SECRET, 'service-key-for-test')
+  it('有到期的:带 Vault 里那把钥匙 POST Vault 里的地址,事务提交以后才发;租约过期该收回的也算', async () => {
+    await secrets(URL_SECRET, 'gc-key-for-test')
     await queued('due')
     const id = await kick()
     expect(id).not.toBeNull()
     const sent = (await requests()).find((r) => r.id === id)!
     expect(sent).toMatchObject({ method: 'POST', url: URL_SECRET, timeout_milliseconds: 120000 })
-    expect(sent.headers).toMatchObject({ Authorization: 'Bearer service-key-for-test', 'Content-Type': 'application/json' })
+    expect(sent.headers).toMatchObject({ Authorization: 'Bearer gc-key-for-test', 'Content-Type': 'application/json' })
     // 租约过期(调用者死了):领取那一步会收回,也要叫。
     await database.query('DELETE FROM chat.file_blob_gc')
     await queued('stale')
@@ -126,7 +126,7 @@ describe('chat.file_blob_gc_kick', () => {
   })
 
   it('blob 都没到期,但有上传副本待清或过期的分片:也叫(同一个请求)', async () => {
-    await secrets(URL_SECRET, 'service-key-for-test')
+    await secrets(URL_SECRET, 'gc-key-for-test')
     await noUploadWork()
     await queued('later')
     expect(await kick()).toBeNull()
@@ -144,7 +144,7 @@ describe('chat.file_blob_gc_kick', () => {
   })
 
   it('collection off: a due blob alone does not call; an upload copy or an expired multipart upload still does', async () => {
-    await secrets(URL_SECRET, 'service-key-for-test')
+    await secrets(URL_SECRET, 'gc-key-for-test')
     await noUploadWork()
     await database.query('UPDATE chat.file_blob_gc_control SET enabled=false WHERE singleton')
     await queued('due')

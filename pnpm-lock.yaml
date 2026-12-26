@@ -10,6 +10,13 @@ overrides:
 importers:
 
   .:
+    dependencies:
+      pg:
+        specifier: 8.16.3
+        version: 8.16.3
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
     devDependencies:
       '@hocuspocus/provider':
         specifier: 4.7.0
@@ -29,9 +36,6 @@ importers:
       jose:
         specifier: 6.2.12
         version: 6.2.12
-      pg:
-        specifier: 8.16.3
-        version: 8.16.3
       supabase:
         specifier: 2.106.0
         version: 2.106.0
@@ -41,9 +45,6 @@ importers:
       vitest:
         specifier: ^4.1.10
         version: 4.1.12(@types/node@20.19.43)(vite@8.4.4(@types/node@20.19.43)(yaml@2.9.1))
-      yaml:
-        specifier: 2.9.1
-        version: 2.9.1
       yjs:
         specifier: 13.6.33
         version: 13.6.33
@@ -74,6 +75,12 @@ importers:
       yjs:
         specifier: 13.6.33
         version: 13.6.33
+
+  services/installer:
+    dependencies:
+      nodemailer:
+        specifier: 11.1.0
+        version: 11.1.0
 
 packages:
 
@@ -490,6 +497,10 @@ packages:
     engines: {node: '>=20'}
     cpu: [x64, arm64]
     os: [win32]
+
+  nodemailer@11.1.0:
+    resolution: {integrity: sha512-Bg69Z1Pb+k6fYoeoyJsNLmRWflW+sINpDq8+Ad5QDyEOT32qk/NpH6elDIqkrcEe7PHLrlRN+RJZp6z0nDFN0w==}
+    engines: {node: '>=20.0.0'}
 
   obug@2.2.1:
     resolution: {integrity: sha512-XrsrhT5sybtKI6wakr2SPOlGZWWYbUXZ7a0jT8/QOeAPau+1X/bSegNe5YR75oJmEZQbKningirmGOEJCIk61Q==}
@@ -1021,6 +1032,8 @@ snapshots:
 
   napi-windows-process-start-time@0.1.0:
     optional: true
+
+  nodemailer@11.1.0: {}
 
   obug@2.2.1: {}
 

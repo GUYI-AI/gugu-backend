@@ -106,11 +106,10 @@ describe('archive terminates identity without touching its seats or history', ()
     expect((await denied('SELECT identity.archive_user($1,NULL)', [agent])).code).toBe('22023')
     expect((await denied("INSERT INTO realtime.messages(topic,event,payload,extension,private) VALUES('gugu:identity:lifecycle','identity_removed','{}','broadcast',true)")).code).toBe('42501')
   })
-  it('human removal uses the same predicate and retains relationships and seats', async () => {
+  it('a removed human row uses the same predicate and retains relationships and seats', async () => {
     const before = (await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [peer])).rows
-    await user(peer)
-    expect((await db.query('SELECT identity.archive_user($1) AS r', [peer])).rows[0].r.removed_at).toBeTruthy()
-    await admin()
+    // archive_user removes agents only; the row is written here so the predicate stays covered.
+    await db.query('UPDATE identity.users SET removed_at=clock_timestamp() WHERE id=$1', [peer])
     expect((await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [peer])).rows).toEqual(before)
     expect((await db.query('SELECT identity.user_is_live($1) AS yes', [peer])).rows[0].yes).toBe(false)
     expect((await db.query('SELECT * FROM identity.friendships WHERE user_a_id=$1 OR user_b_id=$1', [peer])).rows).toHaveLength(1)
@@ -147,6 +146,9 @@ describe('archive terminates identity without touching its seats or history', ()
       // open_chat and list_rosters list the live seats (active_members) and read the one column the live view does not
       // carry, joined_seq.
       'chat.open_chat','chat.list_rosters',
+      // Names an agent to the people it shares a conversation with, after it was archived or deleted too: only the agent's
+      // seat is read here. The reader's own seat comes from active_members, so a removed account reads nothing by it.
+      'identity.agent_visible',
       // A removal's audience is computed when the identity is already not live: its seats are history by then.
       'identity.publish_identity_removal_revision',
       // Likewise the roster event of a removal: the removed identity's group and topic seats, history once it is not live.

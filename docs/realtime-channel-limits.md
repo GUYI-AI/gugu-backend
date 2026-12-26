@@ -12,6 +12,11 @@ self-hosted Realtime tenant decide whether that holds up; the defaults do not.
 | Users per channel | `max_concurrent_users` | 200 | 20000 | Counted per channel. Below the size of the largest group's online membership, joins are refused |
 | Authorization connections | `db_pool` in the settings of the tenant's `postgres_cdc_rls` extension | 1 | 30 | Each join's policy check uses one. With 1, a reconnect of 1,000 members of 20 groups each timed out entirely on a local stack |
 
+Realtime drops what is over events per second; it does not queue it. A bot waiting in `getUpdates` with a timeout is
+woken by one such event per edge-function worker that holds waits. At the default of 100, a busy project can lose that
+wake: the bot then gets its message when its wait ends (50 seconds at most) and it calls again. The message itself is
+not lost.
+
 ## Realtime version
 
 Run Realtime `v2.148.2`: the first release with the join fix below (supabase/realtime#2414). Checked on it, against a

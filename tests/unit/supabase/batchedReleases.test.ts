@@ -8,7 +8,7 @@ function database(failing?: string) {
   const query = async (sql: string) => {
     sent.push(sql)
     if (sql.startsWith('SELECT version,digest')) return [...ledger].map(([version, digest]) => ({ version, digest }))
-    if (sql.startsWith('SELECT indisvalid')) return sent.at(-2)?.startsWith('SELECT') ? [] : [{ indisvalid: true, indisready: true }]
+    if (sql.startsWith('SELECT indisvalid')) return sent.at(-2)?.startsWith('SELECT') ? [] : [{ usable: true, ours: true }]
     if (sql.startsWith('SELECT convalidated')) return [{ convalidated: true }]
     for (const [, version, digest] of sql.matchAll(/INSERT INTO gugu_install\.releases\(version,digest\) VALUES\('([^']+)','([^']+)'\)/g)) {
       if (version === failing) throw Object.assign(new Error('relation is missing'), { code: '42P01' })

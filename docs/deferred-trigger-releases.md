@@ -17,7 +17,8 @@ How to write such a release:
   commit-time trigger off for that one statement as well and queue its work somewhere the release does not alter. For a
   message change that is `chat.mark_message_changed(id, chat_id)`: it queues the same commit-time numbering on
   `chat.message_marks` (`message_marks_number`), so a release that
-  marks messages must not alter `chat.message_marks`.
+  changes or marks messages must not alter `chat.message_marks`: every change to a message, its reactions,
+  deliveries or delivery blocks is written there.
 - Do not use `SET CONSTRAINTS ALL IMMEDIATE` between the write and the DDL. It runs every queued commit-time trigger in the middle of the
   release, so event numbers are allocated, and their per-chat head rows locked, long before commit, against the design
   that numbers are taken last.

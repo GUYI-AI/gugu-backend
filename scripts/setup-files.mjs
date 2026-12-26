@@ -1,6 +1,6 @@
 // Docker-only wiring. A hosted Supabase project can still serve read-only documents through attachments.
-import { randomBytes } from 'node:crypto'
-import { chmodSync, chownSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmodSync, chownSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { parse, stringify } from 'yaml'
 import { newFilesPassword } from './files-login.mjs'
@@ -9,7 +9,8 @@ const cluster = 'gugu-files'
 const read = file => readFileSync(file, 'utf8')
 
 // Keep the upstream templates untouched so rerunning setup after an upstream upgrade uses the new routes.
-export function filesGateway(lds, cds) {
+// pages: exact URL paths an extension serves from the API origin, each to one file of the gugu-pages service.
+export function filesGateway(lds, cds, pages = {}) {
   const listeners = parse(lds)
   const clusters = parse(cds)
   const manager = listeners.resources.find(l => l.name === 'supabase')?.filter_chains[0].filters
@@ -36,6 +37,17 @@ export function filesGateway(lds, cds) {
       { endpoint: { address: { socket_address: { address: cluster, port_value: 18320 } } } },
     ] }] },
   })
+  if (Object.keys(pages).length) {
+    // First, so that the routes with a prefix do not take them.
+    routes.unshift(...Object.entries(pages).map(([url, file]) => ({
+      name: 'gugu-page' + url.replaceAll('/', '-'), match: { path: url }, route: { cluster: 'gugu-pages', prefix_rewrite: '/' + file },
+      typed_per_filter_config: structuredClone(functions.typed_per_filter_config),
+    })))
+    const upstream = structuredClone(clusters.resources.at(-1))
+    upstream.name = upstream.load_assignment.cluster_name = 'gugu-pages'
+    upstream.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address.socket_address = { address: 'gugu-pages', port_value: 80 }
+    clusters.resources.push(upstream)
+  }
   return [listeners, clusters].map(config => stringify(config, { lineWidth: 0 }))
 }
 
@@ -63,13 +75,26 @@ function privateFile(file, text, mode) {
   }
 }
 
-export function prepareFiles(stack, source) {
+// Everything the image is built from. The same source gets the same name, so an image that is already here is used as it is:
+// nothing is built or fetched again, and a server without a registry can be given the image beforehand.
+export function filesImage(source) {
+  const hash = createHash('sha256')
+  const add = name => {
+    const file = path.join(source, name)
+    if (!statSync(file).isDirectory()) return hash.update(JSON.stringify([name, createHash('sha256').update(readFileSync(file)).digest('hex')]))
+    for (const entry of readdirSync(file).sort()) if (entry !== 'node_modules') add(name + '/' + entry)
+  }
+  for (const name of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'packages/files-core', 'services/files']) add(name)
+  return 'gugu-files:' + hash.digest('hex').slice(0, 16)
+}
+
+export function prepareFiles(stack, source, pages) {
   const envoy = path.join(stack, 'volumes/api/envoy')
   const config = path.join(stack, directory)
   if (!existsSync(config)) mkdirSync(config)
   if (!lstatSync(config).isDirectory()) throw Error('Expected a document service configuration directory')
   const files = ['lds.template.yaml', 'cds.yaml']
-  const generated = filesGateway(...files.map(name => read(path.join(envoy, name))))
+  const generated = filesGateway(...files.map(name => read(path.join(envoy, name))), pages)
   files.forEach((name, i) => {
     const file = path.join(config, name)
     if (existsSync(file) && !lstatSync(file).isFile()) throw Error('Expected an ordinary generated Envoy file')
@@ -77,6 +102,8 @@ export function prepareFiles(stack, source) {
     chmodSync(file, 0o644)
   })
   return stringify({
+    image: filesImage(source),
+    pull_policy: 'never',
     build: { context: source.replaceAll('$', '$$$$'), dockerfile: 'services/files/Dockerfile' },
     restart: 'unless-stopped',
     user: process.getuid() === 0 ? '1000:1000' : process.getuid() + ':' + process.getgid(),
@@ -127,18 +154,9 @@ export async function configureFiles(db, stack, keys) {
   privateFile(path.join(dir, 'jwks'), keys, 0o400)
 }
 
-// Keep the original function rather than freezing the result of an operator's dynamic capability check.
-export async function offerFiles(db) {
-  await db.query(`DO $setup$
-  BEGIN
-    IF 'collab_files' = ANY(hooks.capabilities()) THEN RETURN; END IF;
-    IF to_regprocedure('hooks.capabilities_before_files()') IS NOT NULL THEN
-      RAISE EXCEPTION 'Document service capability hook changed. Preserve the existing hooks and add collab_files.';
-    END IF;
-    ALTER FUNCTION hooks.capabilities() RENAME TO capabilities_before_files;
-    CREATE FUNCTION hooks.capabilities() RETURNS text[]
-    LANGUAGE sql STABLE SET search_path = pg_catalog
-    AS $body$ SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') $body$;
-    REVOKE ALL ON FUNCTION hooks.capabilities() FROM PUBLIC, anon, authenticated, service_role;
-  END $setup$`)
-}
+// Clients open the document service once public.capabilities() names it.
+export const offerFiles = db => db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files') ON CONFLICT DO NOTHING")
+
+/** With an extension the list is what it declares, whatever an earlier version of it left. */
+export const declareCapabilities = (db, names) => db.query(`WITH gone AS (DELETE FROM gugu_install.capabilities WHERE name <> ALL ($1::text[]))
+  INSERT INTO gugu_install.capabilities(name) SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS declared(name, n) ORDER BY n ON CONFLICT DO NOTHING`, [names])

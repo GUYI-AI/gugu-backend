@@ -82,9 +82,9 @@ describe('a topic opened while its source is being archived', () => {
 })
 
 describe('two Agents opening topics on one source at once', () => {
-  // An Agent's create_topic also posts a notice into the source, which takes the source row FOR NO KEY UPDATE. B holds the
-  // source FOR SHARE, as a FOR SHARE guard would leave an opener; A then opens. With such a guard A would get through to its
-  // notice, and B's notice would wait on A while A waits on B: 40P01. The guard's FOR NO KEY UPDATE queues A instead.
+  // An Agent's create_topic locks the source row, for its guard and again for the notice it posts there. Both openers take
+  // the source's line before that row, so the second waits for the line and never holds the row the first still needs. B
+  // holds the line as a first opener does; an opener that took the row before the line would deadlock with it here (40P01).
   let agents: string[]
   beforeEach(async () => {
     const device = 'topic-race-' + owner
@@ -102,7 +102,7 @@ describe('two Agents opening topics on one source at once', () => {
   }
   it('both open, one after the other', async () => {
     await b.query('BEGIN')
-    await b.query('SELECT 1 FROM chat.chats WHERE id=$1 FOR SHARE', [source])
+    await b.query('SELECT chat.lock_lines(ARRAY[$1])', [source])
     await a.query('BEGIN')
     const first = openAs(a, agents[0]!, 'First').then(() => a.query('COMMIT'), async (error) => { await a.query('ROLLBACK'); throw error })
     await expectBlocked(first)

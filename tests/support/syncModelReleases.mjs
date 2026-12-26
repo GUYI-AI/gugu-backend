@@ -20,7 +20,38 @@ export const later = [
   '20261224050000_file_transfer_import_lookup',
   '20261224110000_remove_group_support',
   '20261224120000_expert_presets_retired',
-  '20261224230100_password_vault_conflict_status']
+  '20261224230100_password_vault_conflict_status',
+  '20261225030000_deleted_row_lookup_indexes',
+  '20261225060000_probe_own_seats',
+  '20261225070000_agent_sharing_removed',
+  '20261225080000_resolve_reads_one_snapshot',
+  '20261225081000_phone_sign_in_and_terms_consent_removed',
+  '20261225083000_number_changes_together',
+  '20261225093000_document_lease_key', // Two release names, not a key and its value. gitleaks:allow
+  '20261225100000_attachment_gc_key', // As above. gitleaks:allow
+  '20261225101000_expert_market',
+  '20261225101500_expert_account_live',
+  '20261225102000_provision_without_command_key',
+  '20261225102100_erasure_while_others_send',
+  '20261225104000_messages_sender_chat_index',
+  '20261225104100_agent_rows_follow_conversations',
+  '20261225110000_invite_policy',
+  '20261225113000_bot_get_updates_waits',
+  '20261225125000_search_reads_its_partitions',
+  '20261225130000_identity_removal_ends_access',
+  '20261225132000_friendship_exempt',
+  '20261225134000_sandbox_rule_required',
+  '20261225135000_invite_policy_present_members',
+  '20261225135500_account_session_check',
+  '20261225135800_line_first_topic_and_delete',
+  '20261225140000_system_notices_server_written',
+  '20261225145000_accounts_by_email',
+  '20261225150000_line_first_agent_lifecycle',
+  '20261226031500_search_by_verified_email',
+  '20261226040000_friend_requests_own_rows_first',
+  '20261226050000_retired_assistant_inbox_is_empty',
+  '20261226060000_sign_up_without_profile_email',
+  '20261226070000_installed_capabilities']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`

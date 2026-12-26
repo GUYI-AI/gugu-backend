@@ -34,9 +34,9 @@ export function releaseFromFile(file, sql) {
     // Only strip leading comments, before SQL starts. Removing comment-looking
     // lines inside a quoted value or block comment could hide a real separator.
     const statement = normalizedSql.replace(/^(?:[ \t]*--[^\n]*(?:\n|$)|[ \t]*\n)+/, '').trim()
-    const match = /^CREATE INDEX CONCURRENTLY IF NOT EXISTS ([a-z_][a-z_0-9]*) ON ([a-z_][a-z_0-9]*)\.[a-z_][a-z_0-9]*\b[^;]+;$/i.exec(statement)
+    const match = /^CREATE INDEX CONCURRENTLY IF NOT EXISTS ([a-z_][a-z_0-9]*) ON (([a-z_][a-z_0-9]*)\.[a-z_][a-z_0-9]*)\b[^;]+;$/i.exec(statement)
     const validation = /^ALTER TABLE ([a-z_][a-z_0-9]*)\.([a-z_][a-z_0-9]*) VALIDATE CONSTRAINT ([a-z_][a-z_0-9]*);$/i.exec(statement)
-    if (match) release.concurrentIndex = match[2] + '.' + match[1]
+    if (match) Object.assign(release, { concurrentIndex: match[3] + '.' + match[1], indexedTable: match[2] })
     else if (validation) release.constraintValidation = { table: (validation[1] + '.' + validation[2]).toLowerCase(), constraint: validation[3].toLowerCase() }
     else throw new Error('Nontransactional release must contain one CREATE INDEX CONCURRENTLY IF NOT EXISTS or ALTER TABLE VALIDATE CONSTRAINT: ' + version)
   }
@@ -68,8 +68,25 @@ UPDATE gugu_install.releases SET digest='${foundationDigest}' WHERE version='fou
 COMMIT;`)
 }
 
-/** query runs a complete SQL request on one connection. */
-export async function installFoundation(query) {
+// @@@one-search-partition - the foundation gives message search eight partitions, for a server with many groups. Each has a
+// PGroonga index that takes about 55 MB from its first message, so a few messages in many groups fill a small database.
+// While the table is new and empty, one partition takes their place. The parent gives it the same columns and indexes.
+const oneSearchPartition = `DO $partitions$
+DECLARE p regclass;
+BEGIN
+  FOR p IN SELECT inhrelid::regclass FROM pg_inherits WHERE inhparent = 'chat.message_search_docs'::regclass LOOP
+    EXECUTE 'DROP TABLE ' || p;
+  END LOOP;
+  CREATE TABLE chat.message_search_docs_0 PARTITION OF chat.message_search_docs FOR VALUES WITH (modulus 1, remainder 0);
+  GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE chat.message_search_docs_0 TO service_role;
+END $partitions$;`
+
+/**
+ * query runs a complete SQL request on one connection. searchPartitions (8 or 1) is chosen here once, for a new
+ * installation; an installed database keeps what it has.
+ */
+export async function installFoundation(query, { searchPartitions = 8 } = {}) {
+  if (![1, 8].includes(searchPartitions)) throw new Error('Message search has 1 or 8 partitions')
   const [state] = await query(`SELECT current_setting('server_version_num')::integer AS version,
     to_regnamespace('identity') IS NOT NULL AS has_identity,
     to_regnamespace('billing') IS NOT NULL AS has_billing,
@@ -79,7 +96,8 @@ export async function installFoundation(query) {
   if (!state || Number(state.version) < 170000) throw new Error('Gugu foundation requires PostgreSQL 17 or newer')
   if (!state.has_platform) throw new Error('Initialize Supabase Auth, Storage and Realtime before installing the foundation')
   if (state.has_ledger) {
-    if (!state.has_identity || state.has_billing) throw new Error('This is not a standalone community foundation')
+    if (state.has_billing) throw new Error('This database has an extension installed. Run setup with --extension <its checkout>')
+    if (!state.has_identity) throw new Error('This is not a standalone community foundation')
     const recorded = async () => {
       const rows = await query("SELECT digest FROM gugu_install.releases WHERE version='foundation-v1'", true)
       return rows.length === 1 ? rows[0].digest : null
@@ -97,12 +115,15 @@ DO $fresh$ BEGIN
   END IF;
 END $fresh$;
 ${foundationSql}
+${searchPartitions === 1 ? oneSearchPartition : ''}
 CREATE TABLE gugu_install.releases(version text PRIMARY KEY,digest text NOT NULL,installed_at timestamptz NOT NULL DEFAULT now());
 REVOKE ALL ON gugu_install.releases FROM PUBLIC,anon,authenticated;
 INSERT INTO gugu_install.releases(version,digest) VALUES('foundation-v1','${foundationDigest}');
 COMMIT;`)
   const [result] = await query("SELECT digest FROM gugu_install.releases WHERE version='foundation-v1'", true)
   if (result?.digest !== foundationDigest) throw new Error('Foundation installation could not be verified')
+  // PGroonga keeps the files of a dropped index until it is asked to clean up.
+  if (searchPartitions === 1) await query('SELECT extensions.pgroonga_vacuum()')
   return { installed: true, digest: foundationDigest }
 }
 
@@ -124,7 +145,7 @@ export async function authAuditIndexPresent(query) {
 
 // Releases that were published earlier and are no longer part of this source. A database that recorded one keeps the
 // ledger row and the objects it created; installation carries on. Only the versions listed here are accepted.
-const movedReleases = new Set(['20261222130000_organization_colleagues'])
+const movedReleases = new Set(['20261222130000_organization_colleagues', '20261225050000_terms_consent', '20261225010000_sign_in_by_phone'])
 
 /** Verify the whole ledger before doing work, preserving source order even for backfilled versions. */
 export async function pendingReleases(query) {
@@ -160,9 +181,17 @@ COMMIT;`
 /** The caller runs marked statements as individual requests, outside any enclosing transaction. */
 export async function installRelease(query, release) {
   if (release.concurrentIndex) {
-    await verifyConcurrentIndex(query, release, false)
+    // An interrupted build leaves an invalid index. Drop only that: this release's name on its table, with no build running.
+    // On another table the name is taken, valid index or not: IF NOT EXISTS would build nothing, and the release be recorded.
+    const left = await concurrentIndex(query, release)
+    if (left && !left.ours) throw new Error(`Index ${release.concurrentIndex} exists on another table; rename or remove it, then run the installer again`)
+    if (left?.building) throw new Error(`Index ${release.concurrentIndex} is being built by another session; run the installer again when it has ended`)
+    // Both statements wait for older transactions. Each wait ends here (55P03); running the installer again goes on from here.
+    await query("SET lock_timeout = '60s'")
+    if (left && !left.usable) await query('DROP INDEX CONCURRENTLY ' + release.concurrentIndex)
     await query(release.sql)
-    await verifyConcurrentIndex(query, release, true)
+    await query('RESET lock_timeout')
+    if (!(await concurrentIndex(query, release))?.usable) throw new Error('Concurrent index was not built: ' + release.concurrentIndex)
   }
   if (release.constraintValidation) {
     await query(release.sql)
@@ -215,10 +244,9 @@ export async function installReleases(query, { deferConcurrentIndexes, deferNont
   return { applied, versions: releases.map((release) => release.version) }
 }
 
-async function verifyConcurrentIndex(query, release, required) {
-  const [index] = await query(`SELECT indisvalid,indisready FROM pg_index WHERE indexrelid=to_regclass('${release.concurrentIndex}')`, true)
-  if (index && (!index.indisvalid || !index.indisready)) {
-    throw new Error(`Index ${release.concurrentIndex} is INVALID or not ready; inspect it, then run DROP INDEX CONCURRENTLY ${release.concurrentIndex} outside a transaction and retry the migration`)
-  }
-  if (required && !index) throw new Error('Concurrent index was not created: ' + release.concurrentIndex)
+async function concurrentIndex(query, release) {
+  const [index] = await query(`SELECT indisvalid AND indisready AS usable, indrelid=to_regclass('${release.indexedTable}') AS ours,
+    EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid=i.indexrelid) AS building
+    FROM pg_index i WHERE indexrelid=to_regclass('${release.concurrentIndex}')`, true)
+  return index
 }

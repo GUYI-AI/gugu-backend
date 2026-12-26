@@ -1,26 +1,31 @@
 // Run from a backend checkout, with a dedicated directory for the Supabase Docker stack.
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
 import pg from 'pg'
-import { checkPort, imageProgress, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
-import { prepareFiles, configureFiles, offerFiles } from './setup-files.mjs'
+import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
+import { prepareFiles, configureFiles, declareCapabilities, offerFiles } from './setup-files.mjs'
+import { backupMissing, loadExtension } from './setup-extension.mjs'
+import { offlinePackage, sourceCommit } from './offline-package.mjs'
+import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
 import { apiSchemas, checkClientDir, codeLine, configureAttachments, printConnection, writeClientConfig } from './setup-common.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { values } = parseArgs({ options: {
   'source-dir': { type: 'string' }, 'stack-dir': { type: 'string' }, 'client-dir': { type: 'string' },
-  'api-port': { type: 'string' }, 'inbox-port': { type: 'string' },
+  'api-port': { type: 'string' }, 'inbox-port': { type: 'string' }, extension: { type: 'string' },
 } })
 if (!values['stack-dir']) throw new Error('Supply --stack-dir pointing to the prepared Supabase Docker directory. See docs/self-hosting-linux.md.')
 const stack = path.resolve(values['stack-dir'])
 const source = path.resolve(values['source-dir'] || root)
-const { installFoundation, installReleases } = await import(pathToFileURL(path.join(source, 'scripts/foundation.mjs')))
+const community = await import(pathToFileURL(path.join(source, 'scripts/foundation.mjs')))
+const { installFoundation, installReleases } = community
+const extension = await loadExtension(values.extension, source)
 // Deploy the functions the installed source declares: an older source has none added since. A declared one
 // without its folder fails the copy below.
 const edgeFunctions = [...readFileSync(path.join(source, 'supabase/config.toml'), 'utf8').matchAll(/^\[functions\.([\w-]+)\]/gm)].map(match => match[1])
@@ -32,9 +37,12 @@ const composeFile = path.join(stack, 'docker-compose.gugu.yml')
 const read = file => readFileSync(file, 'utf8')
 const env = Object.fromEntries(['HOME', 'PATH', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR', 'DOCKER_HOST'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
 if (env.DOCKER_HOST && !env.DOCKER_HOST.startsWith('unix://')) throw new Error('Use the local Docker engine')
+// Set while the services are stopped. From then on a closed terminal does not end the installation or the commands it runs.
+let paused = false
+let starting
 function run(program, args, input, cwd = stack) {
   try {
-    return execFileSync(program, args, { cwd, encoding: 'utf8', env, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 })
+    return execFileSync(...paused ? ['setsid', ['-w', program, ...args]] : [program, args], { cwd, encoding: 'utf8', env, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 })
   } catch (error) {
     // Docker interpolation and the upstream key utilities can include private values in their output.
     const step = args[0] === 'compose' ? 'compose ' + args[composeArgs.length] : args[0]
@@ -57,6 +65,19 @@ function validateSettings(text) {
   for (const key of ['POSTGRES_PASSWORD', 'JWT_SECRET', 'ANON_KEY', 'SERVICE_ROLE_KEY']) {
     if (!settings[key] || settings[key] === sample[key]) throw new Error('Initialize the stack with unique keys before installing Gugu')
   }
+  // The template's values are public. An installation keeps its own secrets, so refuse instead of replacing them.
+  // The commands of the template's own generate-keys.sh: services refuse to start with some other lengths.
+  const generate = {
+    S3_PROTOCOL_ACCESS_KEY_ID: 'openssl rand -hex 16', S3_PROTOCOL_ACCESS_KEY_SECRET: 'openssl rand -hex 32',
+    DASHBOARD_PASSWORD: 'openssl rand -hex 16', SECRET_KEY_BASE: 'openssl rand -base64 48',
+    REALTIME_DB_ENC_KEY: 'openssl rand -hex 8', VAULT_ENC_KEY: 'openssl rand -hex 16', PG_META_CRYPTO_KEY: 'openssl rand -base64 24',
+  }
+  const unchanged = Object.keys(generate).filter(key => settings[key] && settings[key] === sample[key])
+  if (unchanged.length) {
+    throw new Error('The stack .env still has the template values for ' + unchanged.join(', ') +
+      '. Read "Template secrets" in docs/self-hosting-linux.md, set each key to the output of its command and rerun setup.\n' +
+      unchanged.map(key => `  ${key}: ${generate[key]}`).join('\n'))
+  }
   return settings
 }
 if (!existsSync(envFile)) {
@@ -72,6 +93,8 @@ if (!existsSync(envFile)) {
     API_GW_HTTP_PORT: apiPort, GUGU_INBOX_PORT: inboxPort, SUPABASE_PUBLIC_URL: publicUrl,
     API_EXTERNAL_URL: publicUrl + '/auth/v1', SITE_URL: publicUrl,
     SMTP_HOST: 'gugu-inbox', SMTP_PORT: 1025, SMTP_USER: '', SMTP_PASS: '', SMTP_SENDER_NAME: 'Gugu',
+    // Phone sign-in needs an SMS provider, so it starts off. Turning it on is the operator's choice.
+    ENABLE_PHONE_SIGNUP: 'false', ENABLE_PHONE_AUTOCONFIRM: 'false',
   }
   let config = example
   for (const [key, value] of Object.entries(defaults)) {
@@ -88,11 +111,43 @@ chmodSync(envFile, 0o600)
 const settings = validateSettings(read(envFile))
 const inbox = settings.SMTP_HOST === 'gugu-inbox'
 const schemas = new Set((settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean))
-for (const schema of apiSchemas) schemas.add(schema)
+for (const schema of [...apiSchemas, ...extension?.schemas ?? []]) schemas.add(schema)
 // The upgrade test also bootstraps historical releases that predate the file service API.
 const documents = existsSync(path.join(source, 'supabase/migrations/20261220250000_files_api.sql'))
-const files = documents ? prepareFiles(stack, source) : ''
-const overrides = `services:
+// An older source has nowhere to declare the service. The next upgrade declares it.
+const declares = documents && existsSync(path.join(source, 'supabase/migrations/20261226070000_installed_capabilities.sql'))
+// Every refusal that depends on the extension comes before the first write, so it leaves the server as it was.
+if (extension) {
+  if (!declares) throw new Error('This backend source is too old for an extension')
+  await extension.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source, commit: sourceCommit(source) })
+}
+const docker = (...args) => run('docker', args)
+const packaged = offlinePackage(source)
+await packaged?.load(docker)
+if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
+  const reach = step => {
+    try { return step() } catch (error) {
+      throw new Error('Could not reach the database. Nothing was changed. Check docker compose ps --all in the stack directory. ' + error.message)
+    }
+  }
+  reach(() => compose('up', '-d', '--wait', '--wait-timeout', '240', '--no-recreate', 'db'))
+  const says = sql => reach(() => run('docker', [...composeArgs, 'exec', '-T', 'db', 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', sql])).trim() === 't'
+  if (says("SELECT to_regclass('gugu_install.releases') IS NOT NULL")) {
+    if (!extension && says("SELECT to_regnamespace('billing') IS NOT NULL")) {
+      throw new Error('This server has an extension installed. Nothing was changed. Run setup:linux with the same --extension.')
+    }
+    const missing = extension && says('SELECT EXISTS (SELECT 1 FROM auth.users)') && backupMissing(stack)
+    if (missing) {
+      throw new Error(missing + ' Nothing was changed. Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
+    }
+  }
+}
+const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
+// On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
+// As long as Compose waits; a container that exits still ends the wait at once.
+const overrides = `x-patient: &patient
+  start_period: 240s
+services:
   studio:
     profiles: [dashboard]
   meta:
@@ -101,18 +156,25 @@ const overrides = `services:
     profiles: [pooler]
   db:
     container_name: !reset null
+    healthcheck: *patient
     ports: !override ["127.0.0.1::5432"]
   api-gw:
     container_name: !reset null
+    healthcheck: *patient
     ports: !override ["127.0.0.1:\${API_GW_HTTP_PORT:-8000}:8000"]
 ${documents ? `    volumes:
       - ./volumes/gugu-files/lds.template.yaml:/etc/envoy/lds.template.yaml:ro
       - ./volumes/gugu-files/cds.yaml:/etc/envoy/cds.yaml:ro
   gugu-files:
+    healthcheck: *patient
 ${files}
 ` : ''}  auth:
     container_name: !reset null
+    healthcheck: *patient
     environment:
+      # A phone number always takes a text message code, whatever .env says. The template turns this off,
+      # and existing installations still carry its setting.
+      GOTRUE_SMS_AUTOCONFIRM: "false"
       GOTRUE_MAILER_OTP_LENGTH: "6"
       GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://gugu-templates/otp.html
       GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://gugu-templates/otp.html
@@ -122,25 +184,34 @@ ${files}
     volumes: ["./volumes/gugu-mail:/usr/share/nginx/html:ro"]
   rest:
     container_name: !reset null
+    healthcheck: *patient
     environment:
       PGRST_DB_SCHEMAS: ${JSON.stringify([...schemas].join(','))}
   realtime:
     container_name: !reset null
+    healthcheck: *patient
   storage:
     container_name: !reset null
+    healthcheck: *patient
   imgproxy:
     container_name: !reset null
+    healthcheck: *patient
   functions:
     container_name: !reset null
+    healthcheck: *patient
     environment:
       GUGU_PUBLIC_SUPABASE_URL: "\${SUPABASE_PUBLIC_URL}"
-` + (documents ? '      GUGU_FILES_URL: http://gugu-files:18320\n' : '') + (inbox ? `  gugu-inbox:
-    image: public.ecr.aws/supabase/mailpit:v1.22.3
+` + Object.entries(extension?.environment(settings) ?? {}).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (documents ? '      GUGU_FILES_URL: http://gugu-files:18320\n' : '') + (inbox ? `  gugu-inbox:
+    image: ${inboxImage}
     restart: unless-stopped
     ports: ["127.0.0.1:\${GUGU_INBOX_PORT:-8025}:8025"]
+` : '') + (extension ? `  gugu-pages:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    volumes: ["./volumes/gugu-pages:/usr/share/nginx/html:ro"]
 ` : '')
 writeFileSync(composeFile, overrides)
-const { name: project, services } = JSON.parse(compose('config', '--format', 'json'))
+const { name: project, services, volumes } = JSON.parse(compose('config', '--format', 'json'))
 const active = run('docker', ['ps','-a','--filter','label=com.docker.compose.project=' + project,
   '--format','{{.Label "com.docker.compose.project.working_dir"}}']).split('\n').filter(Boolean)
 if (active.some(dir => dir !== stack)) throw new Error('The Compose project already belongs to another directory. Choose another project name.')
@@ -176,6 +247,9 @@ if (!existsSync(otp)) {
 if (!lstatSync(otp).isFile() || !(lstatSync(mail).mode & 0o001) || !(lstatSync(otp).mode & 0o004)) {
   throw Error('The mail container needs access to volumes/gugu-mail/otp.html. Restore the template and its directory permissions.')
 }
+if (packaged) {
+  packaged.fill(docker, { name: volumes['deno-cache'].name, project, image: services.functions.image })
+}
 console.log('Starting the Supabase services on loopback.')
 // PostgREST cannot build its schema cache until the application schemas exist.
 async function up(...names) {
@@ -186,8 +260,9 @@ async function up(...names) {
   const timer = setInterval(() => progress.waiting(Math.floor((performance.now() - start) / 1000), phase), 15000)
   try {
     const child = spawn('docker', [...composeArgs, '--progress', 'plain', 'up', '-d', '--wait', '--wait-timeout', '240', ...names],
-      { cwd: stack, env, stdio: ['ignore', 'ignore', 'pipe'] })
+      { cwd: stack, env, stdio: ['ignore', 'ignore', 'pipe'], detached: paused })
     createInterface({ input: child.stderr }).on('line', progress.line)
+    starting = child
     const [code, signal] = await once(child, 'close')
     if (code === 0) return
     failure = code ?? signal
@@ -203,7 +278,7 @@ async function up(...names) {
     status = 'Service status unavailable'
   }
   throw Error(`Starting ${phase} failed. docker compose up failed (${failure}). Command output withheld.` +
-    (status ? ' ' + status + '.' : '') + ' Check docker compose ps --all in the stack directory before retrying.')
+    progress.failure() + (status ? ' ' + status + '.' : '') + ' Check docker compose ps --all in the stack directory before retrying.')
 }
 await up('db', 'auth', 'realtime', 'storage', 'gugu-templates', ...(inbox ? ['gugu-inbox'] : []))
 const address = compose('port', 'db', '5432').trim().match(/^127\.0\.0\.1:(\d+)$/)
@@ -217,30 +292,71 @@ const functions = services.functions.environment
 if (!functions.SUPABASE_ANON_KEY || !functions.SUPABASE_SERVICE_ROLE_KEY) throw new Error('The function service needs its Supabase keys')
 console.log('Checking the database and applying missing releases.')
 await db.connect()
+const down = () => console.error('Setup stopped half-way and THE SERVER IS DOWN. What was installed is kept. After correcting the error below, run the same command again:\n  pnpm run setup:linux ' +
+  process.argv.slice(2).join(' '))
 try {
-  await installFoundation(query)
+  const layered = Boolean(extension && await extension.installed(query))
+  if (extension) {
+    // Both layers change under one downtime: nobody waits for a lock, and no measured time limit is needed.
+    paused = true
+    outliveTerminal()
+    for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+      if (paused) {
+        starting?.kill()
+        down()
+      }
+      console.error('Interrupted.')
+      process.exit(1)
+    })
+    console.log('Stopping the API, the functions and the document service until the installation is complete.')
+    compose('stop', 'api-gw', 'functions', 'rest', 'gugu-files')
+  }
+  if (!layered) await installFoundation(query, { searchPartitions: 1 })
   // Only the Auth table owner prepares the optional index. All application releases run as postgres.
   if (!(await authAuditIndexPresent(query))) run('docker', [...composeArgs,
     'exec', '-T', 'db', 'psql', '-X', '-q', '-U', 'supabase_admin', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],
     read(path.join(root, 'ops/auth-audit-retention-index.sql')))
-  const { applied, versions } = await installReleases(query)
+  const { applied, versions } = layered ? { applied: [], versions: [] } : await installReleases(query)
+  if (extension) {
+    console.log(`Installing ${extension.name}${layered ? ' and the backend releases' : ''}.`)
+    const journal = path.join(stack, 'gugu-setup.log')
+    console.log('Its details go to ' + journal)
+    await extension.install(db, community, { publicUrl, settings, log: line => appendFileSync(journal, new Date().toISOString() + ' ' + line + '\n', { mode: 0o600 }) })
+    await declareCapabilities(db, extension.capabilities)
+  }
   if (documents) {
     console.log('Configuring the document service.')
     await configureFiles(db, stack, functions.SUPABASE_JWKS)
     // Bring the service up first. A failed build or health check must not advertise a live editor.
-    await up('--no-deps', '--build', '--force-recreate', 'gugu-files')
+    const { image } = services['gugu-files']
+    const built = run('docker', ['image', 'ls', '-q', image]).trim()
+    await up('--no-deps', ...(built ? [] : ['--build']), '--force-recreate', 'gugu-files')
   }
-  console.log(`Releases applied: ${applied.length} of ${versions.length}.`)
+  if (!layered) console.log(`Releases applied: ${applied.length} of ${versions.length}.`)
   console.log('Configuring attachments and deploying the API and functions.')
-  await configureAttachments(query, 'http://api-gw:8000', functions.SUPABASE_SERVICE_ROLE_KEY)
+  await configureAttachments(query, 'http://api-gw:8000')
   // Keep the deployed functions untouched if the release ledger or an upgrade is refused.
   for (const name of [...edgeFunctions, '_shared']) {
     const dest = path.join(stack, 'volumes/functions', name)
     if (existsSync(dest) && !lstatSync(dest).isDirectory()) throw new Error('Unexpected function directory ' + name)
     cpSync(path.join(source, 'supabase/functions', name), dest, { recursive: true })
   }
+  if (extension) {
+    for (const name of [...extension.functions.names, '_shared']) {
+      const from = path.join(extension.functions.directory, name)
+      if (existsSync(from)) cpSync(from, path.join(stack, 'volumes/functions', name), { recursive: true })
+    }
+    const pages = path.join(stack, 'volumes/gugu-pages')
+    mkdirSync(pages, { recursive: true })
+    for (const file of Object.values(extension.pages.routes)) {
+      cpSync(path.join(extension.pages.directory, file), path.join(pages, file), { recursive: true })
+    }
+    run('chmod', ['-R', 'a+rX', pages])
+    await up('--no-deps', 'gugu-pages')
+  }
   await up('--no-deps', '--force-recreate', 'rest', 'functions')
   await up('--no-deps', '--force-recreate', 'api-gw')
+  paused = false
   if (documents) {
     const probe = await fetch('http://127.0.0.1:' + apiPort + '/files/00000000-0000-4000-8000-000000000000', {
       redirect: 'manual', signal: AbortSignal.timeout(5000),
@@ -248,8 +364,11 @@ try {
     await probe.body?.cancel()
     if (probe.status !== 401) throw Error('Expected the document service to require a login, received HTTP ' + probe.status)
     // Clients cache the capability for the session. Offer it only after the gateway reaches the service.
-    await offerFiles(db)
+    if (declares) await offerFiles(db)
   }
+} catch (error) {
+  if (paused) down()
+  throw error
 } finally { await db.end() }
 console.log('Verifying backend capabilities through the loopback gateway.')
 const response = await fetch('http://127.0.0.1:' + apiPort + '/rest/v1/rpc/capabilities', {
@@ -257,7 +376,20 @@ const response = await fetch('http://127.0.0.1:' + apiPort + '/rest/v1/rpc/capab
 })
 if (!response.ok) throw new Error('Backend capabilities check failed with HTTP ' + response.status)
 const result = await response.json()
-if (documents && !result.capabilities?.includes('collab_files')) throw Error('Missing collab_files after setup')
+if (declares && !result.capabilities?.includes('collab_files')) throw Error('Missing collab_files after setup')
+// The runtime loads a function, and its npm packages, on the first request. Without them the server looks installed and sends no mail or file.
+const silent = []
+for (const name of [...edgeFunctions, ...extension?.functions.names ?? []]) {
+  try {
+    const answer = await fetch('http://127.0.0.1:' + apiPort + '/functions/v1/' + name, { headers: { apikey: functions.SUPABASE_ANON_KEY }, signal: AbortSignal.timeout(150000) })
+    if ((await answer.text()).includes('BOOT_ERROR')) silent.push(name)
+  } catch {
+    // The others would wait as long for the same registry.
+    silent.push(name)
+    break
+  }
+}
+if (silent.length) throw Error(`The server is up, but these functions do not start: ${silent.join(', ')}. They need their npm packages from registry.npmjs.org once. Run docker compose logs functions in the stack directory for the reason, then run setup again.`)
 writeClientConfig(clientDir, publicUrl, functions.SUPABASE_ANON_KEY)
 console.log(`Gugu backend installed. Verified the local API at http://127.0.0.1:${apiPort}.`)
 console.log(inbox ? `Sign-in codes go to the local test inbox at http://127.0.0.1:${inboxPort}. Keep it private.`

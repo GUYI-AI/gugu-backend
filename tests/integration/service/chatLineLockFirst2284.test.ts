@@ -82,7 +82,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await admin.query('DELETE FROM chat.file_previews WHERE account_id=ANY($1::text[])', [users])
   await admin.query('DELETE FROM chat.file_blob_uploads WHERE uploader=ANY($1::text[])', [users])
+  await admin.query('DELETE FROM chat.chats WHERE source_chat_id=$1', [group])
   await admin.query('DELETE FROM chat.chats WHERE id=$1', [group])
+  await admin.query('DELETE FROM identity.users WHERE owner_user_id=ANY($1::text[])', [users])
   await admin.query('DELETE FROM identity.gugu_devices WHERE user_id=ANY($1::uuid[])', [users])
   await admin.query('DELETE FROM chat.file_blobs WHERE created_by=ANY($1::text[])', [users])
   await admin.query('DELETE FROM auth.users WHERE id=ANY($1::uuid[])', [users])
@@ -111,6 +113,37 @@ describe('#2284 the line before any row', () => {
     expect(outcomes).toEqual({ published: null, inserted: null })
     const { rows } = await admin.query<{ n: number }>('SELECT count(*)::int AS n FROM chat.messages WHERE chat_id=$1', [group])
     expect(rows[0]!.n).toBeGreaterThanOrEqual(2)
+  })
+
+  it.each([false, true])('opening a topic queues on the line before it locks the source conversation row (from a message: %s)', async (fromMessage) => {
+    const [opener, sender] = [users[0]!, users[1]!], source = fromMessage ? randomUUID() : null
+    if (source) await admin.query("INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type,client_message_id) VALUES ($1,$2,$3,'the source','text',$1)", [source, group, sender])
+    const outcomes = await lineThenRow(
+      (client) => asUser(client, opener).then(() => client.query("SELECT chat_id FROM chat.create_topic($1,$2,'line first')", [group, source])),
+      (client) => insertText(client, sender, 'sent while a topic is being opened'))
+    expect(outcomes).toEqual({ held: null, called: null })
+  })
+
+  it('deleting a message queues on the line before it locks the list head', async () => {
+    const [author, sender] = [users[0]!, users[1]!], message = randomUUID()
+    await admin.query("INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type,client_message_id) VALUES ($1,$2,$3,'to be deleted','text',$1)", [message, group, author])
+    const outcomes = await lineThenRow(
+      (client) => asUser(client, author).then(() => client.query('SELECT * FROM chat.delete_message($1)', [message])),
+      (client) => insertText(client, sender, 'sent while a message is being deleted'))
+    expect(outcomes).toEqual({ held: null, called: null })
+  })
+
+  it('settling a question card queues on the line before it locks the card, the order deletion has', async () => {
+    const owner = users[0]!, agent = randomUUID(), card = randomUUID(), device = randomUUID()
+    await admin.query(`INSERT INTO identity.gugu_devices(device_id,user_id,label,hostname,platform) VALUES($1,$2,'Line card','fixture','linux')`, [device, owner])
+    await admin.query(`INSERT INTO identity.users(id,type,display_name,owner_user_id,device_id) VALUES($1,'agent','line card',$2,$3)`, [agent, owner, device])
+    await admin.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES ($1,$2,'member')", [group, agent])
+    await admin.query("INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type,client_message_id) VALUES ($1,$2,$3,$4,'card',$1)", [card, group, agent,
+      JSON.stringify({ v: 1, type: 'question', text: 'Which?', options: ['A'], ownerUserId: owner, questionId: 'agent-question:' + card, sessionId: 's', projectId: 'p', deviceId: device, machineLabel: 'm' })])
+    const outcomes = await lineThenRow(
+      (client) => asUser(client, owner).then(() => client.query("SELECT chat.settle_agent_question_card($1,'withdrawn')", [card])),
+      (client) => client.query('SELECT 1 FROM chat.messages WHERE id=$1 FOR UPDATE', [card]))
+    expect(outcomes).toEqual({ held: null, called: null })
   })
 
   it('a file revision queues on the line before it locks the workspace row', async () => {

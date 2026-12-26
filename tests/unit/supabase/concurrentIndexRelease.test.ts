@@ -1,19 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { installReleases, releaseFromFile, releases } from '../../../scripts/foundation.mjs'
 
-// No published release builds an index concurrently now; this one stands for the next.
+// Stands for the next release that builds an index concurrently.
 const index = releaseFromFile('20980101000000_probe_concurrent.sql',
   '-- gugu:transaction off\nCREATE INDEX CONCURRENTLY IF NOT EXISTS probe_idx ON chat.messages (id);\n')
 releases.push(index)
 const split = releases.find((r) => r.previousDigest)!
-function fixture({ legacy = false, missingSplit = false, present = false, invalid = false, failCreate = false } = {}) {
+function fixture({ legacy = false, missingSplit = false, present = false, invalid = false, ours = true, building = false, failCreate = false } = {}) {
   const ledger = new Map(releases.filter((r) => r !== index && (!missingSplit || r !== split)).map((r) => [r.version, r.digest]))
   if (legacy) ledger.set(split.version, split.previousDigest)
   const sent: string[] = []
   const query = async (sql: string) => {
     sent.push(sql)
     if (sql.startsWith('SELECT version,digest')) return [...ledger].map(([version,digest]) => ({ version,digest }))
-    if (sql.startsWith('SELECT indisvalid')) return present ? [{ indisvalid: !invalid, indisready: true }] : []
+    if (sql.startsWith('SELECT indisvalid')) return present ? [{ usable: !invalid, ours, building }] : []
+    if (sql === 'DROP INDEX CONCURRENTLY chat.probe_idx') { present = invalid = false; return [] }
     if (sql === index.sql) {
       if (failCreate) throw new Error('build cancelled')
       present = true
@@ -34,8 +35,9 @@ describe('a concurrent index release', () => {
     const create = f.sent.indexOf(index.sql)
     expect(create).toBeGreaterThan(0)
     expect(f.sent[create]).not.toMatch(/BEGIN|COMMIT/)
-    expect(f.sent[create + 1]).toContain('SELECT indisvalid')
-    expect(f.sent[create + 2]).toContain(`VALUES('${index.version}','${index.digest}')`)
+    expect(f.sent[create + 1]).toBe('RESET lock_timeout')
+    expect(f.sent[create + 2]).toContain('SELECT indisvalid')
+    expect(f.sent[create + 3]).toContain(`VALUES('${index.version}','${index.digest}')`)
   })
   it('accepts only the known legacy digest, preserves that row and skips its body', async () => {
     const f = fixture({ legacy: true, present: true })
@@ -57,11 +59,23 @@ describe('a concurrent index release', () => {
     await expect(installReleases(f.query)).rejects.toThrow(/does not know/)
     expect(f.sent).toHaveLength(1)
   })
-  it('rejects INVALID indexes before IF NOT EXISTS can hide them', async () => {
+  it('drops the invalid index an interrupted build of this release left, and builds it again', async () => {
     const f = fixture({ present: true, invalid: true })
-    await expect(installReleases(f.query)).rejects.toThrow(/DROP INDEX CONCURRENTLY/)
-    expect(f.sent).not.toContain(index.sql)
-    expect(f.ledger.has(index.version)).toBe(false)
+    expect((await installReleases(f.query)).applied).toEqual([index.version])
+    expect(f.sent.slice(2, 6)).toEqual(["SET lock_timeout = '60s'", 'DROP INDEX CONCURRENTLY chat.probe_idx', index.sql, 'RESET lock_timeout'])
+    expect(f.ledger.has(index.version)).toBe(true)
+  })
+  it.each([
+    ['keeps a valid index that was not recorded', { present: true }, null],
+    ['leaves an index another session is building', { present: true, invalid: true, building: true }, /being built by another session/],
+    ['leaves an invalid index of the same name on another table', { present: true, invalid: true, ours: false }, /exists on another table/],
+    ['refuses a valid index of the same name on another table', { present: true, ours: false }, /exists on another table/],
+  ])('%s', async (_name, state, refused) => {
+    const f = fixture(state)
+    if (refused) await expect(installReleases(f.query)).rejects.toThrow(refused)
+    else expect((await installReleases(f.query)).applied).toEqual([index.version])
+    expect(f.sent.filter(sql => sql.startsWith('DROP'))).toEqual([])
+    expect(f.ledger.has(index.version)).toBe(!refused)
   })
   it('does not record a cancelled build', async () => {
     const f = fixture({ failCreate: true })
