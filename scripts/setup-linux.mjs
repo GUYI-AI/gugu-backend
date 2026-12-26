@@ -111,15 +111,29 @@ const settings = validateSettings(read(envFile))
 const inbox = settings.SMTP_HOST === 'gugu-inbox'
 const schemas = new Set((settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean))
 for (const schema of [...apiSchemas, ...extension?.schemas ?? []]) schemas.add(schema)
-// Before the first write: the gateway would lose the extension's pages at its next restart.
-if (!extension && existsSync(composeFile) && read(composeFile).includes('  gugu-pages:')) {
-  throw new Error('This server was installed with an extension. Nothing was changed. Run setup:linux with the same --extension.')
-}
 // The upgrade test also bootstraps historical releases that predate the file service API.
 const documents = existsSync(path.join(source, 'supabase/migrations/20261220250000_files_api.sql'))
-const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
 // An older source has nowhere to declare the service. The next upgrade declares it.
 const declares = documents && existsSync(path.join(source, 'supabase/migrations/20261226070000_installed_capabilities.sql'))
+// Every refusal that depends on the extension comes before the first write, so it leaves the server as it was.
+if (extension) {
+  if (!declares) throw new Error('This backend source is too old for an extension')
+  await extension.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source })
+}
+if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
+  compose('up', '-d', '--wait', '--no-recreate', 'db')
+  const says = sql => run('docker', [...composeArgs, 'exec', '-T', 'db', 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', sql]).trim() === 't'
+  if (says("SELECT to_regclass('gugu_install.releases') IS NOT NULL")) {
+    if (!extension && says("SELECT to_regnamespace('billing') IS NOT NULL")) {
+      throw new Error('This server has an extension installed. Nothing was changed. Run setup:linux with the same --extension.')
+    }
+    const missing = extension && says('SELECT EXISTS (SELECT 1 FROM auth.users)') && backupMissing(stack)
+    if (missing) {
+      throw new Error(missing + ' Nothing was changed. Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
+    }
+  }
+}
+const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
 const overrides = `services:
   studio:
     profiles: [dashboard]
@@ -174,11 +188,6 @@ ${files}
     restart: unless-stopped
     volumes: ["./volumes/gugu-pages:/usr/share/nginx/html:ro"]
 ` : '')
-if (extension) {
-  if (!declares) throw new Error('This backend source is too old for an extension')
-  const publicUrl = settings.SUPABASE_PUBLIC_URL
-  await extension.check({ settings, publicUrl, source })
-}
 writeFileSync(composeFile, overrides)
 const { name: project, services } = JSON.parse(compose('config', '--format', 'json'))
 const active = run('docker', ['ps','-a','--filter','label=com.docker.compose.project=' + project,
@@ -264,11 +273,6 @@ try {
   const layered = Boolean(extension && await extension.installed(query))
   if (extension) {
     // Both layers change under one downtime: nobody waits for a lock, and no measured time limit is needed.
-    const [used] = await query("SELECT to_regclass('gugu_install.releases') IS NOT NULL AND EXISTS (SELECT 1 FROM auth.users) AS yes")
-    const missing = used.yes && backupMissing(stack)
-    if (missing) {
-      throw new Error(missing + ' Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
-    }
     paused = true
     outliveTerminal()
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {

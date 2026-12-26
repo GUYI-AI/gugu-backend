@@ -15,7 +15,8 @@ import { pathToFileURL } from 'node:url'
  *                            the result is written to a Compose file
  *   check({ settings, publicUrl, source })  throws before anything is changed when a setting is missing or the backend
  *                            source is not the one it was made for
- *   installed(query)         whether this database already has the layer
+ *   installed(query)         whether this database already has the layer. A layer creates the schema `billing`: that is how the
+ *                            community installer knows it is there
  *   install(db, community, { publicUrl, settings })  brings the layer up to date. On a database that has it, that includes
  *                            the community releases, in the order the two layers need; otherwise they are already in
  */

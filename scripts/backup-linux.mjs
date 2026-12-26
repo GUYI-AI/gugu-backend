@@ -10,7 +10,7 @@ if (!values['stack-dir'] || !values.to) throw Error('Usage: pnpm run backup:linu
 const stack = path.resolve(values['stack-dir']), to = path.resolve(values.to)
 if (!existsSync(path.join(stack, 'docker-compose.gugu.yml'))) throw Error('No Gugu installation in ' + stack)
 if (to === stack || to.startsWith(stack + path.sep)) throw Error('Keep backups outside the stack directory')
-for (const name of ['volumes/db/data', 'volumes/storage']) {
+for (const name of ['volumes', 'volumes/db', 'volumes/db/data', 'volumes/storage']) {
   // An archive holds a link, not what it leads to.
   if (!lstatSync(path.join(stack, name)).isDirectory()) throw Error(`${path.join(stack, name)} is not a directory, so a backup would miss its data. Mount the other disk there (mount --bind) instead of linking to it.`)
 }
@@ -28,6 +28,9 @@ const inside = (script, ...mounts) => docker('run', '--rm', '--name', container,
 const needed = Number((await inside("(du -sk /backup/stack /backup/db-config 2>/dev/null || true) | awk '{ sum += $1 } END { print sum }'")).trim()) * 1024
 const { bavail, bsize } = statfsSync(to), free = bavail * bsize
 if (!(needed < free)) throw Error(`The server holds ${Math.ceil(needed / 2 ** 20)} MB and ${to} has ${Math.floor(free / 2 ** 20)} MB free. Choose a directory on a larger disk.`)
+// While the server still runs: a directory this user may not write to would only show after the archive is made.
+writeFileSync(part, '', { flag: 'wx' })
+rmSync(part)
 const running = (await compose('ps', '--services', '--status', 'running')).split('\n').filter(Boolean)
 
 outliveTerminal()
@@ -46,8 +49,8 @@ try {
   session.check()
   renameSync(part, file)
 } finally {
-  // First, so that the database does not start on a full disk.
-  rmSync(part, { force: true })
+  // First, so that the database does not start on a full disk. Whatever happens here, the services start.
+  try { rmSync(part, { force: true }) } catch (error) { console.error('Remove ' + part + ' yourself: ' + error.message) }
   if (running.length) {
     console.log('Starting the services again.')
     await compose('start', ...running)
