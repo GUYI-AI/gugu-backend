@@ -17,7 +17,9 @@ const template = path.resolve(values.template), stack = path.resolve(values['sta
 // A stack has the same layout, with keys and messages in it.
 for (const name of ['.env', 'docker-compose.gugu.yml', 'volumes/db/data']) if (existsSync(path.join(template, name))) throw Error(`${template} is an installation, not the untouched template: it has ${name}`)
 const composeFile = readFileSync(path.join(template, 'docker-compose.yml'), 'utf8')
-if (composeFile !== readFileSync(path.join(stack, 'docker-compose.yml'), 'utf8')) throw Error('The test server was made from another template')
+// The first setup turns on a few settings of its copy, so the images tell whether it is the same release.
+const release = text => text.match(/^\s+image: .*$/gm).join()
+if (release(composeFile) !== release(readFileSync(path.join(stack, 'docker-compose.yml'), 'utf8'))) throw Error('The test server was made from another template')
 const compose = ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', 'docker-compose.gugu.yml']
 const images = [...new Set((await command('docker', [...compose, 'config', '--images'], { cwd: stack })).split('\n').filter(Boolean))].sort()
 if (!images.includes(filesImage(root))) throw Error('The test server was installed from another backend source. Run setup:linux on it from this one first.')
