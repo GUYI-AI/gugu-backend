@@ -8,7 +8,7 @@
 
 ## 在自己的 Linux 服务器上安装
 
-首次安装先按 [Linux 指南](docs/self-hosting-linux.md) 准备独立的 Supabase Docker 模板目录。安装和升级都运行 `pnpm run setup:linux --stack-dir /path/to/stack`。如果同一台机器上还有客户端源码，可加 `--client-dir /path/to/gugu` 写入客户端连接配置。升级请使用原目录，保留原有配置和数据。
+首次安装先按 [Linux 指南](docs/self-hosting-linux.md) 准备独立的 Supabase Docker 模板目录。安装和升级都运行 `pnpm run setup:linux --stack-dir /path/to/stack`。如果同一台机器上还有客户端源码，可加 `--client-dir /path/to/gugu` 写入客户端连接配置。装好后在官方客户端的登录页点**连接到你自己部署的咕咕**，填服务器地址。升级请使用原目录，保留原有配置和数据。
 
 国内拉取 Docker Hub 镜像慢时，可在 `/etc/docker/daemon.json` 的 `registry-mirrors` 列表中加入可信的 HTTPS 镜像源地址，按 [Docker 指南](https://docs.docker.com/docker-hub/image-library/mirror/#configure-the-docker-daemon) 重载配置。此设置仅适用于 Docker Hub，仍需能访问 `ghcr.io` 和 `public.ecr.aws`。
 
@@ -21,10 +21,10 @@
 ```sh
 pnpm install --frozen-lockfile
 # 在本机设置 SUPABASE_PROJECT_REF 和 SUPABASE_ACCESS_TOKEN；不要发到聊天或提交 Git。
-pnpm run setup --client-dir /path/to/gugu
+pnpm run setup
 ```
 
-工具会检查项目为空，在一个事务里安装基线，再按顺序安装后续 release；然后配置 API schema、部署 `server-login`、`attachments`、`group-webhook`、`bot-api`、`account-deletion` 和 `face`、设置附件回收任务，最后写入客户端 `.envs/local.env`。客户端获得公共 URL 和 anon key，保留原有网站、中转和下载站设置；`public.capabilities()` 不提供官方托管和官方模型，客户端就不显示它们。模型在客户端配置你自己的 Claude 账号或 API。
+工具会检查项目为空，在一个事务里安装基线，再按顺序安装后续 release；然后配置 API schema、部署 `server-login`、`attachments`、`group-webhook`、`bot-api`、`account-deletion`、`face` 和 `server-info`、设置附件回收任务，最后打印服务器地址。在官方客户端的登录页点**连接到你自己部署的咕咕**，填这个地址就能用。自己从源码构建客户端时，加 `--client-dir /path/to/gugu`，它会一并写好客户端的 `.envs/local.env`，保留里面原有的网站、中转和下载站设置。`public.capabilities()` 不提供官方托管和官方模型，客户端就不显示它们。模型在客户端配置你自己的 Claude 账号或 API。
 
 重复运行只接受版本和摘要一致的安装；遇到不认识的 schema 或摘要不同的安装会拒绝，不删除数据，也不改写安装账本。SMTP 与项目管理由安装者负责；客户端靠邮件验证码登录，因此需要配置自己的 SMTP。
 
