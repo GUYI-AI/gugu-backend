@@ -9,7 +9,8 @@ const cluster = 'gugu-files'
 const read = file => readFileSync(file, 'utf8')
 
 // Keep the upstream templates untouched so rerunning setup after an upstream upgrade uses the new routes.
-export function filesGateway(lds, cds) {
+// pages: exact URL paths an extension serves from the API origin, each to one file of the gugu-pages service.
+export function filesGateway(lds, cds, pages = {}) {
   const listeners = parse(lds)
   const clusters = parse(cds)
   const manager = listeners.resources.find(l => l.name === 'supabase')?.filter_chains[0].filters
@@ -36,6 +37,17 @@ export function filesGateway(lds, cds) {
       { endpoint: { address: { socket_address: { address: cluster, port_value: 18320 } } } },
     ] }] },
   })
+  if (Object.keys(pages).length) {
+    // First, so that the routes with a prefix do not take them.
+    routes.unshift(...Object.entries(pages).map(([url, file]) => ({
+      name: 'gugu-page' + url.replaceAll('/', '-'), match: { path: url }, route: { cluster: 'gugu-pages', prefix_rewrite: '/' + file },
+      typed_per_filter_config: structuredClone(functions.typed_per_filter_config),
+    })))
+    const upstream = structuredClone(clusters.resources.at(-1))
+    upstream.name = upstream.load_assignment.cluster_name = 'gugu-pages'
+    upstream.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address.socket_address = { address: 'gugu-pages', port_value: 80 }
+    clusters.resources.push(upstream)
+  }
   return [listeners, clusters].map(config => stringify(config, { lineWidth: 0 }))
 }
 
@@ -63,13 +75,13 @@ function privateFile(file, text, mode) {
   }
 }
 
-export function prepareFiles(stack, source) {
+export function prepareFiles(stack, source, pages) {
   const envoy = path.join(stack, 'volumes/api/envoy')
   const config = path.join(stack, directory)
   if (!existsSync(config)) mkdirSync(config)
   if (!lstatSync(config).isDirectory()) throw Error('Expected a document service configuration directory')
   const files = ['lds.template.yaml', 'cds.yaml']
-  const generated = filesGateway(...files.map(name => read(path.join(envoy, name))))
+  const generated = filesGateway(...files.map(name => read(path.join(envoy, name))), pages)
   files.forEach((name, i) => {
     const file = path.join(config, name)
     if (existsSync(file) && !lstatSync(file).isFile()) throw Error('Expected an ordinary generated Envoy file')
@@ -129,3 +141,7 @@ export async function configureFiles(db, stack, keys) {
 
 // Clients open the document service once public.capabilities() names it.
 export const offerFiles = db => db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files') ON CONFLICT DO NOTHING")
+
+/** With an extension the list is what it declares, whatever an earlier version of it left. */
+export const declareCapabilities = (db, names) => db.query(`WITH gone AS (DELETE FROM gugu_install.capabilities WHERE name <> ALL ($1::text[]))
+  INSERT INTO gugu_install.capabilities(name) SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS declared(name, n) ORDER BY n ON CONFLICT DO NOTHING`, [names])

@@ -101,7 +101,7 @@ export function checkPort(port, option) {
 }
 
 // Never pass through user-defined service names, image names, container logs or Docker errors.
-const services = new Set(['db', 'auth', 'realtime', 'storage', 'imgproxy', 'gugu-templates', 'gugu-inbox', 'gugu-files', 'rest', 'functions', 'api-gw'])
+const services = new Set(['db', 'auth', 'realtime', 'storage', 'imgproxy', 'gugu-templates', 'gugu-inbox', 'gugu-files', 'gugu-pages', 'rest', 'functions', 'api-gw'])
 export function serviceStatus(output) {
   const statuses = []
   for (const line of output.split('\n')) {
