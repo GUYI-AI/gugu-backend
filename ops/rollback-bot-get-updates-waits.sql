@@ -13,10 +13,8 @@ BEGIN
     END IF;
 END $order$;
 
-DROP TRIGGER message_agent_wakes_signal_bot ON chat.message_agent_wakes;
-DROP TRIGGER bot_tokens_signal_bot ON identity.bot_tokens;
-DROP FUNCTION chat_private.signal_bot_wake();
-DROP FUNCTION chat_private.signal_bot_token();
+DROP FUNCTION chat_private.signal_bot_wake() CASCADE; -- and its trigger
+DROP FUNCTION chat_private.signal_bot_token() CASCADE; -- and its trigger
 
 CREATE OR REPLACE FUNCTION chat_private.bot_api_get_updates(p_bot text, p_home text, p_args jsonb) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$

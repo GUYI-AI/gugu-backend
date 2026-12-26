@@ -34,6 +34,11 @@ pnpm run setup
 - 之后的每个 `supabase/migrations/<版本>_<名字>.sql` 是一个 release，按顺序安装并记入 `gugu_install.releases`。除 `scripts/foundation.mjs` 里登记了新旧摘要的审核改写外，已发布的文件不再修改，改动一律发新文件。
 - 新建的 API 函数默认禁止客户端执行，由 release 显式授权。
 - 替换函数（`CREATE OR REPLACE`，也包括执行改过的 `pg_get_functiondef` 的补丁）会触发事件触发器 `gg_revoke_public_execute_on_functions`，收回 `PUBLIC`、`anon`、`authenticated` 的 EXECUTE。release 或回滚替换的函数如果要给这些角色调用，必须先记下授权（`aclexplode(proacl)`），替换完再还回去，做法见 `20261219130000_attachment_reply_inherits_recipients.sql`。`service_role` 的授权不受影响。
+- 回滚脚本（`ops/rollback-*.sql`）不能让登录和注册排队。在 Supabase 上，`DROP TRIGGER` 和任何改策略的语句，不管目标是哪张表，都会把 Supautils 名单上的 `auth`、`storage`、`realtime` 表全部锁到事务结束，还可能和正在进行的注册互相锁死。`tests/unit/scripts/rollbackSignInLocks.test.ts` 会拦住不照下面写的新脚本：
+  - 不写 `DROP TRIGGER`。函数也要删的，写 `DROP FUNCTION … CASCADE`，之前先查 `pg_depend`，确认不会带走别的；函数还有别的触发器在用的，用 `CREATE OR REPLACE TRIGGER` 原地换。
+  - `DROP FUNCTION … CASCADE` 也会带走调用这个函数的策略，只锁策略所在的那张表。
+  - 躲不开的策略语句放在最后，第一句写在轮询里：短等，拿不到就放手重试。轮询的写法见 `ops/rollback-account-session-check.sql`。
+  - 新加指向 `auth.users` 的外键会挡住注册：在脚本开头用同样的轮询，把 `auth.users` 和脚本要锁的其它表一次拿齐。
 - 登录前后均可调用 `public.capabilities()` 查看已安装的最新社区迁移时间戳和启用的功能，例如 `{"release":"20261215190000","capabilities":[]}`。功能名只控制入口显示，每个操作仍由数据库鉴权。
 - [挂接点清单](extension-surface.json) 列出私有 `hooks` schema 下的函数。扩展可以替换函数体，保留签名、属性和权限。社区迁移只用 `CREATE FUNCTION` 新增挂接点。若接口不兼容，用 `_v2` 等新名字并保留原函数。
 - `identity.machine_limits_for(uuid)` 调用 `hooks.machine_limits(uuid)`，默认读取安装级配置。设备所有权、群成员、消息与文件权限都由数据库判定。
