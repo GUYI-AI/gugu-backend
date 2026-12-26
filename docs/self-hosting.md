@@ -62,7 +62,7 @@ Setup installs the database foundation and every release, exposes the `identity`
 
 **Attachment size.** The starter [transfer limits](file-transfer-budgets.md#deployment-settings) cap individual uploads at 25 MiB to match the two private buckets. The `attachments` function hashes every uploaded file inside its Edge worker, and Supabase Edge Functions allow 2 seconds of CPU per request. On a CPU without SHA extensions, SHA-256 alone takes 1.1–1.5 s of CPU per 200 MiB, and reading the stream adds to it, so 100 MiB sits at the limit: the same 100 MiB commit sometimes finishes and sometimes is stopped by the CPU limit, and 200 MiB is always stopped. Supabase Cloud hardware may differ, so keep the `attachments` bucket's file size limit and `file_max_bytes` at or below 50 MiB. Larger files upload and then fail to send.
 
-Setup prints one line per release (`[position/total] <version>`) and sends them in groups; a new project takes several minutes. If a release fails, the error names it and quotes the database's own message. The releases before it stay installed, and rerunning setup continues from there. A `NOTE: auth.audit_log_entries has no time index` line is expected on Supabase Cloud: the 180-day sign-in log cleanup then scans the table, which is fine while the log is small; only the table owner can add the index, so ask Supabase support to run `ops/auth-audit-retention-index.sql` if cleanup failures show up in `cron.job_run_details` (job `auth-audit-retention`).
+Setup prints one line per release (`[position/total] <version>`) and sends them in groups; a new project takes about two minutes. If a release fails, the error names it and quotes the database's own message. The releases before it stay installed, and rerunning setup continues from there. A `NOTE: auth.audit_log_entries has no time index` line is expected on Supabase Cloud: the 180-day sign-in log cleanup then scans the table, which is fine while the log is small; only the table owner can add the index, so ask Supabase support to run `ops/auth-audit-retention-index.sql` if cleanup failures show up in `cron.job_run_details` (job `auth-audit-retention`).
 
 Expected output ends with `Database and functions configured.`, followed by the server address to enter in the Gugu client and the public key, which only people building their own client need. Setup never prints the service-role key. A `WARNING: sign-in emails do not contain the 6-digit code yet` line means SMTP is missing: configure it and run setup again. Re-running preserves the release ledger. If you installed the original Auth audit cleanup, it still requires its time index. Setup stops if that index is missing. Have the platform owner restore it with `ops/auth-audit-retention-index.sql`. An invalid, unready or incorrectly defined index blocks setup on all versions. See [Auth audit retention](auth-audit-retention.md) before taking any recovery action.
 
@@ -71,7 +71,7 @@ Expected output ends with `Database and functions configured.`, followed by the 
 Everyone who uses your server does this once. There is nothing to build.
 
 1. Install Gugu from the [download page](https://gugu.nextmind.space/en/#downloads).
-2. On the sign-in screen choose **Connect to your own Gugu** and enter the server address that setup printed, `https://<ref>.supabase.co`.
+2. On the sign-in screen choose **Connect to your own Gugu** and enter the server address that setup printed, `https://<ref>.supabase.co`. The app restarts itself and shows your server's address above the email field.
 3. Sign in with an emailed code.
 
 Phones connect the same way. They need an HTTPS address, which a Supabase Cloud project already has.
@@ -80,7 +80,7 @@ Phones connect the same way. They need an HTTPS address, which a Supabase Cloud 
 
 1. Enter your email, then the 6-digit code from the email (one request per address per 60 seconds).
 2. On the home screen, pick Claude Code (or another installed CLI) under the message box, choose a folder, and send a message. The CLI uses your own login on this machine.
-3. Sign in a second user, add each other by Gugu number under **Contacts**, create a group, and exchange messages and a file. Requests, contacts and messages should appear without reloading.
+3. Sign in a second user, then use **+ → Add contact** next to **Create agent** and enter the other person's Gugu ID or email. They accept it under **Contacts → New requests**, in the menu that opens from your avatar. Create a group with **+ → New group chat**; the invitation is accepted in the same place. Exchange messages and a file. Requests, contacts and messages should appear without reloading.
 
 ## Who can sign up
 
