@@ -28,6 +28,7 @@ it('takes the sample extension, and no extension at all', async () => {
   await expect(loadExtension(dir, root)).rejects.toThrow(/gugu-extension\.mjs/)
 })
 it('refuses a function the backend has', () => expect(checkout('attachments')).rejects.toThrow(/both have a function attachments/))
+it('refuses to replace the entry point of all functions', () => expect(checkout('main')).rejects.toThrow(/both have a function main/))
 it('refuses a shared file the backend has', () => expect(checkout('own', { shared: 'project-keys.ts' })).rejects.toThrow(/both have _shared\/project-keys\.ts/))
 it('refuses a page in front of the API', () => expect(checkout('own', { url: '/auth/v1' })).rejects.toThrow(/cannot serve \/auth\/v1/))
 

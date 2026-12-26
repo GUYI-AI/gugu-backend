@@ -28,7 +28,8 @@ export async function loadExtension(directory, source) {
   const { directory: added, names } = extension.functions
   for (const name of names) {
     if (!/^[a-z][a-z0-9-]*$/.test(name) || !existsSync(path.join(added, name, 'index.ts'))) throw Error('The extension has no function ' + name)
-    if (existsSync(path.join(own, name))) throw Error('The extension and the backend both have a function ' + name)
+    // Supabase's own entry point, which serves all the others.
+    if (name === 'main' || existsSync(path.join(own, name))) throw Error('The extension and the backend both have a function ' + name)
   }
   for (const name of existsSync(path.join(added, '_shared')) ? readdirSync(path.join(added, '_shared')) : []) {
     if (existsSync(path.join(own, '_shared', name))) throw Error('The extension and the backend both have _shared/' + name)

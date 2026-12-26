@@ -180,7 +180,7 @@ From the backend checkout:
 pnpm run backup:linux --stack-dir ../gugu-stack --to /path/to/backups
 ```
 
-The command stops the services, writes one archive and starts them again. The archive holds the whole stack directory (database, uploaded files, `.env`, document service login) and the Compose project's `db-config` volume. **Without that volume the secrets stored in the database cannot be decrypted**, so a copy of the directory alone is not a backup. The archive contains every key and message: keep it private and keep a copy on another machine.
+The command stops the services, writes one archive and starts them again. It goes on if your connection drops, and Ctrl-C starts the services too. The target needs as much free space as the server holds. To keep the database or files on another disk, mount it at `volumes/db/data` or `volumes/storage`: the command refuses a symbolic link there. The archive holds the whole stack directory (database, uploaded files, `.env`, document service login) and the Compose project's `db-config` volume. **Without that volume the secrets stored in the database cannot be decrypted**, so a copy of the directory alone is not a backup. The archive contains every key and message: keep it private and keep a copy on another machine.
 
 ## Restore
 
@@ -192,7 +192,9 @@ pnpm run restore:linux --from /path/to/backups/gugu-DATE.tar.gz --stack-dir ../g
 pnpm run setup:linux --stack-dir ../gugu-stack
 ```
 
-`restore:linux` needs a new directory and refuses a machine that still has containers or a volume of the same installation. Add to the last command the options the server was installed with, such as `--extension`. Afterwards sign in, read an old message and download an old file. If the address changed, update the URLs in `.env` before running setup. A backup made by root has to be restored by root.
+`restore:linux` needs a new directory and refuses a machine that still has containers or a volume of the same installation. Add to the last command the options the server was installed with, such as `--extension`. Afterwards sign in, read an old message and download an old file. If the address changed, update the URLs in `.env` before running setup. A backup made by root has to be restored by root, and one made by an ordinary user by an ordinary user. A restore that fails removes what it made.
+
+To go back after a failed upgrade, restore the backup taken before it. On the same machine, run `docker compose down` in the stack directory, rename that directory, remove the `<COMPOSE_PROJECT_NAME>_db-config` volume named in its `.env`, then restore into the original path and run setup from the previous source. The archive holds that volume too. Delete the renamed directory only after you have checked the restored server.
 
 ## Extensions
 

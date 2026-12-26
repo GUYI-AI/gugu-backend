@@ -10,6 +10,7 @@ import pg from 'pg'
 import { checkPort, imageProgress, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
 import { prepareFiles, configureFiles, declareCapabilities, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension } from './setup-extension.mjs'
+import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
 import { apiSchemas, checkClientDir, codeLine, configureAttachments, printConnection, writeClientConfig } from './setup-common.mjs'
 
@@ -35,9 +36,12 @@ const composeFile = path.join(stack, 'docker-compose.gugu.yml')
 const read = file => readFileSync(file, 'utf8')
 const env = Object.fromEntries(['HOME', 'PATH', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR', 'DOCKER_HOST'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
 if (env.DOCKER_HOST && !env.DOCKER_HOST.startsWith('unix://')) throw new Error('Use the local Docker engine')
+// Set while the services are stopped. From then on a closed terminal does not end the installation or the commands it runs.
+let paused = false
+let starting
 function run(program, args, input, cwd = stack) {
   try {
-    return execFileSync(program, args, { cwd, encoding: 'utf8', env, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 })
+    return execFileSync(...paused ? ['setsid', ['-w', program, ...args]] : [program, args], { cwd, encoding: 'utf8', env, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 })
   } catch (error) {
     // Docker interpolation and the upstream key utilities can include private values in their output.
     const step = args[0] === 'compose' ? 'compose ' + args[composeArgs.length] : args[0]
@@ -107,6 +111,10 @@ const settings = validateSettings(read(envFile))
 const inbox = settings.SMTP_HOST === 'gugu-inbox'
 const schemas = new Set((settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean))
 for (const schema of [...apiSchemas, ...extension?.schemas ?? []]) schemas.add(schema)
+// Before the first write: the gateway would lose the extension's pages at its next restart.
+if (!extension && existsSync(composeFile) && read(composeFile).includes('  gugu-pages:')) {
+  throw new Error('This server was installed with an extension. Nothing was changed. Run setup:linux with the same --extension.')
+}
 // The upgrade test also bootstraps historical releases that predate the file service API.
 const documents = existsSync(path.join(source, 'supabase/migrations/20261220250000_files_api.sql'))
 const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
@@ -218,8 +226,9 @@ async function up(...names) {
   const timer = setInterval(() => progress.waiting(Math.floor((performance.now() - start) / 1000), phase), 15000)
   try {
     const child = spawn('docker', [...composeArgs, '--progress', 'plain', 'up', '-d', '--wait', '--wait-timeout', '240', ...names],
-      { cwd: stack, env, stdio: ['ignore', 'ignore', 'pipe'] })
+      { cwd: stack, env, stdio: ['ignore', 'ignore', 'pipe'], detached: paused })
     createInterface({ input: child.stderr }).on('line', progress.line)
+    starting = child
     const [code, signal] = await once(child, 'close')
     if (code === 0) return
     failure = code ?? signal
@@ -249,7 +258,8 @@ const functions = services.functions.environment
 if (!functions.SUPABASE_ANON_KEY || !functions.SUPABASE_SERVICE_ROLE_KEY) throw new Error('The function service needs its Supabase keys')
 console.log('Checking the database and applying missing releases.')
 await db.connect()
-let paused = false
+const down = () => console.error('Setup stopped half-way and THE SERVER IS DOWN. What was installed is kept. After correcting the error below, run the same command again:\n  pnpm run setup:linux ' +
+  process.argv.slice(2).join(' '))
 try {
   const layered = Boolean(extension && await extension.installed(query))
   if (extension) {
@@ -260,6 +270,15 @@ try {
       throw new Error(missing + ' Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
     }
     paused = true
+    outliveTerminal()
+    for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+      if (paused) {
+        starting?.kill()
+        down()
+      }
+      console.error('Interrupted.')
+      process.exit(1)
+    })
     console.log('Stopping the API, the functions and the document service until the installation is complete.')
     compose('stop', 'api-gw', 'functions', 'rest', 'gugu-files')
   }
@@ -305,6 +324,7 @@ try {
   }
   await up('--no-deps', '--force-recreate', 'rest', 'functions')
   await up('--no-deps', '--force-recreate', 'api-gw')
+  paused = false
   if (documents) {
     const probe = await fetch('http://127.0.0.1:' + apiPort + '/files/00000000-0000-4000-8000-000000000000', {
       redirect: 'manual', signal: AbortSignal.timeout(5000),
@@ -314,12 +334,8 @@ try {
     // Clients cache the capability for the session. Offer it only after the gateway reaches the service.
     if (declares) await offerFiles(db)
   }
-  paused = false
 } catch (error) {
-  if (paused) {
-    console.error('Setup stopped half-way and THE SERVER IS DOWN. What was installed is kept. After correcting the error below, run the same command again:\n  pnpm run setup:linux ' +
-      process.argv.slice(2).join(' '))
-  }
+  if (paused) down()
   throw error
 } finally { await db.end() }
 console.log('Verifying backend capabilities through the loopback gateway.')

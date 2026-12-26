@@ -1,8 +1,9 @@
 // A disposable copy of the upstream Docker directory and a separate checkout of the release to upgrade from.
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnv } from 'node:util'
@@ -134,6 +135,8 @@ async function verify(reader) {
   const {urls}=await file(reader,'urls',{refs:[{message_id:attachment}]})
   const got=await fetch(local(urls[0].url),{redirect:'error'})
   check(got.ok && Buffer.from(await got.arrayBuffer()).equals(bytes),'File changed')
+  // Storage keeps it beside the file, in an extended attribute that a plain copy leaves behind.
+  check(got.headers.get('content-type')?.startsWith('text/plain'),'File type changed: '+got.headers.get('content-type'))
   console.log('Recipient verified original session, text and file bytes.')
 }
 
@@ -166,9 +169,8 @@ async function verifyDocuments(user) {
 // tests/fixtures/extension on the upgraded server: its backup, an installation that fails half-way, a repeat, and a restore.
 async function withExtension() {
   const envFile = () => path.join(stack, '.env')
-  const setup = () => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client,
-      '--extension', path.join(root, 'tests/fixtures/extension')], { cwd: root, encoding: 'utf8' })
+  const setup = (extension = ['--extension', path.join(root, 'tests/fixtures/extension')]) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client, ...extension], { cwd: root, encoding: 'utf8' })
     return { status, output: stdout + stderr }
   }
   const done = answer => { if (answer.status !== 0) { console.log(answer.output); reportPulls(); throw Error('Setup with an extension failed') } }
@@ -192,8 +194,27 @@ async function withExtension() {
   await verify(accounts[1])
 
   const backups = mkdtempSync(path.join(path.dirname(stack), 'backups-'))
-  const backup = () => execFileSync(process.execPath, ['scripts/backup-linux.mjs', '--stack-dir', stack, '--to', backups], { cwd: root, stdio: 'inherit' })
-  backup()
+  const command = ['scripts/backup-linux.mjs', '--stack-dir', stack, '--to', backups]
+  const backup = () => execFileSync(process.execPath, command, { cwd: root, stdio: 'inherit' })
+  const storage = path.join(stack, 'volumes/storage')
+  renameSync(storage, storage + '-elsewhere')
+  symlinkSync(storage + '-elsewhere', storage)
+  const linked = spawnSync(process.execPath, command, { cwd: root, encoding: 'utf8' })
+  unlinkSync(storage)
+  renameSync(storage + '-elsewhere', storage)
+  refused({ status: linked.status, output: linked.stdout + linked.stderr }, /volumes\/storage is not a directory/)
+  // As a terminal does it: the signal reaches the whole process group while the archive is being written.
+  const signalled = async signal => {
+    const child = spawn(process.execPath, command, { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'inherit'] })
+    child.stdout.on('data', text => { if (String(text).includes('Writing the backup')) process.kill(-child.pid, signal) })
+    const [code] = await once(child, 'close')
+    assert.ok(running().includes('api-gw'), 'The services run again after ' + signal)
+    return code
+  }
+  assert.notEqual(await signalled('SIGINT'), 0)
+  assert.deepEqual(readdirSync(backups), [], 'An interrupted backup leaves nothing')
+  assert.equal(await signalled('SIGHUP'), 0, 'A closed terminal does not end the backup')
+  assert.equal(readdirSync(backups).length, 1)
   await ready(origin + '/auth/v1/health')
   await verify(accounts[1])
   appendFileSync(envFile(), 'SAMPLE_BREAK=1\n')
@@ -202,6 +223,10 @@ async function withExtension() {
   writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', ''))
   done(setup())
   await present(1)
+  const written = () => ['docker-compose.gugu.yml', 'volumes/gugu-files/lds.template.yaml'].map(name => readFileSync(path.join(stack, name), 'utf8'))
+  const configured = written()
+  refused(setup([]), /installed with an extension/)
+  assert.deepEqual(written(), configured, 'Forgetting the extension changes nothing')
   // The second run installs from what is on the machine: the document service's image is neither built nor fetched again.
   const image = () => run('docker', ['inspect', '--format', '{{.Image}}', run('docker', ['compose', 'ps', '-q', 'gugu-files'], stack)])
   const before = image()
@@ -220,7 +245,7 @@ async function withExtension() {
   refused(restore(stack), /Restore into a new directory/)
   assert.equal(restore(restored).status, 0)
   refused(restore(stack + '-again'), /already has containers or a volume/)
-  assert.ok(!existsSync(stack + '-again'), 'A refused restore leaves nothing')
+  assert.ok(!existsSync(stack + '-again') && !existsSync(stack + '-again.partial'), 'A refused restore leaves nothing')
   client = path.join(restored, path.relative(stack, client))
   stack = restored
   done(setup())
