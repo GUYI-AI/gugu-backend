@@ -213,7 +213,14 @@ async function withExtension() {
   backup()
   const file = readdirSync(backups).sort().at(-1), restored = stack + '-restored'
   run('docker', ['compose', 'down', '-v', '--remove-orphans'], stack)
-  execFileSync(process.execPath, ['scripts/restore-linux.mjs', '--from', path.join(backups, file), '--stack-dir', restored], { cwd: root, stdio: 'inherit' })
+  const restore = to => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/restore-linux.mjs', '--from', path.join(backups, file), '--stack-dir', to], { cwd: root, encoding: 'utf8' })
+    return { status, output: stdout + stderr }
+  }
+  refused(restore(stack), /Restore into a new directory/)
+  assert.equal(restore(restored).status, 0)
+  refused(restore(stack + '-again'), /already has containers or a volume/)
+  assert.ok(!existsSync(stack + '-again'), 'A refused restore leaves nothing')
   client = path.join(restored, path.relative(stack, client))
   stack = restored
   done(setup())
