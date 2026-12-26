@@ -98,17 +98,18 @@ async function denoCache(target) {
     Deno.serve(async () => { await Promise.all(names.map(load => load())); return new Response('fetched') })`)
   const names = readdirSync(functions).filter(name => name !== 'main' && existsSync(path.join(functions, name, 'index.ts')))
   writeFileSync(path.join(functions, 'main/index.ts'), `const envVars = [['SUPABASE_URL', 'http://127.0.0.1'], ['SUPABASE_ANON_KEY', 'none'], ['SUPABASE_SERVICE_ROLE_KEY', 'none']]
-    const start = async name => {
+    const start = async (name, incoming) => {
       try {
         const worker = await EdgeRuntime.userWorkers.create({ servicePath: '/home/deno/functions/' + name, memoryLimitMb: 256, workerTimeoutMs: 100000,
           noModuleCache: false, importMapPath: '/home/deno/functions/deno.jsonc', envVars })
-        const answer = await worker.fetch(new Request('http://127.0.0.1/' + name))
+        const request = new Request('http://127.0.0.1/' + name)
+        EdgeRuntime.applySupabaseTag(incoming, request)
+        const answer = await worker.fetch(request)
         const text = await answer.text()
         return name === 'gugu-packages' && text !== 'fetched' ? 'not fetched: ' + text : ''
       } catch (error) { return String(error) }
     }
-    const answer = (async () => { const said = {}; for (const name of ${JSON.stringify(names)}) said[name] = await start(name); return JSON.stringify(said) })()
-    Deno.serve(async () => new Response(await answer))`)
+    Deno.serve(async request => { const said = {}; for (const name of ${JSON.stringify(names)}) said[name] = await start(name, request); return new Response(JSON.stringify(said)) })`)
 
   const volume = 'gugu-package-' + process.pid, image = toolImage(composeFile)
   /** Starts every function and returns what kept each from answering; '' if nothing did. */
@@ -127,7 +128,7 @@ async function denoCache(target) {
   try {
     const online = await startAll('bridge'), offline = await startAll('none')
     // Some functions refuse to start without this server's settings. That is the same with and without a network.
-    const failed = names.filter(name => /create the graph|not fetched/.test(online[name]) || offline[name] && !online[name] || /create the graph|not fetched/.test(offline[name]))
+    const failed = names.filter(name => offline[name] && (name === 'gugu-packages' || !online[name] || /create the graph/.test(online[name] + offline[name])))
     if (failed.length) throw Error('These functions would not start without a network:\n' + failed.map(name => `  ${name}: ${offline[name] || online[name]}`).join('\n'))
     console.log(`  ${names.length - 1} functions start without a network.`)
     for (const name of names) if (offline[name]) console.log(`  ${name} needs a server's settings: ${offline[name].slice(0, 200)}`)
