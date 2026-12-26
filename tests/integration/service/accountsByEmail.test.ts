@@ -31,7 +31,7 @@ async function seed() {
     await database.query(`INSERT INTO auth.users (id,aud,role,email,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
       VALUES ($1,'authenticated','authenticated',$2,now(),'{"provider":"email","providers":["email"]}','{}',now(),now())`, [id, email])
     await database.query(`INSERT INTO identity.users (id,type,display_name,email) VALUES ($1,'human',$2,$3)
-      ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name`, [id, `${name}-${tag}`, email])
+      ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name, email = EXCLUDED.email`, [id, `${name}-${tag}`, email])
   }
   await database.query(`INSERT INTO identity.users (id,type,display_name,owner_user_id) VALUES ($1,'agent',$2,$3)`,
     [agent, `agent-${tag}`, own])
