@@ -232,7 +232,7 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
     await db.query('BEGIN')
     try {
       await db.query('CREATE SCHEMA billing')
-      await assert.rejects(installFoundation(query), /not a standalone community/)
+      await assert.rejects(installFoundation(query), /has an extension installed. Run setup with --extension/)
     } finally { await db.query('ROLLBACK') }
   } finally { await db.end() }
 })
