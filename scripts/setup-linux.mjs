@@ -167,7 +167,7 @@ ${files}
     volumes: ["./volumes/gugu-pages:/usr/share/nginx/html:ro"]
 ` : '')
 if (extension) {
-  if (!documents) throw new Error('An extension needs a backend source with the document service')
+  if (!declares) throw new Error('This backend source is too old for an extension')
   const publicUrl = settings.SUPABASE_PUBLIC_URL
   await extension.check({ settings, publicUrl, source })
 }
@@ -278,7 +278,9 @@ try {
     console.log('Configuring the document service.')
     await configureFiles(db, stack, functions.SUPABASE_JWKS)
     // Bring the service up first. A failed build or health check must not advertise a live editor.
-    await up('--no-deps', '--build', '--force-recreate', 'gugu-files')
+    const { image } = services['gugu-files']
+    const built = run('docker', ['image', 'ls', '-q', image]).trim()
+    await up('--no-deps', ...(built ? [] : ['--build']), '--force-recreate', 'gugu-files')
   }
   if (!layered) console.log(`Releases applied: ${applied.length} of ${versions.length}.`)
   console.log('Configuring attachments and deploying the API and functions.')

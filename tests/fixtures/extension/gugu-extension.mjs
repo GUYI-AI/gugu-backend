@@ -1,0 +1,31 @@
+// The smallest extension setup:linux accepts, for tests/ci/linux-install.mjs. See scripts/setup-extension.mjs.
+import { fileURLToPath } from 'node:url'
+const here = name => fileURLToPath(new URL(name, import.meta.url))
+
+export const extension = {
+  name: 'the sample extension',
+  capabilities: ['sample_extension'],
+  schemas: ['sample_api'],
+  functions: { directory: here('functions'), names: ['sample-extension'] },
+  pages: { directory: here('pages'), routes: { '/sample/page': 'page.html' } },
+  environment: () => ({ SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
+  check({ settings }) {
+    if (!settings.SAMPLE_GREETING) throw Error('Set SAMPLE_GREETING in the stack .env')
+  },
+  installed: async query => (await query("SELECT to_regclass('sample_api.runs') IS NOT NULL AS yes"))[0].yes,
+  async install(db, community, { settings }) {
+    if (await this.installed(async sql => (await db.query(sql)).rows)) {
+      const query = async (sql, _readOnly, parameters) => {
+        const result = await db.query(sql, parameters)
+        return (Array.isArray(result) ? result.at(-1) : result).rows
+      }
+      await community.installFoundation(query, { searchPartitions: 1 })
+      await community.installReleases(query)
+    } else {
+      await db.query(`CREATE SCHEMA sample_api; CREATE TABLE sample_api.runs(n integer);
+        GRANT USAGE ON SCHEMA sample_api TO anon; GRANT SELECT ON sample_api.runs TO anon`)
+    }
+    if (settings.SAMPLE_BREAK) throw Error('The sample extension was told to fail')
+    await db.query('INSERT INTO sample_api.runs SELECT count(*) + 1 FROM sample_api.runs')
+  },
+}

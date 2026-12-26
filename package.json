@@ -15,6 +15,7 @@
     "setup": "node scripts/setup.mjs",
     "setup:linux": "node scripts/setup-linux.mjs",
     "backup:linux": "node scripts/backup-linux.mjs",
+    "restore:linux": "node scripts/restore-linux.mjs",
     "test:db:start": "node scripts/test-db.mjs start",
     "test:db:stop": "node scripts/test-db.mjs stop",
     "test:installation": "node --test tests/installation/*.test.mjs"

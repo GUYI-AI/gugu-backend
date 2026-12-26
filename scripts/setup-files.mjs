@@ -1,6 +1,6 @@
 // Docker-only wiring. A hosted Supabase project can still serve read-only documents through attachments.
-import { randomBytes } from 'node:crypto'
-import { chmodSync, chownSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmodSync, chownSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { parse, stringify } from 'yaml'
 import { newFilesPassword } from './files-login.mjs'
@@ -75,6 +75,19 @@ function privateFile(file, text, mode) {
   }
 }
 
+// Everything the image is built from. The same source gets the same name, so an image that is already here is used as it is:
+// nothing is built or fetched again, and a server without a registry can be given the image beforehand.
+export function filesImage(source) {
+  const hash = createHash('sha256')
+  const add = name => {
+    const file = path.join(source, name)
+    if (!statSync(file).isDirectory()) return hash.update(JSON.stringify([name, createHash('sha256').update(readFileSync(file)).digest('hex')]))
+    for (const entry of readdirSync(file).sort()) if (entry !== 'node_modules') add(name + '/' + entry)
+  }
+  for (const name of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'packages/files-core', 'services/files']) add(name)
+  return 'gugu-files:' + hash.digest('hex').slice(0, 16)
+}
+
 export function prepareFiles(stack, source, pages) {
   const envoy = path.join(stack, 'volumes/api/envoy')
   const config = path.join(stack, directory)
@@ -89,6 +102,8 @@ export function prepareFiles(stack, source, pages) {
     chmodSync(file, 0o644)
   })
   return stringify({
+    image: filesImage(source),
+    pull_policy: 'never',
     build: { context: source.replaceAll('$', '$$$$'), dockerfile: 'services/files/Dockerfile' },
     restart: 'unless-stopped',
     user: process.getuid() === 0 ? '1000:1000' : process.getuid() + ':' + process.getgid(),

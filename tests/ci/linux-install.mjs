@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnv } from 'node:util'
@@ -12,14 +12,14 @@ import { releases } from '../../scripts/foundation.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const first = path.resolve(process.argv[2])
-const stack = path.resolve(process.argv[3])
+let stack = path.resolve(process.argv[3])
 const port = Number(process.env.GUGU_TEST_API_PORT || 54551)
 const origin = 'http://127.0.0.1:' + port
 const inbox = 'http://127.0.0.1:' + (port + 1)
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim()
 assert.equal(run('git', ['rev-parse','HEAD'], first), '6ac6d2ab9f2a3703c2991a4cd734d87075e49a07')
 assert.ok(!existsSync(path.join(stack, '.env')), 'Use a new, empty stack')
-const client = mkdtempSync(path.join(stack, 'test-client-'))
+let client = mkdtempSync(path.join(stack, 'test-client-'))
 writeFileSync(path.join(client, 'package.json'), '{"name":"gugu"}')
 const sql = query => run('docker', ['compose','exec','-T','db','psql','-X','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres','-Atq','-c',query], stack)
 const ledger = () => sql("SELECT count(*) FROM gugu_install.releases WHERE version<>'foundation-v1'")
@@ -163,6 +163,64 @@ async function verifyDocuments(user) {
   } finally { socket.close() }
 }
 
+// tests/fixtures/extension on the upgraded server: its backup, an installation that fails half-way, a repeat, and a restore.
+async function withExtension() {
+  const envFile = () => path.join(stack, '.env')
+  const setup = () => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client,
+      '--extension', path.join(root, 'tests/fixtures/extension')], { cwd: root, encoding: 'utf8' })
+    return { status, output: stdout + stderr }
+  }
+  const done = answer => { if (answer.status !== 0) { console.log(answer.output); reportPulls(); throw Error('Setup with an extension failed') } }
+  const refused = (answer, reason) => { assert.notEqual(answer.status, 0); assert.match(answer.output, reason) }
+  const running = () => run('docker', ['compose', 'ps', '--services', '--status', 'running'], stack).split('\n')
+  const present = async runs => {
+    await ready(origin + '/auth/v1/health')
+    assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "sample_extension", "collab_files"]')
+    assert.deepEqual(await (await fetch(origin + '/functions/v1/sample-extension', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json(), { greeting: 'hello $5' })
+    assert.match(await (await fetch(origin + '/sample/page?t=1')).text(), /Sample extension page/)
+    const api = createClient(origin, config().VITE_SUPABASE_ANON_KEY, { auth: { persistSession: false } })
+    assert.equal((await result(api.schema('sample_api').from('runs').select('n'), 'extension schema')).length, runs)
+    await verify(accounts[1])
+    await verifyDocuments(accounts[1])
+  }
+
+  refused(setup(), /Set SAMPLE_GREETING/)
+  appendFileSync(envFile(), "\nSAMPLE_GREETING='hello $5'\n")
+  refused(setup(), /No backup of this server is on record[\s\S]*backup:linux/)
+  assert.ok(running().includes('api-gw'), 'A refusal leaves the server running')
+  await verify(accounts[1])
+
+  const backups = mkdtempSync(path.join(path.dirname(stack), 'backups-'))
+  const backup = () => execFileSync(process.execPath, ['scripts/backup-linux.mjs', '--stack-dir', stack, '--to', backups], { cwd: root, stdio: 'inherit' })
+  backup()
+  await ready(origin + '/auth/v1/health')
+  await verify(accounts[1])
+  appendFileSync(envFile(), 'SAMPLE_BREAK=1\n')
+  refused(setup(), /THE SERVER IS DOWN[\s\S]*run the same command again[\s\S]*told to fail/)
+  assert.ok(!running().includes('api-gw'), 'No client reaches a half-installed server')
+  writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', ''))
+  done(setup())
+  await present(1)
+  // The second run installs from what is on the machine: the document service's image is neither built nor fetched again.
+  const image = () => run('docker', ['inspect', '--format', '{{.Image}}', run('docker', ['compose', 'ps', '-q', 'gugu-files'], stack)])
+  const before = image()
+  done(setup())
+  assert.equal(image(), before)
+  await present(2)
+  console.log('The extension survived a failed installation and a repeat.')
+
+  backup()
+  const file = readdirSync(backups).sort().at(-1), restored = stack + '-restored'
+  run('docker', ['compose', 'down', '-v', '--remove-orphans'], stack)
+  execFileSync(process.execPath, ['scripts/restore-linux.mjs', '--from', path.join(backups, file), '--stack-dir', restored], { cwd: root, stdio: 'inherit' })
+  client = path.join(restored, path.relative(stack, client))
+  stack = restored
+  done(setup())
+  await present(3)
+  console.log('Restored to a new directory with accounts, messages, files and documents.')
+}
+
 // The old release takes its document service's base image from public.ecr.aws, whose anonymous quota runs out on shared
 // runners. Take the same image, by the same digest, from Docker Hub.
 const dockerfile = path.join(first, 'services/files/Dockerfile')
@@ -248,6 +306,7 @@ try {
     assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "collab_files"]')
     assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT public.capabilities()->>'capabilities'"), '["another_extension", "collab_files"]')
   }
+  await withExtension()
 } finally {
   for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')
 }
