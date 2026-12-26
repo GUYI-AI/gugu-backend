@@ -156,6 +156,8 @@ END;
 $$;
 REVOKE ALL ON FUNCTION chat_private.check_topic_webhook_destination() FROM PUBLIC, anon, authenticated, service_role;
 
+-- Bound the wait for SHARE ROW EXCLUSIVE on the live message table.
+SET LOCAL lock_timeout = '5s';
 CREATE TRIGGER messages_a_webhook_destination BEFORE INSERT ON chat.messages
     FOR EACH ROW WHEN (NEW.via_webhook IS NOT NULL)
     EXECUTE FUNCTION chat_private.check_topic_webhook_destination();
