@@ -10,6 +10,7 @@ import { parseEnv } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createClient } from '@supabase/supabase-js'
 import { releases } from '../../scripts/foundation.mjs'
+import { schemaPlaceholder } from '../../scripts/setup-common.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const first = path.resolve(process.argv[2])
@@ -164,6 +165,45 @@ async function verifyDocuments(user) {
   } finally { socket.close() }
 }
 
+// The Data API keeps its complete settings through a reconnect: while it cannot read them it answers 503, and once it can
+// it serves the same as before with nobody's help.
+async function reconnects() {
+  const { rest } = JSON.parse(run('docker', ['compose', 'config', '--format', 'json'], stack)).services
+  assert.equal(rest.environment.PGRST_DB_SCHEMAS, schemaPlaceholder)
+  assert.equal(sql(`SELECT to_regnamespace('${schemaPlaceholder}') IS NULL`), 't')
+  const setting = name => sql(`SELECT substr(c, length('${name}=') + 1) FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE s.setrole='authenticator'::regrole AND s.setdatabase=0 AND starts_with(c, '${name}=')`)
+  assert.ok(setting('pgrst.db_pre_request'))
+  const schemas = setting('pgrst.db_schemas').split(',')
+  for (const schema of ['public', 'identity', 'chat', 'moments']) assert.ok(schemas.includes(schema), 'The role should expose ' + schema)
+  const owner = query => run('docker', ['compose','exec','-T','db','psql','-X','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','postgres','-Atq','-c',query], stack)
+  // PGRST202: the schema is served and has no such function. PGRST106: the schema is not served.
+  const ask = async schema => {
+    const answer = await fetch(origin + '/rest/v1/rpc/no_such_function', { method: 'POST', body: '{}', signal: AbortSignal.timeout(10000),
+      headers: { apikey: config().VITE_SUPABASE_ANON_KEY, 'Content-Type': 'application/json', 'Content-Profile': schema } })
+    return answer.status + ' ' + (await answer.json().catch(() => ({}))).code
+  }
+  const all = () => Promise.all(schemas.map(ask))
+  const until = async (expected, seconds) => {
+    for (let n = 0; ; n++) {
+      const answers = await all()
+      if (answers.every(answer => answer === expected)) return
+      assert.ok(n < seconds, `Expected ${expected} from every schema: ${answers}`)
+      await delay(1000)
+    }
+  }
+  await until('404 PGRST202', 1)
+  owner('REVOKE SELECT ON pg_catalog.pg_db_role_setting FROM PUBLIC')
+  try {
+    owner("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='authenticator'")
+    await until('503 PGRST002', 10)
+    // Longer than its first retries: a retry must not bring back an incomplete service.
+    for (let n = 0; n < 8; n++) { await delay(1000); assert.deepEqual(new Set(await all()), new Set(['503 PGRST002'])) }
+  } finally { owner('GRANT SELECT ON pg_catalog.pg_db_role_setting TO PUBLIC') }
+  await until('404 PGRST202', 60)
+  await verify(accounts[1])
+  console.log('The Data API came back from a reconnect with its complete settings.')
+}
+
 // tests/fixtures/extension on the upgraded server: its backup, an installation that fails half-way, a repeat, and a restore.
 async function withExtension() {
   const envFile = () => path.join(stack, '.env')
@@ -189,6 +229,7 @@ async function withExtension() {
     assert.match(await (await fetch(origin + '/sample/page?t=1')).text(), /Sample extension page/)
     const api = createClient(origin, config().VITE_SUPABASE_ANON_KEY, { auth: { persistSession: false } })
     assert.equal((await result(api.schema('sample_api').from('runs').select('n'), 'extension schema')).length, runs)
+    assert.match(sql("SELECT array_to_string(setconfig, ';') FROM pg_db_role_setting WHERE setrole='authenticator'::regrole AND setdatabase=0"), /pgrst\.db_schemas=[^;]*sample_api/)
     await verify(accounts[1])
     await verifyDocuments(accounts[1])
   }
@@ -336,6 +377,16 @@ try {
   // Compose expands what follows a "$" in .env. The password the database got is the one without it.
   const password = readFileSync(envFile, 'utf8').match(/^POSTGRES_PASSWORD=.*$/m)[0]
   writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(password, () => password + '$GUGU_TEST_UNSET'))
+  // An upgrade that fails among its releases leaves the server as people use it, also for whoever then recreates its services.
+  const last = releases.at(-3).version
+  sql(`ALTER TABLE gugu_install.releases ADD CONSTRAINT test_stops_here CHECK (version <= '${last}' OR version='foundation-v1')`)
+  assert.throws(() => execFileSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client], { cwd: root, stdio: 'pipe' }), /test_stops_here/)
+  sql('ALTER TABLE gugu_install.releases DROP CONSTRAINT test_stops_here')
+  assert.notEqual(ledger(), String(releases.length))
+  await verify(accounts[1])
+  run('docker', ['compose', 'up', '-d', '--wait', '--no-deps', '--force-recreate', 'rest'], stack)
+  await verify(accounts[1])
+  console.log('An upgrade that failed half-way left the server in use.')
   for (const next of ['upgrade','re-run']) {
     install(root)
     assert.equal(ledger(),String(releases.length))
@@ -370,6 +421,7 @@ try {
     assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT public.capabilities()->>'capabilities'"), '["another_extension", "collab_files"]')
   }
   writeFileSync(envFile, readFileSync(envFile, 'utf8').replace('$GUGU_TEST_UNSET', ''))
+  await reconnects()
   await withExtension()
 } finally {
   for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')

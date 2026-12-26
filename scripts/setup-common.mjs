@@ -3,6 +3,8 @@ import path from 'node:path'
 import { parseEnv } from 'node:util'
 
 export const apiSchemas = ['public', 'identity', 'chat', 'moments']
+/** What the Data API gets from its environment instead of a list. The name must not exist as a schema. */
+export const schemaPlaceholder = 'settings_are_in_the_database'
 export const edgeFunctions = ['server-login', 'attachments', 'group-webhook', 'bot-api', 'account-deletion', 'face', 'server-info']
 export const codeLine = '<p>Your Gugu sign-in code: <strong>{{ .Token }}</strong></p>\n'
 
@@ -16,6 +18,22 @@ export function checkClientDir(clientDir) {
     throw new Error(hint)
   }
   if (manifest?.name !== 'gugu') throw new Error(hint)
+}
+
+/**
+ * @@@exposed-schemas - the Data API reads its settings from the role `authenticator` first and from its environment second. When it cannot
+ * read the role's while it reconnects, it goes on with the environment alone. So the role has the list, the environment
+ * has a name that cannot be loaded, and it serves nothing until it has read the role's settings again.
+ * Adds to a list that is already there: an extension keeps its own.
+ */
+export async function exposeSchemas(query, schemas) {
+  const [row] = await query(`SELECT substr(c, length('pgrst.db_schemas=') + 1) AS list FROM pg_db_role_setting s, unnest(s.setconfig) c
+    WHERE s.setrole = 'authenticator'::regrole AND s.setdatabase = 0 AND c LIKE 'pgrst.db\\_schemas=%'`, true)
+  const present = row ? row.list.split(',').map(s => s.trim()).filter(Boolean) : []
+  const wanted = [...new Set([...present, ...schemas])]
+  if (wanted.length === present.length) return
+  const [{ statement }] = await query("SELECT format('ALTER ROLE authenticator SET pgrst.db_schemas = %L', $1::text) AS statement", true, [wanted.join(',')])
+  await query(statement)
 }
 
 async function vaultSecret(query, name, value) {

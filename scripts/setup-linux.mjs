@@ -13,7 +13,7 @@ import { backupMissing, loadExtension } from './setup-extension.mjs'
 import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
-import { apiSchemas, checkClientDir, codeLine, configureAttachments, printConnection, writeClientConfig } from './setup-common.mjs'
+import { apiSchemas, checkClientDir, codeLine, configureAttachments, exposeSchemas, printConnection, schemaPlaceholder, writeClientConfig } from './setup-common.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { values } = parseArgs({ options: {
@@ -110,8 +110,7 @@ if (!lstatSync(envFile).isFile()) throw new Error('Expected a regular stack .env
 chmodSync(envFile, 0o600)
 const settings = validateSettings(read(envFile))
 const inbox = settings.SMTP_HOST === 'gugu-inbox'
-const schemas = new Set((settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean))
-for (const schema of [...apiSchemas, ...extension?.schemas ?? []]) schemas.add(schema)
+const schemas = [...(settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean), ...apiSchemas, ...extension?.schemas ?? []]
 // The upgrade test also bootstraps historical releases that predate the file service API.
 const documents = existsSync(path.join(source, 'supabase/migrations/20261220250000_files_api.sql'))
 // An older source has nowhere to declare the service. The next upgrade declares it.
@@ -209,7 +208,9 @@ ${files}
     container_name: !reset null
     healthcheck: *patient
     environment:
-      PGRST_DB_SCHEMAS: ${JSON.stringify([...schemas].join(','))}
+      # Not a schema, on purpose. The list is in the database (exposeSchemas in scripts/setup-common.mjs), and whatever
+      # cannot read it there finds no such schema, answers 503 and tries again. Do not put the list here.
+      PGRST_DB_SCHEMAS: ${schemaPlaceholder}
   realtime:
     container_name: !reset null
     healthcheck: *patient
@@ -327,6 +328,8 @@ try {
     console.log('Stopping the API, the functions and the document service until the installation is complete.')
     compose('stop', 'api-gw', 'functions', 'rest', 'gugu-files')
   }
+  // Before the releases: if one fails, a service somebody starts again still finds its list.
+  await exposeSchemas(query, schemas)
   if (!layered) await installFoundation(query, { searchPartitions: 1 })
   // Only the Auth table owner prepares the optional index. All application releases run as postgres.
   if (!(await authAuditIndexPresent(query))) run('docker', [...composeArgs,
