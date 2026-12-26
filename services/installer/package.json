@@ -1,0 +1,15 @@
+{
+  "name": "@gugu-backend/installer",
+  "private": true,
+  "description": "The web page that installs Gugu on a person's own Supabase",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.mjs"
+  },
+  "dependencies": {
+    "nodemailer": "11.1.0"
+  }
+}
