@@ -74,10 +74,8 @@ BEGIN
         END IF;
     END IF;
 
-    -- Serialize against topic closure and source membership changes before resolving targets.
-    -- Keep the hook's own chat_id for the insert, wake list, rate limits and replay.
+    -- Reject unavailable topics early. The INSERT rechecks under the line lock, after device locks.
     IF v_chat.kind = 'topic' THEN
-        PERFORM chat.lock_lines(ARRAY[v_hook.chat_id]);
         IF NOT EXISTS (
             SELECT 1 FROM chat.chats t JOIN chat.chats s ON s.id = t.source_chat_id
              WHERE t.id = v_hook.chat_id AND t.kind = 'topic' AND t.status = 'active'
@@ -115,6 +113,10 @@ BEGIN
 
     INSERT INTO chat.messages(id, chat_id, sender_user_id, content, content_type, to_user_ids, via_webhook)
     VALUES (v_message_id, v_hook.chat_id, NULL, p_content, 'text', NULLIF(v_to, '{}'), v_hook.id);
+    IF NOT FOUND THEN
+        -- A topic closed or lost its last target while we waited. Do not record a delivery.
+        RETURN jsonb_build_object('ok', false, 'error', 'group_unavailable');
+    END IF;
     IF v_key IS NOT NULL THEN
         INSERT INTO chat.group_webhook_deliveries(webhook_id, idempotency_key, message_id, content_sha256)
         VALUES (v_hook.id, v_key, v_message_id, v_digest);
@@ -123,3 +125,37 @@ BEGIN
     RETURN jsonb_build_object('ok', true, 'message_id', v_message_id);
 END;
 $_$;
+
+-- BEFORE INSERT triggers run in name order. Let messages_a_lock_agent_devices and messages_a_lock_line
+-- obtain the locks in the normal order. Recheck before messages_join_topic_participants can add back
+-- a recipient who left while the webhook waited. Never turn a targeted message into a broadcast.
+CREATE FUNCTION chat_private.check_topic_webhook_destination() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM chat.chats c WHERE c.id = NEW.chat_id AND c.kind = 'topic') THEN
+        RETURN NEW;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM chat.chats t JOIN chat.chats s ON s.id = t.source_chat_id
+         WHERE t.id = NEW.chat_id AND t.status = 'active' AND s.kind = 'group' AND s.status = 'active'
+    ) THEN
+        RETURN NULL;
+    END IF;
+    IF cardinality(NEW.to_user_ids) > 0 THEN
+        NEW.to_user_ids := ARRAY(
+            SELECT t.id FROM unnest(NEW.to_user_ids) WITH ORDINALITY AS t(id, ord)
+             WHERE EXISTS (SELECT 1 FROM chat.active_members m WHERE m.chat_id = NEW.chat_id AND m.user_id = t.id)
+             ORDER BY t.ord
+        );
+        IF cardinality(NEW.to_user_ids) = 0 THEN RETURN NULL; END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION chat_private.check_topic_webhook_destination() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TRIGGER messages_a_webhook_destination BEFORE INSERT ON chat.messages
+    FOR EACH ROW WHEN (NEW.via_webhook IS NOT NULL)
+    EXECUTE FUNCTION chat_private.check_topic_webhook_destination();

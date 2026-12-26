@@ -10,6 +10,9 @@ BEGIN
     END IF;
 END $order$;
 
+DROP TRIGGER messages_a_webhook_destination ON chat.messages;
+DROP FUNCTION chat_private.check_topic_webhook_destination();
+
 CREATE OR REPLACE FUNCTION chat_private.require_group_webhook_manager(p_chat_id text, p_as_user_id text) RETURNS text
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO ''
