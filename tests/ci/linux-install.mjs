@@ -236,6 +236,23 @@ async function withExtension() {
   done(setup())
   await present(1)
   const configured = written()
+  // A source that does not fit is refused while people work: a newer database, another start, a release with another text.
+  const misfit = (change, undo, reason) => {
+    sql(change)
+    const before = run('docker', ['compose', 'ps', '--all', '--format', '{{.Service}} {{.ID}} {{.State}}'], stack)
+    const answer = setup()
+    sql(undo)
+    refused(answer, reason)
+    assert.match(answer.output, /cannot upgrade this server\. Nothing was changed and no service was stopped/)
+    assert.doesNotMatch(answer.output, /SERVER IS DOWN|run the same command again/)
+    assert.equal(run('docker', ['compose', 'ps', '--all', '--format', '{{.Service}} {{.ID}} {{.State}}'], stack), before, 'No service was touched')
+    assert.deepEqual(written(), configured)
+  }
+  misfit("INSERT INTO gugu_install.releases(version,digest) VALUES ('20991231000000_later','x')", "DELETE FROM gugu_install.releases WHERE version='20991231000000_later'",
+    /20991231000000_later that this source does not know/)
+  misfit('UPDATE sample_api.runs SET n=-1 WHERE n=1', 'UPDATE sample_api.runs SET n=1 WHERE n=-1', /started from another baseline/)
+  misfit(`UPDATE gugu_install.releases SET digest='x'||digest WHERE version='${releases.at(-1).version}'`,
+    `UPDATE gugu_install.releases SET digest=substr(digest,2) WHERE version='${releases.at(-1).version}'`, /differs from source/)
   refused(setup([]), /has an extension installed. Nothing was changed/)
   assert.deepEqual(written(), configured, 'Forgetting the extension changes nothing')
   // The second run installs from what is on the machine: the document service's image is neither built nor fetched again.

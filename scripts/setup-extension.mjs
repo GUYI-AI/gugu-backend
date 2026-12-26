@@ -18,6 +18,8 @@ import { pathToFileURL } from 'node:url'
  *                            source is not the one it was made for
  *   installed(query)         whether this database already has the layer. A layer creates the schema `billing`: that is how the
  *                            community installer knows it is there
+ *   verify(db, community)    reads only. Throws when this source cannot bring that layer, and the backend below it, up to date.
+ *                            Asked before the services stop, so a source that does not fit leaves the server running
  *   install(db, community, { publicUrl, settings, log })  brings the layer up to date. `log` takes lines for whoever
  *                            looks into a failure: they go to gugu-setup.log in the stack, not to the screen. On a database that has it, that includes
  *                            the community releases, in the order the two layers need; otherwise they are already in

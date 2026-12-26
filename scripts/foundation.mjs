@@ -54,13 +54,16 @@ export const releases = readdirSync(migrationsDir)
 // this file's digest; no object or data changes. Remove this block once no installation carries the old rows.
 const replaced = { count: 528, last: '20261219100000_reply_to_card_is_a_message',
   versions: 'c77afee67cbcc6e0b17d57631f40347b5bfbbccc8133f0376a2981cfcb705705' }
-export async function adoptBaseline(query) {
+async function completedFirstRelease(query) {
   const rows = await query("SELECT version FROM gugu_install.releases WHERE version<>'foundation-v1' AND version<='" + replaced.last + "'", true)
   const versions = createHash('sha256').update(rows.map((row) => row.version).sort().join('\n')).digest('hex')
   if (versions !== replaced.versions) {
     throw new Error('This installation stopped before it completed the first public release (' + rows.length + ' of ' + replaced.count
       + ' releases). It cannot be continued: reset the database, then run setup again')
   }
+}
+export async function adoptBaseline(query) {
+  await completedFirstRelease(query)
   await query(`BEGIN;
 SELECT pg_advisory_xact_lock(hashtextextended('gugu:foundation-install:v1',0));
 DELETE FROM gugu_install.releases WHERE version<>'foundation-v1' AND version<='${replaced.last}';
@@ -158,6 +161,14 @@ export async function pendingReleases(query) {
     if (installed.has(release.version) && installed.get(release.version) !== release.digest && installed.get(release.version) !== release.previousDigest) throw new Error('Installed release ' + release.version + ' differs from source; publish changes as a new release file')
   }
   return releases.filter((release) => !installed.has(release.version))
+}
+
+/** Reads only. Throws when this source cannot bring the installed database up to date, for the reason its installation would. */
+export async function verifyInstalled(query) {
+  const [foundation] = await query("SELECT digest FROM gugu_install.releases WHERE version='foundation-v1'", true)
+  // The installation replaces the rows of the first public release, so only after that can the later ones be compared.
+  if (foundation?.digest !== foundationDigest) await completedFirstRelease(query)
+  else await pendingReleases(query)
 }
 
 export function isStandalone(release) {
