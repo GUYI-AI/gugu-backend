@@ -2,6 +2,8 @@
 -- answers. public.capabilities() reports what the extension's hook names, then the declared ones the hook did not name.
 -- Setup used to declare the document service by renaming hooks.capabilities() and putting its own function in front. That
 -- schema belongs to extensions, whose installers check it. Such a wrapper is taken off here and its service declared.
+-- hooks.capabilities() stays for whoever runs the server and adds names of their own, as the documentation told them to.
+-- Our installers and extensions do not use it: they declare rows.
 -- Rollback: ops/rollback-installed-capabilities.sql
 SET LOCAL lock_timeout = '5s';
 

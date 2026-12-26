@@ -81,7 +81,7 @@ location /files/ {
 }
 ```
 
-以数据库的 `postgres` 角色执行。它不改动扩展自己的 `hooks.capabilities()`；函数里已经返回 `collab_files` 的不用再声明。
+以数据库的 `postgres` 角色执行。`hooks.capabilities()` 只留给你自己加别的名字，安装脚本不改它。以前按旧文档在这个函数里加过 `collab_files` 的照样有效，不用改。
 
 ```sql
 INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files') ON CONFLICT DO NOTHING;
