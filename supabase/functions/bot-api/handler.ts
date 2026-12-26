@@ -182,7 +182,9 @@ const unescapeHtml = (text: string) =>
 
 // Where a bare URL ends: a space, <, >, a quote, a backtick or CJK punctuation, as the clients cut a member's.
 const URL_END = '\\s<>"`。．，、？！：；（）【】「」『』〈〉《》'
-const BARE_URL = new RegExp(`(?<![A-Za-z0-9])(?:https?://|www\\.)[^${URL_END}]+`, 'gi')
+// Brackets only in pairs that no "(" follows, so that one which closes a link's text ends the URL.
+const urlBody = (char: string) => `(?:\\[(?:${char})*\\](?!\\()|${char})+`
+const BARE_URL = new RegExp(`(?<![A-Za-z0-9])(?:https?://|www\\.)${urlBody(`[^\\[\\]${URL_END}]`)}`, 'gi')
 /**
  * A bare URL as one link, and what follows it that is not part of it: closing punctuation and unopened brackets, as
  * GFM leaves them out. `units` are the URL's characters, an escaped one (`\.`) as one unit, so the rest comes back as
@@ -313,6 +315,8 @@ function telegramMarkdownToMarkdown(text: string, v2: boolean): string {
 // One escape, or a part no format rewrite may touch: a code block, a code span, a link's destination, an autolink, a
 // reference definition. Legacy Markdown has no escapes in code.
 const ESCAPE = String.raw`\\[!-/:-@[-\`{-~]`
+// A character of a URL here, an escaped one as it was sent; an escaped "]" before "(" ends the URL as a bare one does.
+const URL_CHAR = `(?!\\\\\\]\\\\?\\()(?:${ESCAPE})|[^\\\\[\\]${URL_END}]`
 const PARTS = (v2: boolean) => new RegExp([
   String.raw`(?<block>\`\`\`(?<language>[^\n\`]*)\n(?<lines>[\s\S]*?)\n?\`\`\`)`,
   v2 ? String.raw`(?<span>\`(?<inline>(?:\\[\s\S]|[^\`\\])+)\`)` : String.raw`(?<span>\`[^\`]+\`)`,
@@ -320,17 +324,34 @@ const PARTS = (v2: boolean) => new RegExp([
   String.raw`(?<destination>\]\((?:(?!\]\()(?:\\[\s\S]|[^)\\\n]))*\))`,
   String.raw`(?<angle><[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*>)`,
   String.raw`(?<definition>^[ \t]{0,3}\[[^\]\n]+\]:[^\n]*)`,
-  `(?<url>(?<![A-Za-z0-9])(?:https?://|www(?:\\\\)?\\.)(?:${ESCAPE}|[^\\\\${URL_END}])+)`,
+  `(?<url>(?<![A-Za-z0-9])(?:https?://|www(?:\\\\)?\\.)${urlBody(v2 ? `(?!\\|\\|)(?:${URL_CHAR})` : URL_CHAR)})`,
   `(?<escape>${ESCAPE})`,
 ].join('|'), 'gmi')
-// A link's text, where a URL stays as it is: a link holds no other link. It opens at a "[" no backslash escapes (an even
-// number of them before it), so a long run of "\[" is scanned once.
-const LINK_TEXT = /\[(?<=(?<!\\)(?:\\\\)*\[)(?:\\[\s\S]|[^[\]\\])*\](?=[([])/g
+/**
+ * Where the links' texts are, brackets inside them counted, as ranges in the order of the text. A URL there stays as it
+ * is: a link holds no other link. Escaped brackets and those in code open nothing.
+ */
+function linkTexts(source: string): [number, number][] {
+  const open: number[] = []
+  const found: [number, number][] = []
+  for (const { 0: token, index } of source.matchAll(/\\[\s\S]|`[^`]*`|[[\]]/g)) {
+    if (token === '[') open.push(index)
+    else if (token === ']') {
+      const from = open.pop()
+      if (from !== undefined && (source[index + 1] === '(' || source[index + 1] === '[')) found.push([from, index])
+    }
+  }
+  const outer: [number, number][] = []
+  for (const [from, to] of found.sort((a, b) => a[0] - b[0])) {
+    if (!outer.length || from > outer[outer.length - 1][1]) outer.push([from, to])
+  }
+  return outer
+}
 
 /** The text with those parts taken out (NUL, their number, NUL; a message holds no NUL), and what goes back for each. */
 function setApart(text: string, v2: boolean): { marked: string; kept: string[] } {
   const source = text.replaceAll('\0', '')
-  const labels = [...source.matchAll(LINK_TEXT)].map((m) => [m.index, m.index + m[0].length])
+  const labels = linkTexts(source)
   const kept: string[] = []
   const keep = (part: string) => `\0${kept.push(part) - 1}\0`
   const unescaped = (code: string) => code.replace(/\\([\\`])/g, '$1')

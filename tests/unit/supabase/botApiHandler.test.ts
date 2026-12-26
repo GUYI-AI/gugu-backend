@@ -494,7 +494,14 @@ describe('formatting → Markdown', () => {
 
   // A link's text opens at a "[" that no backslash escapes: an escaped one holds no link, so a URL after it is one.
   it('tells an escaped bracket from a link\'s text', () => {
-    expect(toMarkdown('\\[https://e\\.x/a\\_b](x', 'MarkdownV2')).toBe('\\[<https://e.x/a_b>](x')
+    expect(toMarkdown('\\[https://e\\.x/a\\_b](https://e.x/z)', 'MarkdownV2')).toBe('\\[<https://e.x/a_b>](https://e.x/z)')
+    expect(toMarkdown('[a [b] https://e.x/c_d](https://e.x/z)', 'Markdown')).toBe('[a [b] https://e.x/c_d](https://e.x/z)')
+    expect(toMarkdown('www.e.x][t](https://e.x/z)', 'Markdown')).toBe('[www\\.e\\.x](http://www.e.x)][t](https://e.x/z)')
+    expect(toMarkdown('https://e.x/?a[0]=1&b[]=2', 'Markdown')).toBe('<https://e.x/?a[0]=1&b[]=2>')
+    expect(toMarkdown('https://e.x/a\\](https://e.x/d)', 'MarkdownV2')).toBe('<https://e.x/a>\\](<https://e.x/d>)')
+    expect(toMarkdown('||https://e.x/a||www.e.x', 'MarkdownV2')).toBe('<https://e.x/a>[www\\.e\\.x](http://www.e.x)')
+    // A bot that sends Markdown without a parse_mode: it is shown as written, and both addresses still open.
+    expect(toMarkdown('[https://e.x/a](https://e.x/b)', undefined)).toBe('\\[<https://e.x/a>\\]\\(<https://e.x/b>\\)')
     expect(toMarkdown('\\\\[https://e\\.x/a\\_b](https://e.x/a_b)', 'MarkdownV2')).toBe('\\\\[https://e\\.x/a\\_b](https://e.x/a_b)')
   })
 })
