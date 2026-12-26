@@ -316,14 +316,16 @@ const ESCAPE = String.raw`\\[!-/:-@[-\`{-~]`
 const PARTS = (v2: boolean) => new RegExp([
   String.raw`(?<block>\`\`\`(?<language>[^\n\`]*)\n(?<lines>[\s\S]*?)\n?\`\`\`)`,
   v2 ? String.raw`(?<span>\`(?<inline>(?:\\[\s\S]|[^\`\\])+)\`)` : String.raw`(?<span>\`[^\`]+\`)`,
-  String.raw`(?<destination>\]\((?:\\[\s\S]|[^)\\\n])*\))`,
+  // A destination never runs past the next "](": every "](" starts a scan, and a long run of them would scan it all.
+  String.raw`(?<destination>\]\((?:(?!\]\()(?:\\[\s\S]|[^)\\\n]))*\))`,
   String.raw`(?<angle><[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*>)`,
   String.raw`(?<definition>^[ \t]{0,3}\[[^\]\n]+\]:[^\n]*)`,
   `(?<url>(?<![A-Za-z0-9])(?:https?://|www(?:\\\\)?\\.)(?:${ESCAPE}|[^\\\\${URL_END}])+)`,
   `(?<escape>${ESCAPE})`,
 ].join('|'), 'gmi')
-// A link's text, where a URL stays as it is: a link holds no other link.
-const LINK_TEXT = /\[(?:\\[\s\S]|[^[\]\\])*\](?=[([])/g
+// A link's text, where a URL stays as it is: a link holds no other link. It opens at a "[" no backslash escapes (an even
+// number of them before it), so a long run of "\[" is scanned once.
+const LINK_TEXT = /\[(?<=(?<!\\)(?:\\\\)*\[)(?:\\[\s\S]|[^[\]\\])*\](?=[([])/g
 
 /** The text with those parts taken out (NUL, their number, NUL; a message holds no NUL), and what goes back for each. */
 function setApart(text: string, v2: boolean): { marked: string; kept: string[] } {
@@ -332,6 +334,12 @@ function setApart(text: string, v2: boolean): { marked: string; kept: string[] }
   const kept: string[] = []
   const keep = (part: string) => `\0${kept.push(part) - 1}\0`
   const unescaped = (code: string) => code.replace(/\\([\\`])/g, '$1')
+  // The labels and the URLs both come in the order of the text: one pass over the labels serves every URL.
+  let label = 0
+  const inLabel = (offset: number) => {
+    while (label < labels.length && labels[label][1] <= offset) label++
+    return label < labels.length && offset > labels[label][0]
+  }
   const marked = source.replace(PARTS(v2), (...args) => {
     const part = args[0] as string
     const offset = args[args.length - 3] as number
@@ -341,7 +349,7 @@ function setApart(text: string, v2: boolean): { marked: string; kept: string[] }
     // MarkdownV2 escapes ` and \ inside code, where Markdown shows the backslash.
     if (v2 && groups.block && /\\[\\`]/.test(groups.lines!)) return keep(codeBlock(unescaped(groups.lines!), groups.language!).slice(1, -1))
     if (v2 && groups.span && /\\[\\`]/.test(groups.inline!)) return keep(codeSpan(unescaped(groups.inline!)))
-    if (groups.url && !labels.some(([from, to]) => offset > from && offset < to)) {
+    if (groups.url && !inLabel(offset)) {
       const { link, rest } = linkUrl(part.match(new RegExp(`${ESCAPE}|[\\s\\S]`, 'g'))!)
       return link ? keep(link) + rest : part
     }

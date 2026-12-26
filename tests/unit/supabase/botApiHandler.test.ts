@@ -491,6 +491,12 @@ describe('formatting → Markdown', () => {
     expect(toMarkdown('```\na\\\\b\n```', 'MarkdownV2')).toBe('```\na\\b\n```')
     expect(toMarkdown('`x*y*z` *bold*', 'Markdown')).toBe('`x*y*z` **bold**')
   })
+
+  // A link's text opens at a "[" that no backslash escapes: an escaped one holds no link, so a URL after it is one.
+  it('tells an escaped bracket from a link\'s text', () => {
+    expect(toMarkdown('\\[https://e\\.x/a\\_b](x', 'MarkdownV2')).toBe('\\[<https://e.x/a_b>](x')
+    expect(toMarkdown('\\\\[https://e\\.x/a\\_b](https://e.x/a_b)', 'MarkdownV2')).toBe('\\\\[https://e\\.x/a\\_b](https://e.x/a_b)')
+  })
 })
 
 describe('Message objects', () => {
