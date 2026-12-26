@@ -8,7 +8,7 @@ Companion to [self-hosting.md](self-hosting.md). Check [current pricing](https:/
 | --- | --- | --- |
 | Active projects | 2 across organizations where you are an owner or administrator | Paused projects do not count |
 | Inactivity | Paused after 1 week | Clients cannot connect until you restore it in the dashboard |
-| Database size | [500 MB per project](https://supabase.com/docs/guides/platform/billing-on-supabase) | A lightly used Cloud installation measured 346 MiB. Search indexes can push a small installation over the free allowance. [Check your usage](#check-database-size). |
+| Database size | [500 MB for the whole organization](https://supabase.com/docs/guides/platform/database-size#fair-use-database-size-restriction) | A new Cloud installation measured 125 MiB, and 187 MiB after 41 messages in 14 groups. It keeps growing with use. [Check your usage](#check-database-size). |
 | File storage | 1 GB, max 50 MB per file | Attachments and avatars. Gugu's own buckets cap attachments at 25 MB and avatars at 5 MB |
 | Egress | 5 GB + 5 GB cached | Attachment downloads count here |
 | Edge Function invocations | 500,000 / month | Attachment upload, commit and download, server sign-in |
@@ -19,16 +19,18 @@ Companion to [self-hosting.md](self-hosting.md). Check [current pricing](https:/
 
 ## Check database size
 
-Check the database after setup and again as people use it. Message search has [one index on a new server](message-search-index.md); servers installed before release `20261225125000` have eight, one for each partition by group, and keep them. There, a few messages across several partitions can use more space than many messages in one group. The measurements below are of eight.
+Check the database after setup and again as people use it. Message search has [one index on a new server](message-search-index.md); servers installed before release `20261225125000` have eight, one for each partition by group, and keep them. There, a few messages across several partitions can use more space than many messages in one group. The table says which one each measurement had.
 
-| Installation | Data at measurement | Current database |
-| --- | --- | ---: |
-| Supabase Cloud, free plan | 2 accounts, 53 messages and a few small files | 346 MiB |
-| Supabase Docker, Postgres 17, PGroonga 3.2.5 | Fresh install, 554 releases, no users | 245 MiB |
-| Same Docker database | 2 accounts, 53 sends in one group, 1 system message and 1 direct message | 334 MiB |
-| Same Docker database | 32 more groups with one message each, all 8 search partitions in use | 589 MiB |
+| Installation | Data at measurement | Search indexes | Current database |
+| --- | --- | ---: | ---: |
+| Supabase Cloud, free plan | Fresh install, no users | 1 | 125 MiB |
+| Same Cloud database | 6 accounts, 41 messages in 14 groups | 1 | 187 MiB |
+| Supabase Cloud, free plan, older release | 2 accounts, 53 messages and a few small files | 8 | 346 MiB |
+| Supabase Docker, Postgres 17, PGroonga 3.2.5 | Fresh install, 554 releases, no users | 8 | 245 MiB |
+| Same Docker database | 2 accounts, 53 sends in one group, 1 system message and 1 direct message | 8 | 334 MiB |
+| Same Docker database | 32 more groups with one message each, all 8 search partitions in use | 8 | 589 MiB |
 
-These are snapshots. The earlier Cloud measurement used 552 releases with an installation check skipped, so it is not a clean-install baseline. Only the Docker host exposed the underlying files. At the last measurement, 132 PGroonga files had a combined apparent length of 548 MiB and occupied 30 MiB of allocated disk blocks. PostgreSQL [counts file lengths](https://doxygen.postgresql.org/dbsize_8c_source.html) in `pg_database_size`. Adding up table and index relation sizes can miss these files. The Cloud filesystem, a full billing cycle and the point at which a particular project would exceed its quota were not measured.
+These are snapshots. The older Cloud measurement used 552 releases with an installation check skipped, so it is not a clean-install baseline. Only the Docker host exposed the underlying files. At the last measurement, 132 PGroonga files had a combined apparent length of 548 MiB and occupied 30 MiB of allocated disk blocks. PostgreSQL [counts file lengths](https://doxygen.postgresql.org/dbsize_8c_source.html) in `pg_database_size`. Adding up table and index relation sizes can miss these files. The Cloud filesystem, a full billing cycle and the point at which a particular project would exceed its quota were not measured.
 
 Run this query in the SQL editor. The first result column matches the scope of the examples. The second includes the other databases in the project's Postgres cluster. Both use MiB (1,048,576 bytes).
 
@@ -38,7 +40,7 @@ select round(pg_database_size(current_database()) / 1048576.0, 1) as current_dat
 from pg_database;
 ```
 
-The [plan table](https://supabase.com/docs/guides/platform/billing-on-supabase) lists **500 MB per project**. For [fair-use enforcement](https://supabase.com/docs/guides/platform/database-size#fair-use-database-size-restriction), Supabase sums usage across the organization's projects and considers the daily average over the billing period. Check the organization's usage dashboard for the applicable allowance and actual usage. Sustained excess can lead to HTTP 402 responses. The separate per-project disk limit can put a database into read-only mode.
+The [plan table](https://supabase.com/docs/guides/platform/billing-on-supabase) lists 500 MB per project, but for [fair-use enforcement](https://supabase.com/docs/guides/platform/database-size#fair-use-database-size-restriction), Supabase **adds up the organization's projects** and considers the daily average over the billing period. Check the organization's usage dashboard for the applicable allowance and actual usage. Sustained excess can lead to HTTP 402 responses. The separate per-project disk limit can put a database into read-only mode.
 
 Avoid removing search indexes to save space. Search relies on the partitioned indexes. The migration that installs the search reader checks these indexes when it runs. Once the migration is recorded in the ledger, rerunning setup skips it and its checks. In a separate Docker comparison with the same eight index definitions, the PGroonga `SMALL` and `MEDIUM` flags did not reduce the measured database size.
 
