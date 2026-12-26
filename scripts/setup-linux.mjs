@@ -10,6 +10,7 @@ import pg from 'pg'
 import { checkPort, imageProgress, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
 import { prepareFiles, configureFiles, declareCapabilities, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension } from './setup-extension.mjs'
+import { offlinePackage } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
 import { apiSchemas, checkClientDir, codeLine, configureAttachments, printConnection, writeClientConfig } from './setup-common.mjs'
@@ -180,7 +181,7 @@ if (extension) {
   await extension.check({ settings, publicUrl, source })
 }
 writeFileSync(composeFile, overrides)
-const { name: project, services } = JSON.parse(compose('config', '--format', 'json'))
+const { name: project, services, volumes } = JSON.parse(compose('config', '--format', 'json'))
 const active = run('docker', ['ps','-a','--filter','label=com.docker.compose.project=' + project,
   '--format','{{.Label "com.docker.compose.project.working_dir"}}']).split('\n').filter(Boolean)
 if (active.some(dir => dir !== stack)) throw new Error('The Compose project already belongs to another directory. Choose another project name.')
@@ -215,6 +216,12 @@ if (!existsSync(otp)) {
 }
 if (!lstatSync(otp).isFile() || !(lstatSync(mail).mode & 0o001) || !(lstatSync(otp).mode & 0o004)) {
   throw Error('The mail container needs access to volumes/gugu-mail/otp.html. Restore the template and its directory permissions.')
+}
+const packaged = offlinePackage(source)
+if (packaged) {
+  const docker = (...args) => run('docker', args)
+  packaged.load(docker)
+  packaged.fill(docker, { name: volumes['deno-cache'].name, project, image: services.functions.image })
 }
 console.log('Starting the Supabase services on loopback.')
 // PostgREST cannot build its schema cache until the application schemas exist.

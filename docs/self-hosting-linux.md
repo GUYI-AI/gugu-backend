@@ -206,10 +206,31 @@ With an extension, setup stops the API, the functions and the document service w
 
 ## Limited network access
 
-Setup downloads only what the machine does not have. Each of these can be put in place beforehand:
+Setup downloads only what the machine does not have. An image that is already in the local Docker engine is used without contacting a registry. That includes the document service, whose image is otherwise built here. The Edge Functions download their npm packages at first use and keep them in the Compose project's `deno-cache` volume.
 
-- **Container images.** An image that is already in the local Docker engine is used without contacting a registry. That includes the document service, whose image is otherwise built here: its name, `gugu-files:<hash>` in `docker-compose.gugu.yml`, depends only on the source.
-- **Packages of the Edge Functions.** The function runtime downloads them from the npm registry at first use and keeps them in the Compose project's `deno-cache` volume. A server that cannot reach the registry needs this volume filled from another installation of the same version.
+### Install without internet access
+
+A package holds both sources, the Supabase template, every image, the functions' npm packages, Node and pnpm. To make one, install a test server from the same sources on a machine with internet access and the same processor type, then:
+
+```sh
+pnpm run package:linux --template ../supabase-source/docker --stack-dir ../gugu-stack --to /path/to/packages
+```
+
+Add `--extension <checkout>` if the server has one. The package holds nothing from the test server except the names of its images.
+
+The other machine needs Docker Engine, Docker Compose, Git, OpenSSL and about 6 GB of free disk space. Copy the `.tar` and `.tar.sha256` files there:
+
+```sh
+sha256sum -c gugu-linux-*.tar.sha256
+tar -xf gugu-linux-*.tar
+cd gugu-linux-*/
+export PATH="$PWD/tools/bin:$PATH"
+(umask 022; mkdir -m 700 ../gugu-stack; cp -a supabase-docker/. ../gugu-stack/; chmod 0700 ../gugu-stack)
+cd backend
+pnpm run setup:linux --stack-dir ../../gugu-stack
+```
+
+With an extension, add `--extension ../extension`. To upgrade, unpack the new package beside the old one, set `PATH` as above, back up, and run the same setup command from its `backend` directory. To restore on a new machine, unpack the package and run `restore:linux` from there, then setup.
 
 ## Upgrade and verify
 
