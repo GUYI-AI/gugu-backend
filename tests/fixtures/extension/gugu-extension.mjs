@@ -13,6 +13,12 @@ export const extension = {
     if (!settings.SAMPLE_GREETING) throw Error('Set SAMPLE_GREETING in the stack .env')
   },
   installed: async query => (await query("SELECT to_regclass('sample_api.runs') IS NOT NULL AS yes"))[0].yes,
+  async verify(db, community) {
+    const query = async sql => (await db.query(sql)).rows
+    // An installation that failed half-way has no run yet, and setup must be able to go on from there.
+    if ((await query('SELECT n FROM sample_api.runs WHERE n < 1')).length) throw Error('The sample extension started from another baseline')
+    await community.verifyInstalled(query)
+  },
   async install(db, community, { settings }) {
     if (await this.installed(async sql => (await db.query(sql)).rows)) {
       const query = async (sql, _readOnly, parameters) => {

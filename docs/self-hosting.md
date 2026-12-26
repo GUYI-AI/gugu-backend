@@ -127,7 +127,7 @@ Gugu shows your message to anyone who is turned away. The hook runs only when an
 
 ## Upgrading
 
-Pull both repositories, then run `pnpm run setup --client-dir ../gugu` again. It applies new release files in order and redeploys the functions; published releases are never edited. If setup says the installation stopped before it completed the first public release, that project never finished installing: create a new, empty project and run setup there.
+Pull both repositories, then run `pnpm run setup --client-dir ../gugu` again. It applies new release files in order and redeploys the functions; published releases are never edited. If setup says it does not recognise the starting point of the database, nothing was changed: use the source of the version it was installed with, or a newer one.
 
 ## Optional remote-tunnel relay
 

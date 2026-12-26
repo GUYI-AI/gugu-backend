@@ -236,6 +236,23 @@ async function withExtension() {
   done(setup())
   await present(1)
   const configured = written()
+  // A source that does not fit is refused while people work: a newer database, another start, a release with another text.
+  const misfit = (change, undo, reason) => {
+    sql(change)
+    const before = run('docker', ['compose', 'ps', '--all', '--format', '{{.Service}} {{.ID}} {{.State}}'], stack)
+    const answer = setup()
+    sql(undo)
+    refused(answer, reason)
+    assert.match(answer.output, /cannot upgrade this server\. Nothing was changed and no service was stopped/)
+    assert.doesNotMatch(answer.output, /SERVER IS DOWN|run the same command again/)
+    assert.equal(run('docker', ['compose', 'ps', '--all', '--format', '{{.Service}} {{.ID}} {{.State}}'], stack), before, 'No service was touched')
+    assert.deepEqual(written(), configured)
+  }
+  misfit("INSERT INTO gugu_install.releases(version,digest) VALUES ('20991231000000_later','x')", "DELETE FROM gugu_install.releases WHERE version='20991231000000_later'",
+    /20991231000000_later that this source does not know/)
+  misfit('UPDATE sample_api.runs SET n=-1 WHERE n=1', 'UPDATE sample_api.runs SET n=1 WHERE n=-1', /started from another baseline/)
+  misfit(`UPDATE gugu_install.releases SET digest='x'||digest WHERE version='${releases.at(-1).version}'`,
+    `UPDATE gugu_install.releases SET digest=substr(digest,2) WHERE version='${releases.at(-1).version}'`, /differs from source/)
   refused(setup([]), /has an extension installed. Nothing was changed/)
   assert.deepEqual(written(), configured, 'Forgetting the extension changes nothing')
   // The second run installs from what is on the machine: the document service's image is neither built nor fetched again.
@@ -316,6 +333,9 @@ try {
     CREATE FUNCTION hooks.capabilities() RETURNS text[] LANGUAGE sql STABLE SET search_path = pg_catalog
     AS $body$ SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') $body$;
     REVOKE ALL ON FUNCTION hooks.capabilities() FROM PUBLIC, anon, authenticated, service_role`)
+  // Compose expands what follows a "$" in .env. The password the database got is the one without it.
+  const password = readFileSync(envFile, 'utf8').match(/^POSTGRES_PASSWORD=.*$/m)[0]
+  writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(password, () => password + '$GUGU_TEST_UNSET'))
   for (const next of ['upgrade','re-run']) {
     install(root)
     assert.equal(ledger(),String(releases.length))
@@ -349,6 +369,7 @@ try {
     assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "collab_files"]')
     assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT public.capabilities()->>'capabilities'"), '["another_extension", "collab_files"]')
   }
+  writeFileSync(envFile, readFileSync(envFile, 'utf8').replace('$GUGU_TEST_UNSET', ''))
   await withExtension()
 } finally {
   for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')

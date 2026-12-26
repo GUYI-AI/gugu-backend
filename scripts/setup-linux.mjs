@@ -124,10 +124,23 @@ if (extension) {
 const docker = (...args) => run('docker', args)
 const packaged = offlinePackage(source)
 await packaged?.load(docker)
+async function connect(options) {
+  // As the database itself got it: Compose expands a "$" in .env.
+  const password = JSON.parse(compose('config', '--format', 'json')).services.db.environment.POSTGRES_PASSWORD
+  const address = compose('port', 'db', '5432').trim().match(/^127\.0\.0\.1:(\d+)$/)
+  if (!address) throw new Error('Expected a loopback database port')
+  const db = new pg.Client({ host: '127.0.0.1', port: Number(address[1]), database: 'postgres', user: 'postgres', password, options })
+  await db.connect()
+  const query = async (sql, _readOnly, parameters) => {
+    const result = await db.query(sql, parameters)
+    return (Array.isArray(result) ? result.at(-1) : result).rows
+  }
+  return { db, query }
+}
 if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
   const reach = step => {
     try { return step() } catch (error) {
-      throw new Error('Could not reach the database. Nothing was changed. Check docker compose ps --all in the stack directory. ' + error.message)
+      throw new Error('Could not reach the database. Nothing was changed and no service was stopped. Check docker compose ps --all in the stack directory. ' + error.message)
     }
   }
   reach(() => compose('up', '-d', '--wait', '--wait-timeout', '240', '--no-recreate', 'db'))
@@ -136,6 +149,16 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
     if (!extension && says("SELECT to_regnamespace('billing') IS NOT NULL")) {
       throw new Error('This server has an extension installed. Nothing was changed. Run setup:linux with the same --extension.')
     }
+    if (!community.verifyInstalled) throw new Error('--source-dir holds another version than this setup. Nothing was changed and no service was stopped. Run the setup of that source, or omit --source-dir.')
+    const { db, query } = await connect('-c default_transaction_read_only=on').catch(error => reach(() => { throw error }))
+    try {
+      if (extension && await extension.installed(query)) await extension.verify(db, community)
+      else await community.verifyInstalled(query)
+    } catch (error) {
+      const what = packaged ? 'package' : 'source'
+      throw new Error(`This ${what} cannot upgrade this server. Nothing was changed and no service was stopped.\n  Reason: ${error.message}\n` +
+        `Running it again gives the same answer. Use a ${what} made for this server's version or a newer one. If someone gave it to you, ask them.`)
+    } finally { await db.end() }
     const missing = extension && says('SELECT EXISTS (SELECT 1 FROM auth.users)') && backupMissing(stack)
     if (missing) {
       throw new Error(missing + ' Nothing was changed. Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
@@ -281,17 +304,10 @@ async function up(...names) {
     progress.failure() + (status ? ' ' + status + '.' : '') + ' Check docker compose ps --all in the stack directory before retrying.')
 }
 await up('db', 'auth', 'realtime', 'storage', 'gugu-templates', ...(inbox ? ['gugu-inbox'] : []))
-const address = compose('port', 'db', '5432').trim().match(/^127\.0\.0\.1:(\d+)$/)
-if (!address) throw new Error('Expected a loopback database port')
-const db = new pg.Client({ host: '127.0.0.1', port: Number(address[1]), database: 'postgres', user: 'postgres', password: services.db.environment.POSTGRES_PASSWORD })
-const query = async (sql, _readOnly, parameters) => {
-  const result = await db.query(sql, parameters)
-  return (Array.isArray(result) ? result.at(-1) : result).rows
-}
 const functions = services.functions.environment
 if (!functions.SUPABASE_ANON_KEY || !functions.SUPABASE_SERVICE_ROLE_KEY) throw new Error('The function service needs its Supabase keys')
 console.log('Checking the database and applying missing releases.')
-await db.connect()
+const { db, query } = await connect()
 const down = () => console.error('Setup stopped half-way and THE SERVER IS DOWN. What was installed is kept. After correcting the error below, run the same command again:\n  pnpm run setup:linux ' +
   process.argv.slice(2).join(' '))
 try {

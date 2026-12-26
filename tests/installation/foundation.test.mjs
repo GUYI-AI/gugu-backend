@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import pg from 'pg'
-import { authAuditIndexPresent, foundationDigest, installFoundation, installReleases, releases } from '../../scripts/foundation.mjs'
+import { authAuditIndexPresent, foundationDigest, installFoundation, installReleases, releases, verifyInstalled } from '../../scripts/foundation.mjs'
 import { assertAllocatedProjectPublisher, assertNoChatFileHost } from './project-publisher-contract.mjs'
 import { assertConnectionAuthorityReader } from './platform-connection-authority-fixture.mjs'
 import { assertConnectionManagementGate } from './platform-connection-upgrade-fixture.mjs'
@@ -214,7 +214,12 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
         await db.query("UPDATE gugu_install.releases SET digest='first-foundation' WHERE version='foundation-v1'")
         await db.query("INSERT INTO gugu_install.releases(version,digest) VALUES('20261021100000_forum','x')")
         const unfinished = await ledger()
-        await assert.rejects(installFoundation(query), /stopped before it completed the first public release \(1 of 528 releases\)/)
+        await assert.rejects(installFoundation(query), /does not recognise the starting point of this database \(it has 1 of the 528 releases/)
+        await assert.rejects(verifyInstalled(query), /does not recognise the starting point/)
+        // The same with a server from a later foundation, which has none of them.
+        await db.query("DELETE FROM gugu_install.releases WHERE version='20261021100000_forum'")
+        await assert.rejects(verifyInstalled(query), error => /starting point/.test(error.message) && !/reset|empty/.test(error.message))
+        await db.query("INSERT INTO gugu_install.releases(version,digest) VALUES('20261021100000_forum','x')")
         assert.deepEqual(await ledger(), unfinished)
       } finally { await db.query('ROLLBACK') }
       assert.deepEqual(await ledger(), complete)
