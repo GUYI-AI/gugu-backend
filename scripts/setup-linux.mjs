@@ -107,6 +107,8 @@ for (const schema of apiSchemas) schemas.add(schema)
 // The upgrade test also bootstraps historical releases that predate the file service API.
 const documents = existsSync(path.join(source, 'supabase/migrations/20261220250000_files_api.sql'))
 const files = documents ? prepareFiles(stack, source) : ''
+// An older source has nowhere to declare the service. The next upgrade declares it.
+const declares = documents && existsSync(path.join(source, 'supabase/migrations/20261226070000_installed_capabilities.sql'))
 const overrides = `services:
   studio:
     profiles: [dashboard]
@@ -266,7 +268,7 @@ try {
     await probe.body?.cancel()
     if (probe.status !== 401) throw Error('Expected the document service to require a login, received HTTP ' + probe.status)
     // Clients cache the capability for the session. Offer it only after the gateway reaches the service.
-    await offerFiles(db)
+    if (declares) await offerFiles(db)
   }
 } finally { await db.end() }
 console.log('Verifying backend capabilities through the loopback gateway.')
@@ -275,7 +277,7 @@ const response = await fetch('http://127.0.0.1:' + apiPort + '/rest/v1/rpc/capab
 })
 if (!response.ok) throw new Error('Backend capabilities check failed with HTTP ' + response.status)
 const result = await response.json()
-if (documents && !result.capabilities?.includes('collab_files')) throw Error('Missing collab_files after setup')
+if (declares && !result.capabilities?.includes('collab_files')) throw Error('Missing collab_files after setup')
 writeClientConfig(clientDir, publicUrl, functions.SUPABASE_ANON_KEY)
 console.log(`Gugu backend installed. Verified the local API at http://127.0.0.1:${apiPort}.`)
 console.log(inbox ? `Sign-in codes go to the local test inbox at http://127.0.0.1:${inboxPort}. Keep it private.`
