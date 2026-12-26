@@ -1,15 +1,16 @@
 // Run from a backend checkout, with a dedicated directory for the Supabase Docker stack.
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
 import pg from 'pg'
-import { checkPort, imageProgress, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
+import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
 import { prepareFiles, configureFiles, declareCapabilities, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension } from './setup-extension.mjs'
+import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
 import { apiSchemas, checkClientDir, codeLine, configureAttachments, printConnection, writeClientConfig } from './setup-common.mjs'
@@ -118,15 +119,19 @@ const declares = documents && existsSync(path.join(source, 'supabase/migrations/
 // Every refusal that depends on the extension comes before the first write, so it leaves the server as it was.
 if (extension) {
   if (!declares) throw new Error('This backend source is too old for an extension')
-  await extension.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source })
+  await extension.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source, commit: sourceCommit(source) })
 }
+const docker = (...args) => run('docker', args)
+const packaged = offlinePackage(source)
+await packaged?.load(docker)
 if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
-  try {
-    compose('up', '-d', '--wait', '--wait-timeout', '240', '--no-recreate', 'db')
-  } catch (error) {
-    throw new Error('Could not reach the database. Nothing was changed. Check docker compose ps --all in the stack directory. ' + error.message)
+  const reach = step => {
+    try { return step() } catch (error) {
+      throw new Error('Could not reach the database. Nothing was changed. Check docker compose ps --all in the stack directory. ' + error.message)
+    }
   }
-  const says = sql => run('docker', [...composeArgs, 'exec', '-T', 'db', 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', sql]).trim() === 't'
+  reach(() => compose('up', '-d', '--wait', '--wait-timeout', '240', '--no-recreate', 'db'))
+  const says = sql => reach(() => run('docker', [...composeArgs, 'exec', '-T', 'db', 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', sql])).trim() === 't'
   if (says("SELECT to_regclass('gugu_install.releases') IS NOT NULL")) {
     if (!extension && says("SELECT to_regnamespace('billing') IS NOT NULL")) {
       throw new Error('This server has an extension installed. Nothing was changed. Run setup:linux with the same --extension.')
@@ -138,7 +143,11 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
   }
 }
 const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
-const overrides = `services:
+// On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
+// As long as Compose waits; a container that exits still ends the wait at once.
+const overrides = `x-patient: &patient
+  start_period: 240s
+services:
   studio:
     profiles: [dashboard]
   meta:
@@ -147,17 +156,21 @@ const overrides = `services:
     profiles: [pooler]
   db:
     container_name: !reset null
+    healthcheck: *patient
     ports: !override ["127.0.0.1::5432"]
   api-gw:
     container_name: !reset null
+    healthcheck: *patient
     ports: !override ["127.0.0.1:\${API_GW_HTTP_PORT:-8000}:8000"]
 ${documents ? `    volumes:
       - ./volumes/gugu-files/lds.template.yaml:/etc/envoy/lds.template.yaml:ro
       - ./volumes/gugu-files/cds.yaml:/etc/envoy/cds.yaml:ro
   gugu-files:
+    healthcheck: *patient
 ${files}
 ` : ''}  auth:
     container_name: !reset null
+    healthcheck: *patient
     environment:
       # A phone number always takes a text message code, whatever .env says. The template turns this off,
       # and existing installations still carry its setting.
@@ -171,20 +184,25 @@ ${files}
     volumes: ["./volumes/gugu-mail:/usr/share/nginx/html:ro"]
   rest:
     container_name: !reset null
+    healthcheck: *patient
     environment:
       PGRST_DB_SCHEMAS: ${JSON.stringify([...schemas].join(','))}
   realtime:
     container_name: !reset null
+    healthcheck: *patient
   storage:
     container_name: !reset null
+    healthcheck: *patient
   imgproxy:
     container_name: !reset null
+    healthcheck: *patient
   functions:
     container_name: !reset null
+    healthcheck: *patient
     environment:
       GUGU_PUBLIC_SUPABASE_URL: "\${SUPABASE_PUBLIC_URL}"
 ` + Object.entries(extension?.environment(settings) ?? {}).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (documents ? '      GUGU_FILES_URL: http://gugu-files:18320\n' : '') + (inbox ? `  gugu-inbox:
-    image: ghcr.io/axllent/mailpit:v1.22.3
+    image: ${inboxImage}
     restart: unless-stopped
     ports: ["127.0.0.1:\${GUGU_INBOX_PORT:-8025}:8025"]
 ` : '') + (extension ? `  gugu-pages:
@@ -193,7 +211,7 @@ ${files}
     volumes: ["./volumes/gugu-pages:/usr/share/nginx/html:ro"]
 ` : '')
 writeFileSync(composeFile, overrides)
-const { name: project, services } = JSON.parse(compose('config', '--format', 'json'))
+const { name: project, services, volumes } = JSON.parse(compose('config', '--format', 'json'))
 const active = run('docker', ['ps','-a','--filter','label=com.docker.compose.project=' + project,
   '--format','{{.Label "com.docker.compose.project.working_dir"}}']).split('\n').filter(Boolean)
 if (active.some(dir => dir !== stack)) throw new Error('The Compose project already belongs to another directory. Choose another project name.')
@@ -228,6 +246,9 @@ if (!existsSync(otp)) {
 }
 if (!lstatSync(otp).isFile() || !(lstatSync(mail).mode & 0o001) || !(lstatSync(otp).mode & 0o004)) {
   throw Error('The mail container needs access to volumes/gugu-mail/otp.html. Restore the template and its directory permissions.')
+}
+if (packaged) {
+  packaged.fill(docker, { name: volumes['deno-cache'].name, project, image: services.functions.image })
 }
 console.log('Starting the Supabase services on loopback.')
 // PostgREST cannot build its schema cache until the application schemas exist.
@@ -298,7 +319,9 @@ try {
   const { applied, versions } = layered ? { applied: [], versions: [] } : await installReleases(query)
   if (extension) {
     console.log(`Installing ${extension.name}${layered ? ' and the backend releases' : ''}.`)
-    await extension.install(db, community, { publicUrl, settings })
+    const journal = path.join(stack, 'gugu-setup.log')
+    console.log('Its details go to ' + journal)
+    await extension.install(db, community, { publicUrl, settings, log: line => appendFileSync(journal, new Date().toISOString() + ' ' + line + '\n', { mode: 0o600 }) })
     await declareCapabilities(db, extension.capabilities)
   }
   if (documents) {
@@ -324,6 +347,7 @@ try {
       if (existsSync(from)) cpSync(from, path.join(stack, 'volumes/functions', name), { recursive: true })
     }
     const pages = path.join(stack, 'volumes/gugu-pages')
+    mkdirSync(pages, { recursive: true })
     for (const file of Object.values(extension.pages.routes)) {
       cpSync(path.join(extension.pages.directory, file), path.join(pages, file), { recursive: true })
     }
@@ -353,6 +377,19 @@ const response = await fetch('http://127.0.0.1:' + apiPort + '/rest/v1/rpc/capab
 if (!response.ok) throw new Error('Backend capabilities check failed with HTTP ' + response.status)
 const result = await response.json()
 if (declares && !result.capabilities?.includes('collab_files')) throw Error('Missing collab_files after setup')
+// The runtime loads a function, and its npm packages, on the first request. Without them the server looks installed and sends no mail or file.
+const silent = []
+for (const name of [...edgeFunctions, ...extension?.functions.names ?? []]) {
+  try {
+    const answer = await fetch('http://127.0.0.1:' + apiPort + '/functions/v1/' + name, { headers: { apikey: functions.SUPABASE_ANON_KEY }, signal: AbortSignal.timeout(150000) })
+    if ((await answer.text()).includes('BOOT_ERROR')) silent.push(name)
+  } catch {
+    // The others would wait as long for the same registry.
+    silent.push(name)
+    break
+  }
+}
+if (silent.length) throw Error(`The server is up, but these functions do not start: ${silent.join(', ')}. They need their npm packages from registry.npmjs.org once. Run docker compose logs functions in the stack directory for the reason, then run setup again.`)
 writeClientConfig(clientDir, publicUrl, functions.SUPABASE_ANON_KEY)
 console.log(`Gugu backend installed. Verified the local API at http://127.0.0.1:${apiPort}.`)
 console.log(inbox ? `Sign-in codes go to the local test inbox at http://127.0.0.1:${inboxPort}. Keep it private.`

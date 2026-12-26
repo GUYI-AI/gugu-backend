@@ -13,11 +13,13 @@ import { pathToFileURL } from 'node:url'
  *   pages                    { directory, routes }: URL path on the API origin -> file; each is served as it is
  *   environment(settings)    for the functions. Name a secret as "${NAME}" of the stack's .env, never its value:
  *                            the result is written to a Compose file
- *   check({ settings, publicUrl, source })  throws before anything is changed when a setting is missing or the backend
+ *   files                    what package:linux copies from the checkout: every file and folder the rest of this list reads
+ *   check({ settings, publicUrl, source, commit })  throws before anything is changed when a setting is missing or the backend
  *                            source is not the one it was made for
  *   installed(query)         whether this database already has the layer. A layer creates the schema `billing`: that is how the
  *                            community installer knows it is there
- *   install(db, community, { publicUrl, settings })  brings the layer up to date. On a database that has it, that includes
+ *   install(db, community, { publicUrl, settings, log })  brings the layer up to date. `log` takes lines for whoever
+ *                            looks into a failure: they go to gugu-setup.log in the stack, not to the screen. On a database that has it, that includes
  *                            the community releases, in the order the two layers need; otherwise they are already in
  */
 export async function loadExtension(directory, source) {
