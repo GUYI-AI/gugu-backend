@@ -347,6 +347,7 @@ try {
       if (existsSync(from)) cpSync(from, path.join(stack, 'volumes/functions', name), { recursive: true })
     }
     const pages = path.join(stack, 'volumes/gugu-pages')
+    mkdirSync(pages, { recursive: true })
     for (const file of Object.values(extension.pages.routes)) {
       cpSync(path.join(extension.pages.directory, file), path.join(pages, file), { recursive: true })
     }
