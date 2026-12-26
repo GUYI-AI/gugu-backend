@@ -46,6 +46,8 @@ export function createInstaller({ origin, supabase, install, check, sendCode, lo
   function view(session, ref) {
     if (!session) return ref ? 'expired' : 'start'
     if (session.address) return 'done'
+    // Also while the authorization is being ended, when the token is already gone.
+    if (session.run?.active) return 'run'
     if (!session.token) return session.denied ? 'denied' : session.ref ?? ref ? 'expired' : 'start'
     if (session.run) return 'run'
     if (!session.ref) return session.others && !session.accepted ? 'used' : 'project'
@@ -64,7 +66,7 @@ export function createInstaller({ origin, supabase, install, check, sendCode, lo
     sessions.delete(session.id)
     await runner.release(session)
   }
-  /** Ends what nobody finished. A running installation is only stopped by the overall limit, once it has settled. */
+  /** Ends what nobody finished. A running installation ends itself at the overall limit (begin). */
   async function sweep() {
     starts.sweep(); recipients.sweep()
     await Promise.all([...sessions.values()].filter((session) => !session.run?.active
@@ -72,7 +74,7 @@ export function createInstaller({ origin, supabase, install, check, sendCode, lo
   }
 
   function begin(session) {
-    if (!runner.start(session)) throw new StepError('busy')
+    if (!runner.start(session, session.created + longest - now())) throw new StepError('busy')
   }
   const actions = {
     organization(session) { if (view(session) === 'used') session.accepted = true },

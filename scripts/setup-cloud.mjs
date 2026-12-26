@@ -11,11 +11,12 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 /**
  * Install or upgrade the backend in one Supabase Cloud project. Returns the public connection values.
  * onStep('database' | 'functions', done, total) follows the work; log and warn take the lines written for a terminal.
+ * signal ends it: the request or the CLI command it is waiting for is given up. What was installed stays.
  */
-export async function installCloud({ ref, token, onStep = () => {}, log = console.log, warn = console.warn }) {
+export async function installCloud({ ref, token, signal, onStep = () => {}, log = console.log, warn = console.warn }) {
   async function api(suffix, method = 'GET', body) {
     const response = await fetch('https://api.supabase.com/v1/projects/' + encodeURIComponent(ref) + suffix, {
-      method, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      method, signal, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
     const text = await response.text()
@@ -29,7 +30,7 @@ export async function installCloud({ ref, token, onStep = () => {}, log = consol
     return result
   }
   async function cli(args) {
-    try { return await exec(path.join(root, 'node_modules/.bin/supabase'), args, { cwd: root, env: { ...process.env, SUPABASE_ACCESS_TOKEN: token }, maxBuffer: 8 * 1024 * 1024 }) }
+    try { return await exec(path.join(root, 'node_modules/.bin/supabase'), args, { cwd: root, signal, env: { ...process.env, SUPABASE_ACCESS_TOKEN: token }, maxBuffer: 8 * 1024 * 1024 }) }
     catch (error) {
       // stderr only: on stdout the CLI prints the project keys.
       const reason = String(error.stderr ?? '').replaceAll(token, '[redacted]').replace(/\bsbp?_[\w-]+|\beyJ[\w.-]+/g, '[redacted]').trim().slice(-2000)

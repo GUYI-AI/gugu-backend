@@ -31,6 +31,7 @@ export async function startFakeSupabase() {
     if (route === 'POST /v1/oauth/revoke') {
       const body = JSON.parse(text)
       fake.calls.push('revoke')
+      await fake.onRevoke?.()
       if (fake.revokeFails-- > 0) return json(500, {})
       grants.delete(body.refresh_token)
       return response.writeHead(204).end()

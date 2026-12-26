@@ -10,12 +10,12 @@ let fake: any, app: any, base: string, clock: number, codes: string[], logs: str
 let installStep: (input: any) => Promise<void>, sendResult: () => void
 
 /** Restarting is what a new process is: nothing but the browser's cookies survives. */
-async function start() {
+async function start(options = {}) {
   const supabase = createSupabase({ clientId: 'client', clientSecret: 'client-secret', redirectUri: 'http://localhost:1/oauth/callback', api: fake.url })
   app = createInstaller({
     origin: 'http://localhost:1', supabase, pause: 1, now: () => clock, log: (event: string, facts = {}) => logs.push(JSON.stringify({ event, ...facts })),
     check: async () => {}, sendCode: async (_mail: any, code: string) => { sendResult(); codes.push(code) },
-    install: async (input: any) => { installs.push(input); input.onStep('database', 0, 1); await installStep(input); input.onStep('functions', 6, 7); return { publicUrl: `https://${input.ref}.supabase.co` } },
+    install: async (input: any) => { installs.push(input); input.onStep('database', 0, 1); await installStep(input); input.onStep('functions', 6, 7); return { publicUrl: `https://${input.ref}.supabase.co` } }, ...options,
   })
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve))
   base = 'http://127.0.0.1:' + app.server.address().port
@@ -135,6 +135,33 @@ describe('the installer page\'s server', () => {
     expect(await me.settled()).toMatchObject({ view: 'done', revoked: false })
     const [session] = app.sessions.values()
     expect([session.token, session.refresh, session.mail]).toEqual([null, null, null])
+  })
+
+  it('is still installing while the authorization is being ended, and then says how that went', async () => {
+    const me = browser(), seen: any[] = []
+    // Two refusals, so the authorization takes a while to end.
+    fake.revokeFails = 2
+    fake.onRevoke = async () => { seen.push(await me.state()) }
+    await me.toCode(); await me.act('code', { code: codes[0] })
+    expect(await me.settled()).toMatchObject({ view: 'done', revoked: true })
+    expect(seen).toHaveLength(3)
+    for (const state of seen) expect(state).toMatchObject({ view: 'run', run: { active: true, error: null }, address: null })
+  })
+
+  it('ends an installation that hangs, and its authorization, at the overall limit', async () => {
+    await app.close(); await start({ longest: 1000 })
+    const me = browser()
+    let ended: AbortSignal | undefined
+    installStep = ({ signal }) => { ended = signal; return new Promise(() => {}) }
+    await me.toCode(); await me.act('code', { code: codes[0] })
+    await expect.poll(async () => (await me.state()).view, { timeout: 5000 }).toBe('expired')
+    expect(ended!.aborted).toBe(true)
+    expect(fake.grants.size).toBe(0)
+    // One more approval goes on in the same project, and the slot is free again.
+    installStep = async () => {}
+    await me.authorize()
+    expect((await me.settled()).view).toBe('done')
+    expect(fake.projects).toHaveLength(1)
   })
 
   it('warns about an organization in use, and explains a full free plan', async () => {

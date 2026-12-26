@@ -8,7 +8,16 @@ export function createRunner({ supabase, install, check, limit = 10, readyWithin
   const busy = new Set()
   const waiting = []
   let running = 0
-  const enter = async () => { if (running < limit) running++; else await new Promise((resolve) => waiting.push(resolve)) }
+  const enter = async (signal) => {
+    if (running < limit) running++
+    else await new Promise((resolve, reject) => {
+      waiting.push(resolve)
+      signal.addEventListener('abort', () => {
+        const place = waiting.indexOf(resolve)
+        if (place >= 0) { waiting.splice(place, 1); reject(signal.reason) }
+      })
+    })
+  }
   const leave = () => { const next = waiting.shift(); if (next) next(); else running-- }
 
   /** Tries three times. Afterwards nobody here holds the authorization, whether Supabase ended it or not. */
@@ -25,14 +34,16 @@ export function createRunner({ supabase, install, check, limit = 10, readyWithin
     }
   }
 
-  async function steps(session) {
+  async function steps(session, signal) {
     const { token, ref, run } = session
     const at = (job, done = 0, total = 0) => {
+      signal.throwIfAborted()
       if (job !== run.job) log('step', { session: session.tag, job })
       Object.assign(run, { job, done, total })
     }
     at('project')
     for (const until = Date.now() + readyWithin; !await supabase.projectReady(token, ref); await sleep(pause)) {
+      signal.throwIfAborted()
       if (Date.now() > until) throw new StepError('project_slow')
     }
     at('mail')
@@ -41,7 +52,7 @@ export function createRunner({ supabase, install, check, limit = 10, readyWithin
       session.mail = null
     }
     const { publicUrl } = await install({
-      ref, token, log: () => {}, warn: () => {}, onStep: at,
+      ref, token, signal, log: () => {}, warn: () => {}, onStep: at,
     })
     at('check')
     await check(publicUrl)
@@ -51,18 +62,23 @@ export function createRunner({ supabase, install, check, limit = 10, readyWithin
   return {
     release,
     active: () => running,
-    /** Starts in the background; the page reads session.run. */
-    start(session) {
+    /** Starts in the background; the page reads session.run. After `left` ms it is over, whatever it waits for. */
+    start(session, left) {
       if (busy.has(session.ref)) return false
       busy.add(session.ref)
       const began = Date.now()
       session.run = { active: true, job: session.run?.job ?? 'project', done: 0, total: 0, error: null }
       session.running = (async () => {
-        await enter()
+        const signal = AbortSignal.timeout(Math.max(left, 0))
+        let entered = false
         try {
-          session.address = await steps(session)
+          await enter(signal)
+          entered = true
+          const address = await Promise.race([steps(session, signal),
+            new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))])
           // Say so only once the authorization is really gone, or known to need the person's hand.
           session.revoked = await release(session)
+          session.address = address
           log('installed', { session: session.tag, ms: Date.now() - began, revoked: session.revoked })
         } catch (error) {
           let detail = String(error.detail ?? error.message ?? '')
@@ -71,11 +87,12 @@ export function createRunner({ supabase, install, check, limit = 10, readyWithin
           log('install_failed', { session: session.tag, job: session.run.job, ms: Date.now() - began, status: Number(/(?:HTTP|status) (\d{3})/.exec(detail)?.[1]) || undefined })
           // The person ended the authorization in Supabase, or it ran out.
           if (/(?:HTTP|status) 401/.test(detail)) session.token = session.refresh = null
+          if (signal.aborted) await release(session)
           session.run.error = { code: error instanceof StepError ? error.code : 'install', detail }
         } finally {
           session.run.active = false
           busy.delete(session.ref)
-          leave()
+          if (entered) leave()
         }
       })()
       return true
