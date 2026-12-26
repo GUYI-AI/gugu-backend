@@ -57,7 +57,7 @@ try {
     mkdirSync(path.join(staging, name))
     // Committed files only. Git refuses a name that is not there.
     await command('bash', ['-o', 'pipefail', '-c', 'git archive HEAD -- "${@:2}" | tar -x -C "$1"', 'copy', path.join(staging, name), ...files[name]], { cwd: checkout })
-    if (existsSync(path.join(checkout, 'pnpm-lock.yaml'))) await command('pnpm', ['install', '--prod', '--frozen-lockfile', '--ignore-scripts', '--config.package-import-method=copy'], { cwd: path.join(staging, name) })
+    if (existsSync(path.join(staging, name, 'pnpm-lock.yaml'))) await command('pnpm', ['install', '--prod', '--frozen-lockfile', '--ignore-scripts', '--config.package-import-method=copy'], { cwd: path.join(staging, name) })
   }
   cpSync(template, path.join(staging, 'supabase-docker'), { recursive: true, verbatimSymlinks: true })
 
