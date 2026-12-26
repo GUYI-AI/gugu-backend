@@ -39,7 +39,7 @@ const wrap = () => db.query(`ALTER FUNCTION hooks.capabilities() RENAME TO capab
   AS $body$ SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') $body$;
   REVOKE ALL ON FUNCTION hooks.capabilities() FROM PUBLIC, anon, authenticated, service_role`)
 
-it('names what the extension answers, then what this server declares, each once', async () => {
+it('names what the hook answers, then what this server declares, each once', async () => {
   expect(await told()).toEqual([])
   await db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('zebra'), ('shared'), ('apple')")
   expect(await told()).toEqual(['zebra', 'shared', 'apple'])
@@ -76,6 +76,18 @@ it('takes off the wrapper setup used to make and gives the operator function its
   expect(await functions()).toEqual(own)
   await db.query("SET LOCAL gugu.test_extension = 'changed_later'")
   expect(await told()).toEqual(['changed_later', 'collab_files'])
+})
+
+it('keeps what an operator wrote into the hook as the documentation used to say, and names documents once', async () => {
+  await before()
+  await hook("SELECT ARRAY['mine', 'collab_files']::text[]")
+  const own = await functions()
+  await release()
+  expect(await told()).toEqual(['mine', 'collab_files'])
+  // The next setup declares the service too.
+  await db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files') ON CONFLICT DO NOTHING")
+  expect(await told()).toEqual(['mine', 'collab_files'])
+  expect(await functions()).toEqual(own)
 })
 
 it('keeps the function of an extension that has replaced the wrapper', async () => {
