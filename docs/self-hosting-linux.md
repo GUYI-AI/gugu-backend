@@ -124,7 +124,7 @@ Bots and webhook links of a kept account keep working, so remove any its owner d
 - **Missing or unreadable template.** Restore only the indicated public file and its mode from the matching release. Never recursively change permissions or copy the template over live data.
 - **Key generation stopped.** Normal failure discards the staged settings. If setup reports `.gugu-init` or an original Compose backup, first confirm no installer is running. Keep existing `.env` and data in place. Move the private staging directory and any backup to a private location outside the stack. If publication failed before `.env` was created, restore the saved Compose file as `docker-compose.yml` before retrying. If `.env` exists, keep the matching Compose file and verify the pair before retrying. Never use a staged file as `.env`.
 - **Missing `.env`.** Setup can generate keys only when `volumes/db/data` is absent or confirmed empty and no other installation markers are present. A partial restore or a directory the installer cannot inspect also stops initialization. Restore the original `.env` for an existing database. Keep its permissions and data intact. For a new installation use a separate stack directory.
-- **"This installation stopped before it completed the first public release."** That installation cannot be continued by a newer source. It never finished, so it holds no usable data: reset the database (a new, empty stack), then run setup again.
+- **"This source does not recognise the starting point of this database."** Nothing was changed. Leave the database as it is and use the source or package made for its version, or a newer one. If someone gave you the package, ask them.
 
 ## Template secrets
 

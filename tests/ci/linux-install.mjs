@@ -333,6 +333,9 @@ try {
     CREATE FUNCTION hooks.capabilities() RETURNS text[] LANGUAGE sql STABLE SET search_path = pg_catalog
     AS $body$ SELECT array_append(array_remove(hooks.capabilities_before_files(), 'collab_files'), 'collab_files') $body$;
     REVOKE ALL ON FUNCTION hooks.capabilities() FROM PUBLIC, anon, authenticated, service_role`)
+  // Compose expands what follows a "$" in .env. The password the database got is the one without it.
+  const password = readFileSync(envFile, 'utf8').match(/^POSTGRES_PASSWORD=.*$/m)[0]
+  writeFileSync(envFile, readFileSync(envFile, 'utf8').replace(password, () => password + '$GUGU_TEST_UNSET'))
   for (const next of ['upgrade','re-run']) {
     install(root)
     assert.equal(ledger(),String(releases.length))
@@ -366,6 +369,7 @@ try {
     assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "collab_files"]')
     assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT public.capabilities()->>'capabilities'"), '["another_extension", "collab_files"]')
   }
+  writeFileSync(envFile, readFileSync(envFile, 'utf8').replace('$GUGU_TEST_UNSET', ''))
   await withExtension()
 } finally {
   for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')

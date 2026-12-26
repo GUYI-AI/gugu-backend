@@ -58,8 +58,9 @@ async function completedFirstRelease(query) {
   const rows = await query("SELECT version FROM gugu_install.releases WHERE version<>'foundation-v1' AND version<='" + replaced.last + "'", true)
   const versions = createHash('sha256').update(rows.map((row) => row.version).sort().join('\n')).digest('hex')
   if (versions !== replaced.versions) {
-    throw new Error('This installation stopped before it completed the first public release (' + rows.length + ' of ' + replaced.count
-      + ' releases). It cannot be continued: reset the database, then run setup again')
+    // An unfinished installation looks the same as a server from a later foundation, which holds data: never advise a reset.
+    throw new Error('This source does not recognise the starting point of this database (it has ' + rows.length + ' of the ' + replaced.count
+      + ' releases of the first public version). Leave the database as it is and use a matching or newer source')
   }
 }
 export async function adoptBaseline(query) {
@@ -106,7 +107,7 @@ export async function installFoundation(query, { searchPartitions = 8 } = {}) {
       return rows.length === 1 ? rows[0].digest : null
     }
     if (await recorded() !== foundationDigest) await adoptBaseline(query)
-    if (await recorded() !== foundationDigest) throw new Error('Installed foundation differs; use an explicit upgrade, never reset its ledger')
+    if (await recorded() !== foundationDigest) throw new Error('Installed foundation differs; use a matching or newer source, never reset its ledger')
     return { installed: false, digest: foundationDigest }
   }
   if (state.has_identity || state.has_billing) throw new Error('Use a new dedicated project; this database already contains Gugu or official service schemas')
