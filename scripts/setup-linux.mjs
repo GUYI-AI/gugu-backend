@@ -10,7 +10,7 @@ import pg from 'pg'
 import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
 import { prepareFiles, configureFiles, declareCapabilities, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension } from './setup-extension.mjs'
-import { offlinePackage } from './offline-package.mjs'
+import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
 import { apiSchemas, checkClientDir, codeLine, configureAttachments, printConnection, writeClientConfig } from './setup-common.mjs'
@@ -119,7 +119,7 @@ const declares = documents && existsSync(path.join(source, 'supabase/migrations/
 // Every refusal that depends on the extension comes before the first write, so it leaves the server as it was.
 if (extension) {
   if (!declares) throw new Error('This backend source is too old for an extension')
-  await extension.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source })
+  await extension.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source, commit: sourceCommit(source) })
 }
 const docker = (...args) => run('docker', args)
 const packaged = offlinePackage(source)
@@ -380,8 +380,14 @@ if (declares && !result.capabilities?.includes('collab_files')) throw Error('Mis
 // The runtime loads a function, and its npm packages, on the first request. Without them the server looks installed and sends no mail or file.
 const silent = []
 for (const name of [...edgeFunctions, ...extension?.functions.names ?? []]) {
-  const answer = await fetch('http://127.0.0.1:' + apiPort + '/functions/v1/' + name, { headers: { apikey: functions.SUPABASE_ANON_KEY }, signal: AbortSignal.timeout(150000) })
-  if ((await answer.text()).includes('BOOT_ERROR')) silent.push(name)
+  try {
+    const answer = await fetch('http://127.0.0.1:' + apiPort + '/functions/v1/' + name, { headers: { apikey: functions.SUPABASE_ANON_KEY }, signal: AbortSignal.timeout(150000) })
+    if ((await answer.text()).includes('BOOT_ERROR')) silent.push(name)
+  } catch {
+    // The others would wait as long for the same registry.
+    silent.push(name)
+    break
+  }
 }
 if (silent.length) throw Error(`The server is up, but these functions do not start: ${silent.join(', ')}. They need their npm packages from registry.npmjs.org once. Run docker compose logs functions in the stack directory for the reason, then run setup again.`)
 writeClientConfig(clientDir, publicUrl, functions.SUPABASE_ANON_KEY)

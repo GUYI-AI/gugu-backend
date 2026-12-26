@@ -268,7 +268,7 @@ pnpm run setup:linux --stack-dir ../../gugu-stack
 
 With an extension, add `--extension ../extension`. The first run then stops and lists the settings it needs. Fill them in `../../gugu-stack/.env` and run the same command again. Setup ends by starting every function once. If one does not start, it says which. What an extension's installation reports beyond that is in `gugu-setup.log` in the stack directory.
 
-**Upgrade.** Unpack the new package beside the old one. From the directory that holds both:
+**Upgrade.** This needs 3.5 GB for the new package, 8 GB free after it is unpacked, and room for the backup, which can be as large as the server's data. You can delete the old package after the upgrade. Unpack the new one beside it. From the directory that holds both:
 
 ```sh
 cd gugu-linux-NEW/
@@ -278,7 +278,7 @@ pnpm run backup:linux --stack-dir ../../gugu-stack --to ../../backups
 pnpm run setup:linux --stack-dir ../../gugu-stack
 ```
 
-**Restore on a new machine.** Copy the package the server ran, or a newer one, and the backup there. Do not copy the template: the backup brings its own stack directory, and `gugu-stack` must not exist yet.
+**Restore on a new machine.** Copy the package the server was last installed or upgraded with, and the backup, there. Do not copy the template: the backup brings its own stack directory, and `gugu-stack` must not exist yet.
 
 ```sh
 sha256sum -c gugu-linux-*.tar.sha256

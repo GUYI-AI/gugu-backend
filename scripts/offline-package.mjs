@@ -1,8 +1,17 @@
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statfsSync } from 'node:fs'
 import path from 'node:path'
 
 /** GB: the images take 6.1. */
 const space = 8
+
+/** Docker 29 keeps the images of a new installation with the system's containerd, whatever Docker's own directory is. */
+function containerdImages(config = '/etc/containerd/config.toml') {
+  let root
+  try { root = readFileSync(config, 'utf8').match(/^\s*root\s*=\s*["']([^"']+)["']/m)?.[1] } catch { /* The defaults apply. */ }
+  root ??= '/var/lib/containerd'
+  return existsSync(root) && root
+}
 
 /**
  * @@@offline-package - scripts/package-linux.mjs puts this checkout beside the images and packages it needs. Setup, backup and
@@ -11,15 +20,17 @@ const space = 8
 export function offlinePackage(root) {
   const at = path.join(root, '..'), manifest = path.join(at, 'gugu-package.json')
   if (!existsSync(manifest)) return null
-  const { images } = JSON.parse(readFileSync(manifest, 'utf8'))
+  const { images, commits } = JSON.parse(readFileSync(manifest, 'utf8'))
   return {
-    /** The images, into the local Docker engine. */
-    async load(docker) {
+    commit: commits.backend,
+    /** The images, into the local Docker engine, if one of those needed is missing. */
+    async load(docker, needed = images) {
       const here = new Set((await docker('image', 'ls', '--format', '{{.Repository}}:{{.Tag}}')).split('\n'))
-      if (images.every(image => here.has(image))) return
-      const engine = (await docker('info', '--format', '{{.DockerRootDir}}')).trim()
-      // An engine in a virtual machine keeps them where this one cannot look.
-      if (existsSync(engine)) {
+      if (needed.every(image => here.has(image))) return
+      const [directory, driver] = (await docker('info', '--format', '{{.DockerRootDir}}\n{{.DriverStatus}}')).split('\n')
+      for (const engine of [directory, driver.includes('io.containerd.snapshotter') && containerdImages()]) {
+        // An engine in a virtual machine keeps them where this one cannot look.
+        if (!engine || !existsSync(engine)) continue
         const { bavail, bsize } = statfsSync(engine), free = bavail * bsize / 1e9
         if (free < space) throw Error(`The images and a new server need ${space} GB, and ${engine} has ${free.toFixed(1)} GB free. Nothing was changed. Free some space, then run the same command again.`)
       }
@@ -33,4 +44,14 @@ export function offlinePackage(root) {
         '-v', path.join(at, 'deno-cache.tar.gz') + ':/deno-cache.tar.gz:ro', image, '-xzf', '/deno-cache.tar.gz', '-C', '/cache')
     },
   }
+}
+
+/** The commit of a backend source, for an extension that belongs to one. A package has it on record and holds no Git history. */
+export function sourceCommit(source) {
+  const packaged = offlinePackage(source)
+  if (packaged) return packaged.commit
+  const git = (...args) => execFileSync('git', args, { cwd: source, encoding: 'utf8' }).trim()
+  // Inside another repository Git would answer for that one.
+  if (git('rev-parse', '--show-cdup')) throw Error(source + ' is neither an unpacked package nor a Git checkout')
+  return git('rev-parse', 'HEAD')
 }

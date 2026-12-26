@@ -26,18 +26,27 @@ const compose = ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-
 // The test server may send real mail. A new one starts with the local inbox.
 const images = [...new Set([inboxImage, ...(await command('docker', [...compose, 'config', '--images'], { cwd: stack })).split('\n').filter(Boolean)])].sort()
 if (!images.includes(filesImage(root))) throw Error('The test server was installed from another backend source. Run setup:linux on it from this one first.')
-// The same question the customer's setup will ask: do these two sources belong together?
 const settings = parseEnv(readFileSync(path.join(stack, '.env'), 'utf8'))
 const extension = await loadExtension(values.extension, root)
-await extension?.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source: root })
 
 const commit = async checkout => {
   if ((await command('git', ['status', '--porcelain'], { cwd: checkout })).trim()) throw Error(checkout + ' has uncommitted changes')
   return (await command('git', ['rev-parse', 'HEAD'], { cwd: checkout })).trim()
 }
 const sources = { backend: root, ...values.extension && { extension: path.resolve(values.extension) } }
+// Only what setup, backup and restore read. The sources come without tests, other documents and Git history.
+const files = {
+  backend: ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
+    ...['setup-linux', 'backup-linux', 'restore-linux', 'setup-linux-stack', 'setup-common', 'setup-extension', 'setup-files', 'setup-session',
+      'offline-package', 'files-login', 'foundation'].map(name => `scripts/${name}.mjs`),
+    'supabase/config.toml', 'supabase/migrations', 'supabase/functions', 'packages/files-core', 'services/files', 'ops/auth-audit-retention-index.sql',
+    ...['self-hosting-linux', 'auth-audit-retention', 'file-transfer-budgets', 'files-service'].map(name => `docs/${name}.md`)],
+  extension: extension?.files,
+}
 const manifest = { images, commits: {} }
 for (const [name, checkout] of Object.entries(sources)) manifest.commits[name] = await commit(checkout)
+// The same question the customer's setup will ask: do these two sources belong together?
+await extension?.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source: root, commit: manifest.commits.backend })
 const name = `gugu-linux-${process.arch}-${manifest.commits.backend.slice(0, 8)}`
 const file = path.join(to, name + '.tar'), staging = path.join(to, name)
 for (const target of [file, staging]) if (existsSync(target)) throw Error(target + ' exists')
@@ -45,8 +54,9 @@ mkdirSync(staging, { recursive: true })
 try {
   console.log('Copying the sources and their dependencies.')
   for (const [name, checkout] of Object.entries(sources)) {
-    // With history of one commit: an extension reads from it which backend it stands beside.
-    await command('git', ['clone', '-q', '--depth', '1', 'file://' + checkout, path.join(staging, name)])
+    mkdirSync(path.join(staging, name))
+    // Committed files only. Git refuses a name that is not there.
+    await command('bash', ['-o', 'pipefail', '-c', 'git archive HEAD -- "${@:2}" | tar -x -C "$1"', 'copy', path.join(staging, name), ...files[name]], { cwd: checkout })
     if (existsSync(path.join(checkout, 'pnpm-lock.yaml'))) await command('pnpm', ['install', '--prod', '--frozen-lockfile', '--ignore-scripts', '--config.package-import-method=copy'], { cwd: path.join(staging, name) })
   }
   cpSync(template, path.join(staging, 'supabase-docker'), { recursive: true, verbatimSymlinks: true })

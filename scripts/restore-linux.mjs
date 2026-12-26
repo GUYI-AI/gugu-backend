@@ -22,7 +22,7 @@ if ((await docker('volume', 'ls', '-q')).split('\n').includes(volume) ||
   (await docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project)).trim()) {
   throw Error(`This machine already has containers or a volume of ${project}. Restore on another machine, or remove that installation first.`)
 }
-await offlinePackage(fileURLToPath(new URL('../', import.meta.url)))?.load(docker)
+await offlinePackage(fileURLToPath(new URL('../', import.meta.url)))?.load(docker, [image])
 const container = 'gugu-restore-' + process.pid
 const inside = (script, ...mounts) => docker('run', '--rm', '--name', container, '--network', 'none', '--user', '0', '--entrypoint', 'bash',
   '-v', partial + ':/backup/stack', ...mounts, image, '-ec', script)

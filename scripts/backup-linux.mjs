@@ -21,7 +21,7 @@ if (!image) throw Error('The stack has no supported functions image')
 mkdirSync(to, { recursive: true, mode: 0o700 })
 const docker = (...args) => command('docker', args, { cwd: stack })
 const compose = (...args) => docker('compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', 'docker-compose.gugu.yml', ...args)
-await offlinePackage(fileURLToPath(new URL('../', import.meta.url)))?.load(docker)
+await offlinePackage(fileURLToPath(new URL('../', import.meta.url)))?.load(docker, [image])
 const { volumes } = JSON.parse(await compose('config', '--format', 'json'))
 const at = new Date(), name = 'gugu-' + at.toISOString().slice(0, 19).replace(/[-:]/g, '') + '.tar.gz'
 const file = path.join(to, name), part = file + '.part', container = 'gugu-backup-' + process.pid
