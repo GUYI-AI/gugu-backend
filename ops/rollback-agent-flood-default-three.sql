@@ -26,6 +26,8 @@ CREATE OR REPLACE FUNCTION chat.agent_flood_threshold_for(p_chat_id text) RETURN
       -- 服务端(触发器,auth.uid() 为空)放行;登录用户必须自己看得见这条线。
       AND ((SELECT auth.uid()) IS NULL OR chat.is_member(c.id) OR chat.can_see_topic(c.id));
 $$;
+-- Replacing a function takes authenticated's right to call it away (gg_revoke_public_execute_on_functions).
+GRANT EXECUTE ON FUNCTION chat.agent_flood_threshold_for(p_chat_id text) TO authenticated;
 
 COMMENT ON COLUMN chat.chats.agent_flood_tuned_at IS '这个群因为 agent 超过 5 个被自动全员转 passive 的时刻。一次性闸门:撤回也不清空,同一个群不会因为同一条线被改第二次(spec:只做一次,否则就是跟用户打架)。';
 COMMENT ON COLUMN chat.chats.agent_flood_threshold IS '这条线上「agent 超过几个就全员转 passive」。NULL = 继承(话题跟来源那条线,群跟产品默认 5),❌ NULL 不是关闭 —— 关闭这条规则产品里没有这个开关,owner 要的是能改数,不是能关。';
