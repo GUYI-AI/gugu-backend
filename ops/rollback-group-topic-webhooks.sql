@@ -10,8 +10,24 @@ BEGIN
     END IF;
 END $order$;
 
-DROP TRIGGER messages_a_webhook_destination ON chat.messages;
-DROP FUNCTION chat_private.check_topic_webhook_destination();
+-- Supautils takes locks on sign-in tables for explicit trigger drops. Remove the private
+-- function with its sole dependent trigger, refusing to cascade into any other object.
+DO $dependencies$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+         WHERE d.refclassid = 'pg_proc'::regclass
+           AND d.refobjid = 'chat_private.check_topic_webhook_destination()'::regprocedure
+           AND NOT EXISTS (
+               SELECT 1 FROM pg_catalog.pg_trigger t
+                WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid
+                  AND t.tgrelid = 'chat.messages'::regclass AND t.tgname = 'messages_a_webhook_destination'
+           )
+    ) THEN
+        RAISE EXCEPTION 'Unexpected dependency on the topic webhook trigger function';
+    END IF;
+END $dependencies$;
+DROP FUNCTION chat_private.check_topic_webhook_destination() CASCADE;
 
 CREATE OR REPLACE FUNCTION chat_private.require_group_webhook_manager(p_chat_id text, p_as_user_id text) RETURNS text
     LANGUAGE plpgsql STABLE SECURITY DEFINER
