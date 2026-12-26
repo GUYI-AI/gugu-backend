@@ -8,7 +8,7 @@ Licensed under the [GNU Affero General Public License v3.0](LICENSE). The client
 
 ## Install on your own Linux server
 
-Follow the [Linux guide](docs/self-hosting-linux.md) to prepare a private copy of the supported Supabase Docker template. Run `pnpm run setup:linux --stack-dir /path/to/stack` to install or upgrade. Add `--client-dir /path/to/gugu` only if you have the client source checkout on this machine.
+Follow the [Linux guide](docs/self-hosting-linux.md) to prepare a private copy of the supported Supabase Docker template. Run `pnpm run setup:linux --stack-dir /path/to/stack` to install or upgrade. Then choose **Connect to your own Gugu** on the sign-in screen of the released app and enter the server address. Add `--client-dir /path/to/gugu` only if you have the client source checkout on this machine.
 
 ## Install on your own Supabase Cloud project
 
@@ -19,10 +19,10 @@ You need Node 24, pnpm 10.28.2, your own Supabase account and a brand-new dedica
 ```sh
 pnpm install --frozen-lockfile
 # Set SUPABASE_PROJECT_REF and SUPABASE_ACCESS_TOKEN locally; never paste them into chat or commit them.
-pnpm run setup --client-dir /path/to/gugu
+pnpm run setup
 ```
 
-The tool checks that the project is empty, installs the foundation in one transaction and then the later releases in order; it configures the API schemas, deploys the `server-login`, `attachments`, `group-webhook`, `bot-api`, `account-deletion` and `face` functions, schedules attachment cleanup, and finally writes the client's `.envs/local.env`. The client receives the public URL and anon key and keeps its existing website, relay and package site settings; the client hides official hosting and models because `public.capabilities()` does not offer them. Models are configured in the client with your own Claude account or API key.
+The tool checks that the project is empty, installs the foundation in one transaction and then the later releases in order; it configures the API schemas, deploys the `server-login`, `attachments`, `group-webhook`, `bot-api`, `account-deletion`, `face` and `server-info` functions, schedules attachment cleanup, and prints the server address. In the released Gugu app choose **Connect to your own Gugu** on the sign-in screen and enter that address. With `--client-dir /path/to/gugu` it also writes `.envs/local.env` for a client you build from source, and keeps that file's website, relay and package site settings. The client hides official hosting and models because `public.capabilities()` does not offer them. Models are configured in the client with your own Claude account or API key.
 
 Re-running only accepts an installation with matching versions and digests; an unknown schema or a different installation digest is refused without deleting data or rewriting the installation ledger. SMTP and project administration are up to the installer; sign-in needs custom SMTP because the client signs in with an emailed code.
 
