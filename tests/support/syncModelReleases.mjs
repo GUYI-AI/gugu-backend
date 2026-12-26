@@ -37,7 +37,16 @@ export const later = [
   '20261225104100_agent_rows_follow_conversations',
   '20261225110000_invite_policy',
   '20261225113000_bot_get_updates_waits',
-  '20261225125000_search_reads_its_partitions']
+  '20261225125000_search_reads_its_partitions',
+  '20261225130000_identity_removal_ends_access',
+  '20261225132000_friendship_exempt',
+  '20261225134000_sandbox_rule_required',
+  '20261225135000_invite_policy_present_members',
+  '20261225135500_account_session_check',
+  '20261225135800_line_first_topic_and_delete',
+  '20261225140000_system_notices_server_written',
+  '20261225145000_accounts_by_email',
+  '20261225150000_line_first_agent_lifecycle']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`

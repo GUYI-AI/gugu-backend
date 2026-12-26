@@ -1,12 +1,15 @@
 [
+  { "signature": "hooks.accounts_by_email(text)", "returns": "SETOF text" },
   { "signature": "hooks.agent_born(text, text)", "returns": "void" },
   { "signature": "hooks.capabilities()", "returns": "text[]" },
   { "signature": "hooks.file_session(uuid, text)", "returns": "TABLE(allowed boolean, session_required boolean)" },
+  { "signature": "hooks.friendship_exempt(text, text)", "returns": "boolean" },
   { "signature": "hooks.invite_policy(text, text, text[])", "returns": "text" },
   { "signature": "hooks.machine_limits(uuid)", "returns": "TABLE(max_machines integer, max_tunnel_machines integer, plan_id text)" },
   { "signature": "hooks.personal_principal_eligible(uuid)", "returns": "boolean" },
   { "signature": "hooks.principal_live(uuid)", "returns": "boolean" },
   { "signature": "hooks.principal_session_valid()", "returns": "boolean" },
   { "signature": "hooks.reserved_identity(text)", "returns": "boolean" },
+  { "signature": "hooks.sandbox_rule_required(text)", "returns": "boolean" },
   { "signature": "hooks.storage_object_is_referenced(text, text)", "returns": "boolean" }
 ]
