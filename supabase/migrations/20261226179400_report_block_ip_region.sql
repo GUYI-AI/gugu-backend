@@ -15,16 +15,36 @@
 -- session and answers its region from identity.ip_regions. Nothing about the address is stored. The table is empty
 -- until the operator loads it (scripts/load-ip-regions.mjs); an empty table answers null.
 --
--- Cost: chat_private.sender_blocked reads the blocker's list once per transaction and then only compares strings,
--- about 2.5 microseconds a row. chat.whisper_visible_to and chat.message_visible_at become PARALLEL RESTRICTED,
+-- Cost: functions reading messages ask chat_private.sender_blocked, which reads the list once per transaction and then
+-- only compares strings, about 2.5 microseconds a row; the table's row security reads it once per query. chat.whisper_visible_to and chat.message_visible_at become PARALLEL RESTRICTED,
 -- which setting that per-transaction value requires.
 -- Rollback in ops/rollback-report-block-ip-region.sql.
 SET LOCAL lock_timeout = '5s';
 
 -- ---------------------------------------------------------------------------------------------------- block
 
--- Whether p_reader (a person, or an agent standing for its owner) has blocked p_sender or the person p_sender belongs
--- to. Not in an exposed schema: it answers about any pair.
+-- Whom p_reader (a person, or an agent standing for its owner) does not see: whom they blocked, and those people's
+-- agents. Not in an exposed schema: it answers about anyone.
+CREATE FUNCTION chat_private.blocked_sender_ids(p_reader text) RETURNS text[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $function$
+    SELECT COALESCE(pg_catalog.array_agg(u.id), '{}')
+      FROM chat.contacts c
+      JOIN identity.users u ON u.id = c.contact_user_id OR (u.type = 'agent' AND u.owner_user_id = c.contact_user_id)
+     WHERE c.state = 'blocked'
+       AND c.owner_user_id = COALESCE((SELECT r.owner_user_id FROM identity.users r
+                                        WHERE r.id = p_reader AND r.type = 'agent'), p_reader)
+$function$;
+REVOKE ALL ON FUNCTION chat_private.blocked_sender_ids(text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- The same for the signed-in caller, for row security to ask once per query.
+CREATE FUNCTION chat_private.caller_blocked_senders() RETURNS text[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $function$
+    SELECT chat_private.blocked_sender_ids((SELECT auth.uid()::text))
+$function$;
+REVOKE ALL ON FUNCTION chat_private.caller_blocked_senders() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION chat_private.caller_blocked_senders() TO authenticated, service_role;
+
+-- Whether p_reader does not see p_sender.
 CREATE FUNCTION chat_private.sender_blocked(p_reader text, p_sender text) RETURNS boolean
 LANGUAGE plpgsql STABLE PARALLEL RESTRICTED SECURITY DEFINER SET search_path = '' AS $function$
 DECLARE
@@ -33,12 +53,7 @@ BEGIN
     IF p_reader IS NULL OR p_sender IS NULL THEN RETURN false; END IF;
     -- @@@blocked-cache - "<reader>|<ids>," for the last reader asked about, this transaction only.
     IF hidden IS NULL OR NOT pg_catalog.starts_with(hidden, p_reader || '|') THEN
-        SELECT p_reader || '|,' || COALESCE(pg_catalog.string_agg(u.id || ',', ''), '') INTO hidden
-          FROM chat.contacts c
-          JOIN identity.users u ON u.id = c.contact_user_id OR (u.type = 'agent' AND u.owner_user_id = c.contact_user_id)
-         WHERE c.state = 'blocked'
-           AND c.owner_user_id = COALESCE((SELECT r.owner_user_id FROM identity.users r
-                                            WHERE r.id = p_reader AND r.type = 'agent'), p_reader);
+        hidden := p_reader || '|,' || pg_catalog.array_to_string(chat_private.blocked_sender_ids(p_reader), ',') || ',';
         PERFORM pg_catalog.set_config('gugu.blocked_senders', hidden, true);
     END IF;
     RETURN pg_catalog.strpos(hidden, ',' || p_sender || ',') > 0;
@@ -46,16 +61,34 @@ END $function$;
 REVOKE ALL ON FUNCTION chat_private.sender_blocked(text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION chat_private.sender_blocked(text, text) TO authenticated, service_role;
 
+-- The whisper half of the rule, on its own for row security below.
+CREATE FUNCTION chat.whisper_admits(p_is_whisper boolean, p_sender_user_id text, p_to_user_ids text[], p_actor text)
+RETURNS boolean
+LANGUAGE sql STABLE PARALLEL SAFE AS $function$
+    SELECT NOT COALESCE(p_is_whisper, false)
+        OR COALESCE(chat.is_whisper_party(p_actor, p_sender_user_id, p_to_user_ids), false)
+$function$;
+REVOKE ALL ON FUNCTION chat.whisper_admits(boolean, text, text[], text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION chat.whisper_admits(boolean, text, text[], text) TO authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION chat.whisper_visible_to(p_is_whisper boolean, p_sender_user_id text, p_to_user_ids text[], p_actor text)
 RETURNS boolean
 LANGUAGE sql STABLE PARALLEL RESTRICTED AS $function$
-    SELECT (NOT COALESCE(p_is_whisper, false)
-            OR COALESCE(chat.is_whisper_party(p_actor, p_sender_user_id, p_to_user_ids), false))
+    SELECT chat.whisper_admits(p_is_whisper, p_sender_user_id, p_to_user_ids, p_actor)
        AND NOT chat_private.sender_blocked(p_actor, p_sender_user_id)
 $function$;
 REVOKE ALL ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) TO authenticated, service_role;
 ALTER FUNCTION chat.message_visible_at(timestamptz, timestamptz, boolean, text, text[], text) PARALLEL RESTRICTED;
+
+-- @@@blocked-in-rls - the policy passes the caller as a sub-select, which keeps the planner from inlining
+-- chat.whisper_visible_to and costs a function call a row. So it asks the whisper half per row and the blocked list once.
+ALTER POLICY messages_select_member ON chat.messages USING (
+    deleted_at IS NULL
+    AND (chat_id IN (SELECT chat.caller_member_chats_without_floor() UNION ALL SELECT chat_private.caller_archived_agent_dms())
+         OR chat.can_see_topic_message(chat_id, created_at, (SELECT auth.uid()::text)))
+    AND chat.whisper_admits(is_whisper, sender_user_id, to_user_ids, (SELECT auth.uid()::text))
+    AND NOT COALESCE(sender_user_id = ANY ((SELECT chat_private.caller_blocked_senders())::text[]), false));
 
 CREATE OR REPLACE FUNCTION chat_private.list_previews_of(p_viewer text, p_chat_ids text[])
 RETURNS TABLE(chat_id text, preview jsonb)

@@ -64,6 +64,13 @@ $function$
 REVOKE ALL ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) TO authenticated, service_role;
 ALTER FUNCTION chat.message_visible_at(timestamptz, timestamptz, boolean, text, text[], text) PARALLEL SAFE;
+ALTER POLICY messages_select_member ON chat.messages USING (
+    deleted_at IS NULL
+    AND (chat_id IN (SELECT chat.caller_member_chats_without_floor() UNION ALL SELECT chat_private.caller_archived_agent_dms())
+         OR chat.can_see_topic_message(chat_id, created_at, (SELECT auth.uid()::text)))
+    AND chat.whisper_visible_to(is_whisper, sender_user_id, to_user_ids, (SELECT auth.uid()::text)));
+DROP FUNCTION chat.whisper_admits(boolean, text, text[], text);
+DROP FUNCTION chat_private.caller_blocked_senders();
 CREATE OR REPLACE FUNCTION chat_private.list_previews_of(p_viewer text, p_chat_ids text[])
  RETURNS TABLE(chat_id text, preview jsonb)
  LANGUAGE sql
@@ -98,6 +105,7 @@ DROP FUNCTION chat.apply_block() CASCADE;
 DROP FUNCTION chat.flush_block_events() CASCADE;
 
 DROP FUNCTION chat.my_blocks();
+DROP FUNCTION chat_private.blocked_sender_ids(text);
 DROP FUNCTION chat.report(text, text, text, text);
 DROP FUNCTION chat.my_report_results();
 DROP FUNCTION chat.ack_report_results(uuid[]);
