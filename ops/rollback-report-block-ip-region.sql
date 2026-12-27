@@ -64,13 +64,6 @@ $function$
 REVOKE ALL ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) TO authenticated, service_role;
 ALTER FUNCTION chat.message_visible_at(timestamptz, timestamptz, boolean, text, text[], text) PARALLEL SAFE;
-ALTER POLICY messages_select_member ON chat.messages USING (
-    deleted_at IS NULL
-    AND (chat_id IN (SELECT chat.caller_member_chats_without_floor() UNION ALL SELECT chat_private.caller_archived_agent_dms())
-         OR chat.can_see_topic_message(chat_id, created_at, (SELECT auth.uid()::text)))
-    AND chat.whisper_visible_to(is_whisper, sender_user_id, to_user_ids, (SELECT auth.uid()::text)));
-DROP FUNCTION chat.whisper_admits(boolean, text, text[], text);
-DROP FUNCTION chat_private.caller_blocked_senders();
 CREATE OR REPLACE FUNCTION chat_private.list_previews_of(p_viewer text, p_chat_ids text[])
  RETURNS TABLE(chat_id text, preview jsonb)
  LANGUAGE sql
@@ -116,5 +109,27 @@ DROP FUNCTION identity.ip_region_of(text);
 DROP TABLE identity.ip_regions;
 DROP FUNCTION chat_private.blocked_between(text, text);
 DROP FUNCTION chat_private.sender_blocked(text, text);
+-- Last, and never queued for: a policy statement locks every table of Auth, Storage and Realtime until the commit.
+DO $policy$
+DECLARE give_up timestamptz := pg_catalog.clock_timestamp() + interval '1 second';
+BEGIN
+    LOOP
+        BEGIN
+            SET LOCAL lock_timeout = '10ms';
+            ALTER POLICY messages_select_member ON chat.messages USING (
+                deleted_at IS NULL
+                AND (chat_id IN (SELECT chat.caller_member_chats_without_floor() UNION ALL SELECT chat_private.caller_archived_agent_dms())
+                     OR chat.can_see_topic_message(chat_id, created_at, (SELECT auth.uid()::text)))
+                AND chat.whisper_visible_to(is_whisper, sender_user_id, to_user_ids, (SELECT auth.uid()::text)));
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF pg_catalog.clock_timestamp() >= give_up THEN RAISE; END IF;
+        END;
+        PERFORM pg_catalog.pg_sleep(0.03);
+    END LOOP;
+END $policy$;
+DROP FUNCTION chat.whisper_admits(boolean, text, text[], text);
+DROP FUNCTION chat_private.caller_blocked_senders();
+
 DELETE FROM gugu_install.releases WHERE version = '20261226179400_report_block_ip_region';
 COMMIT;

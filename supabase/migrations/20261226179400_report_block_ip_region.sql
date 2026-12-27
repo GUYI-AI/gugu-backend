@@ -81,14 +81,6 @@ REVOKE ALL ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) FROM
 GRANT EXECUTE ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) TO authenticated, service_role;
 ALTER FUNCTION chat.message_visible_at(timestamptz, timestamptz, boolean, text, text[], text) PARALLEL RESTRICTED;
 
--- @@@blocked-in-rls - the policy passes the caller as a sub-select, which keeps the planner from inlining
--- chat.whisper_visible_to and costs a function call a row. So it asks the whisper half per row and the blocked list once.
-ALTER POLICY messages_select_member ON chat.messages USING (
-    deleted_at IS NULL
-    AND (chat_id IN (SELECT chat.caller_member_chats_without_floor() UNION ALL SELECT chat_private.caller_archived_agent_dms())
-         OR chat.can_see_topic_message(chat_id, created_at, (SELECT auth.uid()::text)))
-    AND chat.whisper_admits(is_whisper, sender_user_id, to_user_ids, (SELECT auth.uid()::text))
-    AND NOT COALESCE(sender_user_id = ANY ((SELECT chat_private.caller_blocked_senders())::text[]), false));
 
 CREATE OR REPLACE FUNCTION chat_private.list_previews_of(p_viewer text, p_chat_ids text[])
 RETURNS TABLE(chat_id text, preview jsonb)
@@ -442,3 +434,29 @@ BEGIN
 END $function$;
 REVOKE ALL ON FUNCTION identity.ip_region_of(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION identity.ip_region_of(text) TO authenticated;
+
+-- ---------------------------------------------------------------------------------------------------- row security
+
+-- @@@blocked-in-rls - the policy passes the caller as a sub-select, which keeps the planner from inlining
+-- chat.whisper_visible_to and costs a function call a row. So it asks the whisper half per row and the blocked list once.
+-- Last, and never queued for: a policy statement locks every table of Auth, Storage and Realtime until the commit.
+DO $policy$
+DECLARE give_up timestamptz := pg_catalog.clock_timestamp() + interval '1 second';
+BEGIN
+    LOOP
+        BEGIN
+            SET LOCAL lock_timeout = '10ms';
+            ALTER POLICY messages_select_member ON chat.messages USING (
+                deleted_at IS NULL
+                AND (chat_id IN (SELECT chat.caller_member_chats_without_floor() UNION ALL SELECT chat_private.caller_archived_agent_dms())
+                     OR chat.can_see_topic_message(chat_id, created_at, (SELECT auth.uid()::text)))
+                AND chat.whisper_admits(is_whisper, sender_user_id, to_user_ids, (SELECT auth.uid()::text))
+                AND NOT COALESCE(sender_user_id = ANY ((SELECT chat_private.caller_blocked_senders())::text[]), false));
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF pg_catalog.clock_timestamp() >= give_up THEN RAISE; END IF;
+        END;
+        PERFORM pg_catalog.pg_sleep(0.03);
+    END LOOP;
+END $policy$;
+SET LOCAL lock_timeout = '5s';
