@@ -8,6 +8,9 @@ import { pathToFileURL } from 'node:url'
  * <checkout>/gugu-extension.mjs exports `extension`:
  *   name                     for messages
  *   capabilities             names clients are told about; the complete list for this server, besides the document service
+ *   closedSignUp             true: nobody signs up on this server, so every setup run keeps DISABLE_SIGNUP=true in the
+ *                            stack .env. Its functions make accounts through the Auth admin API; whoever has an account
+ *                            already still signs in
  *   schemas                  added to what the Data API exposes. None if its own releases keep the list in the database
  *   functions                { directory, names }: Edge Functions, with the `_shared` folder beside them
  *   pages                    { directory, routes }: URL path on the API origin -> file; each is served as it is

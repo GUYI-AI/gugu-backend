@@ -60,6 +60,9 @@ function port(value) {
 prepareStack(stack)
 const upstream = read(path.join(stack, 'docker-compose.yml'))
 if (!upstream.includes('  api-gw:') || !upstream.includes('supabase/postgres:17.')) throw new Error('Use the supported Supabase Docker bundle with api-gw and Postgres 17')
+if (extension?.closedSignUp && !/GOTRUE_DISABLE_SIGNUP\s*[:=]\s*["']?\$\{DISABLE_SIGNUP\b/.test(upstream)) {
+  throw new Error('Nothing was changed. docker-compose.yml does not pass DISABLE_SIGNUP to the sign-in service, so sign-up could not be closed. Use the supported Supabase Docker bundle.')
+}
 const example = read(path.join(stack, '.env.example'))
 const sample = parseEnv(example)
 function validateSettings(text) {
@@ -363,6 +366,13 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
 if (oss && !settings.GUGU_FILES_INSPECT_SECRET) {
   settings.GUGU_FILES_INSPECT_SECRET = randomBytes(32).toString('hex')
   appendFileSync(envFile, '\nGUGU_FILES_INSPECT_SECRET=' + settings.GUGU_FILES_INSPECT_SECRET + '\n')
+}
+// Sign-up closed by the extension is set where an operator looks for it, and nowhere else.
+if (extension?.closedSignUp && settings.DISABLE_SIGNUP !== 'true') {
+  settings.DISABLE_SIGNUP = 'true'
+  const line = /^DISABLE_SIGNUP=.*$/gm, text = read(envFile)
+  writeFileSync(envFile, text.match(line) ? text.replace(line, 'DISABLE_SIGNUP=true') : text + '\nDISABLE_SIGNUP=true\n')
+  console.log('Sign-up is closed on this server: DISABLE_SIGNUP=true is now set in the stack .env.')
 }
 files?.publish()
 writeFileSync(composeFile, overrides)
