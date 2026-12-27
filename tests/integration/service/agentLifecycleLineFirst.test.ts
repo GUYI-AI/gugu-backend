@@ -322,3 +322,32 @@ it('the release changes six functions and adds one; the rollback puts every func
     expect(await functions()).toEqual(after)
   } finally { await admin.query('ROLLBACK') }
 })
+
+it('a topic webhook waiting for a recipient device leaves the source line free and rechecks departure', async () => {
+  const w = await world()
+  await admin.query("UPDATE identity.users SET desired_status='online' WHERE id=$1", [w.agent])
+  const topic = await call(w.owner, "SELECT chat_id said FROM chat.create_topic($1,NULL,'T',ARRAY[$2])", [w.group, w.agent])(admin)
+  const hook = await call(w.owner, "SELECT id said FROM chat.group_webhook_create($1,'CI',ARRAY[$2],$3)", [topic, w.agent, w.owner])(admin)
+  const holder = await open(), sender = await open()
+  try {
+    await holder.query('BEGIN')
+    await holder.query('SELECT 1 FROM identity.gugu_devices WHERE device_id=$1 FOR UPDATE', [w.device])
+    const pid = await pidOf(sender)
+    let ended: string | undefined
+    const sending = sender.query("SELECT chat.webhook_post(token,'pending','build') result FROM chat.group_webhooks WHERE id=$1", [hook])
+      .then(({ rows }) => { ended = 'posted'; return rows[0]?.result }, err => { ended = err.code; return err.code })
+    await waits(pid, () => ended)
+    // A device removal must be able to take this lock now, before releasing its device row.
+    const { rows } = await holder.query("SELECT pg_try_advisory_xact_lock(hashtextextended('chat:line:' || $1, 0)) free", [w.group])
+    expect(rows).toEqual([{ free: true }])
+    await holder.query('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [topic, w.agent])
+    await holder.query('COMMIT')
+    expect(await sending).toMatchObject({ ok: false })
+    expect((await admin.query('SELECT 1 FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [topic, w.agent])).rows).toEqual([])
+    expect((await admin.query('SELECT 1 FROM chat.messages WHERE via_webhook=$1', [hook])).rows).toEqual([])
+    expect((await admin.query('SELECT 1 FROM chat.group_webhook_deliveries WHERE webhook_id=$1', [hook])).rows).toEqual([])
+  } finally {
+    await holder.end()
+    await sender.end()
+  }
+})
