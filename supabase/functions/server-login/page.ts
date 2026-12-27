@@ -68,8 +68,8 @@ export function machineCard(copy: PageCopy, view: LoginView, userCode: string): 
     .join('')}</dl>`
 }
 
-function stepper(copy: PageCopy, current: 1 | 2 | 3): string {
-  return `<ol class="steps" aria-label="${copy.steps.label}">${[copy.steps.check, copy.steps.email, copy.steps.done].map(
+function stepper(copy: PageCopy, current: 1 | 2 | 3, proof = copy.steps.email): string {
+  return `<ol class="steps" aria-label="${copy.steps.label}">${[copy.steps.check, proof, copy.steps.done].map(
     (label, i) =>
       `<li class="${i + 1 < current ? 'done' : i + 1 === current ? 'now' : ''}"${i + 1 === current ? ' aria-current="step"' : ''}><span>${i + 1}</span>${label}</li>`,
   ).join('')}</ol>`
@@ -145,12 +145,12 @@ const script = (time: PageCopy['time']) => `
 })();
 `
 
-export function page(copy: PageCopy, title: string, inner: string, step?: 1 | 2 | 3): string {
+export function page(copy: PageCopy, title: string, inner: string, step?: 1 | 2 | 3, proof?: string): string {
   return `<!doctype html><html lang="${copy.htmlLang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${escapeHtml(title)} · ${copy.siteName}</title><style>${STYLE}</style></head>
-<body><main class="wrap"><div class="brand">${copy.brand}</div><div class="card">${step ? stepper(copy, step) : ''}${inner}</div></main>
+<body><main class="wrap"><div class="brand">${copy.brand}</div><div class="card">${step ? stepper(copy, step, proof) : ''}${inner}</div></main>
 <script>${script(copy.time)}</script></body></html>`
 }
 
@@ -174,21 +174,31 @@ ${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
 <button class="primary" type="submit">${copy.codeEntry.next}</button></form>`)
 }
 
-export function emailStep(copy: PageCopy, view: LoginView, userCode: string, error?: string): string {
+/** What was typed, as the address Auth takes: a lowercased email or, with `phone`, a mainland number as +86…; '' when neither. */
+export function signInAddress(typed: string, phone: boolean): string {
+  const value = typed.trim().toLowerCase()
+  if (!phone || value.includes('@')) return value
+  const number = value.replace(/[\s-]/g, '').replace(/^\+?86(?=1\d{10}$)/, '')
+  return /^1[3-9]\d{9}$/.test(number) ? `+86${number}` : ''
+}
+
+export function emailStep(copy: PageCopy, view: LoginView, userCode: string, error?: string, phone = false): string {
   return page(copy, copy.signIn.title, `<h1>${copy.signIn.heading}</h1>
 ${machineCard(copy, view, userCode)}<div class="caution">${copy.warning}</div>${error ? `<div class="err" role="alert">${escapeHtml(error)}</div>` : ''}
 <form method="post">${hidden('action', 'send-code')}${hidden('code', userCode)}
-<label for="email">${copy.signIn.email}</label>
-<input id="email" name="email" type="email" autocomplete="email" inputmode="email" required autofocus>
+<label for="email">${phone ? copy.phone.field : copy.signIn.email}</label>
+<input id="email" name="email" ${phone ? 'type="text" autocomplete="username"' : 'type="email" autocomplete="email" inputmode="email"'} required autofocus>
 <button class="primary" type="submit" data-busy="${copy.signIn.sending}">${copy.signIn.send}</button></form>${denyForm(copy, userCode)}
-<p class="note">${copy.signIn.validFor(`<time datetime="${escapeHtml(view.expires_at)}" data-left>${copy.signIn.fifteenMinutes}</time>`)}</p>`, 1)
+<p class="note">${copy.signIn.validFor(`<time datetime="${escapeHtml(view.expires_at)}" data-left>${copy.signIn.fifteenMinutes}</time>`)}</p>`, 1, phone ? copy.phone.step : undefined)
 }
 
 export function otpStep(copy: PageCopy, view: LoginView, userCode: string, email: string, options: { error?: string; resent?: boolean } = {}): string {
   const host = view.machine?.hostname ?? copy.otp.thisMachine
-  return page(copy, copy.signIn.title, `<h1>${copy.otp.heading}</h1>
+  const texted = !email.includes('@')
+  const said = texted ? copy.phone : copy.otp
+  return page(copy, copy.signIn.title, `<h1>${said.heading}</h1>
 <p>${copy.otp.sentTo(`<b>${escapeHtml(email)}</b>`)}</p>
-${options.resent ? `<div class="ok-note" role="status">${copy.otp.resent}</div>` : ''}
+${options.resent ? `<div class="ok-note" role="status">${said.resent}</div>` : ''}
 ${options.error ? `<div class="err" role="alert">${escapeHtml(options.error)}</div>` : ''}
 ${machineCard(copy, view, userCode)}
 <form method="post">${hidden('action', 'approve')}${hidden('code', userCode)}${hidden('email', email)}
@@ -196,8 +206,8 @@ ${machineCard(copy, view, userCode)}
 <input id="otp" class="otp" name="otp" inputmode="numeric" pattern="[0-9]*" maxlength="10" autocomplete="one-time-code" required autofocus>
 <button class="primary" type="submit" data-busy="${copy.otp.allowing}">${copy.otp.allow(escapeHtml(host))}</button></form>
 <div class="links"><form method="post">${hidden('action', 'send-code')}${hidden('code', userCode)}${hidden('email', email)}${hidden('resend', '1')}
-<button type="submit">${copy.otp.resend}</button></form><a href="?code=${encodeURIComponent(userCode)}">${copy.otp.change}</a></div>
-${denyForm(copy, userCode)}`, 2)
+<button type="submit">${copy.otp.resend}</button></form><a href="?code=${encodeURIComponent(userCode)}">${said.change}</a></div>
+${denyForm(copy, userCode)}`, 2, texted ? copy.phone.textStep : undefined)
 }
 
 export type FinalKind = 'approved' | 'alreadyApproved' | 'denied' | 'expired' | 'failed' | 'error' | 'machineLimit'
@@ -206,11 +216,12 @@ const FINAL_TONE: Record<FinalKind, 'ok' | 'bad' | 'warn'> = {
   approved: 'ok', alreadyApproved: 'ok', denied: 'bad', expired: 'warn', failed: 'warn', error: 'bad', machineLimit: 'warn',
 }
 
-export function finalPage(copy: PageCopy, kind: FinalKind, hostname?: string, refusal?: MachineLimitRefusal | null): string {
+/** `proof` names the middle step the way the person went through it; the mailed code's name when left out. */
+export function finalPage(copy: PageCopy, kind: FinalKind, hostname?: string, refusal?: MachineLimitRefusal | null, proof?: string): string {
   const host = escapeHtml(hostname || copy.thisServer)
   const { title, body } = kind === 'approved' ? copy.final.approved(host)
     : kind === 'machineLimit' ? copy.final.machineLimit(host, escapeHtml(copy.machineLimit(refusal)))
       : copy.final[kind]
   const step = kind === 'approved' || kind === 'alreadyApproved' ? 3 : undefined
-  return page(copy, title, `<h1 class="${FINAL_TONE[kind]}">${title}</h1><p>${body}</p>`, step)
+  return page(copy, title, `<h1 class="${FINAL_TONE[kind]}">${title}</h1><p>${body}</p>`, step, proof)
 }
