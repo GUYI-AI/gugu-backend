@@ -192,9 +192,9 @@ describe('#5856 agent 数量线:可设置、群与话题都生效(对着真库�
   // #5997 成员选择器并发发送单人 INSERT。两条连接必须各自持有事务,否则逐个 await 的
   // joinAgents 永远看不到「两边都以为自己还没过线」以及重复调整消息这两种竞争。
   it.each([
-    { tag: 'c1', line: 'group' as const, initial: 4 },
-    { tag: 'c2', line: 'group' as const, initial: 5 },
-    { tag: 'c3', line: 'topic' as const, initial: 4 },
+    { tag: 'c1', line: 'group' as const, initial: 2 },
+    { tag: 'c2', line: 'group' as const, initial: 3 },
+    { tag: 'c3', line: 'topic' as const, initial: 2 },
   ])('并发入 $line:已有 $initial 个 agent,两次加入合计过线仍只调整一次', async ({ tag, line, initial }) => {
     const first = new Client({ connectionString: DATABASE_URL })
     const second = new Client({ connectionString: DATABASE_URL })
@@ -210,7 +210,7 @@ describe('#5856 agent 数量线:可设置、群与话题都生效(对着真库�
       if (line === 'topic') {
         await database.query('UPDATE chat.chats SET agent_flood_threshold = 10 WHERE id = $1', [room.group])
         await joinAgents(room.group, room.agents, 8)
-        await database.query('UPDATE chat.chats SET agent_flood_threshold = 5 WHERE id = $1', [room.topic])
+        await database.query('UPDATE chat.chats SET agent_flood_threshold = 3 WHERE id = $1', [room.topic])
       }
       const chatId = room[line]
       await joinAgents(chatId, room.agents, initial)
@@ -263,19 +263,19 @@ describe('#5856 agent 数量线:可设置、群与话题都生效(对着真库�
     }
   })
 
-  it('不填就是产品默认 5:第 5 个 agent 进群不动,第 6 个才动', async () => {
+  it('不填就是产品默认 3:第 3 个 agent 进群不动,第 4 个才动', async () => {
     await inRollback(async () => {
       const room = await seedRoom('b1')
-      expect(await effective(room.group)).toBe(5)
+      expect(await effective(room.group)).toBe(3)
 
-      await joinAgents(room.group, room.agents, 5)
-      // 阴控:正好 5 个是「不超过」,一个都不许动 —— spec 的字面是「超过 5 个」。
-      expect(await listenModes(room.group)).toEqual(['active', 'active', 'active', 'active', 'active'])
+      await joinAgents(room.group, room.agents, 3)
+      // 阴控:正好 3 个是「不超过」,一个都不许动。
+      expect(await listenModes(room.group)).toEqual(['active', 'active', 'active'])
       expect(await systemMessages(room.group)).toEqual([])
 
-      await joinAgents(room.group, room.agents.slice(5), 1)
-      // 阳控:第 6 个进来就过线,全员转 passive 并落一条系统消息。
-      expect(await listenModes(room.group)).toEqual(Array(6).fill('passive'))
+      await joinAgents(room.group, room.agents.slice(3), 1)
+      // 阳控:第 4 个进来就过线,全员转 passive 并落一条系统消息。
+      expect(await listenModes(room.group)).toEqual(Array(4).fill('passive'))
       expect(await systemMessages(room.group)).toHaveLength(1)
     })
   })
@@ -340,7 +340,7 @@ describe('#5856 agent 数量线:可设置、群与话题都生效(对着真库�
     await inRollback(async () => {
       const room = await seedRoom('b5')
       await joinAgents(room.group, room.agents, 3)
-      // 默认 5,3 个 agent 不过线。
+      // 默认 3,3 个 agent 不过线。
       expect(await listenModes(room.group)).toEqual(['active', 'active', 'active'])
 
       await database.query(`UPDATE chat.chats SET agent_flood_threshold = 2 WHERE id = $1`, [room.group])
@@ -428,13 +428,13 @@ describe('#5856 agent 数量线:可设置、群与话题都生效(对着真库�
     await inRollback(async () => {
       const room = await seedRoom('c1')
       // 这一格钉的是函数的易变性。声明成 STABLE 的话,它在一条语句里看到的是语句开始时的快照 ⇒
-      // `UPDATE … RETURNING <生效值>` 回的是改之前的 5,界面存完原地显示旧值、要重开面板才对得上。
+      // `UPDATE … RETURNING <生效值>` 回的是改之前的 3,界面存完原地显示旧值、要重开面板才对得上。
       const { rows } = await database.query<{ eff: number }>(
-        `UPDATE chat.chats c SET agent_flood_threshold = 3 WHERE c.id = $1
+        `UPDATE chat.chats c SET agent_flood_threshold = 2 WHERE c.id = $1
          RETURNING chat.agent_flood_threshold_effective(c.*) AS eff`,
         [room.group],
       )
-      expect(rows[0]?.eff).toBe(3)
+      expect(rows[0]?.eff).toBe(2)
     })
   })
 
