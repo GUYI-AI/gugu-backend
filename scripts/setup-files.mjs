@@ -167,9 +167,12 @@ export async function configureFiles(db, stack, keys, inspectSecret) {
 // Clients open the document service once public.capabilities() names it.
 export const offerFiles = db => db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files') ON CONFLICT DO NOTHING")
 
-/** With an extension the list is what it declares, whatever an earlier version of it left. */
-export const declareCapabilities = (db, names) => db.query(`WITH gone AS (DELETE FROM gugu_install.capabilities WHERE name <> ALL ($1::text[]))
-  INSERT INTO gugu_install.capabilities(name) SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS declared(name, n) ORDER BY n ON CONFLICT DO NOTHING`, [names])
+// Switches an operator declares by hand (README): no extension's list takes them back.
+const operatorCapabilities = ['ai_content_label', 'mobile_push']
+
+/** With an extension the list is what it declares, whatever an earlier version of it left, beside the operator's switches. */
+export const declareCapabilities = (db, names) => db.query(`WITH gone AS (DELETE FROM gugu_install.capabilities WHERE name <> ALL ($1::text[] || $2::text[]))
+  INSERT INTO gugu_install.capabilities(name) SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS declared(name, n) ORDER BY n ON CONFLICT DO NOTHING`, [names, operatorCapabilities])
 
 // The newest client a server from a package supports (scripts/package-linux.mjs). Any other installation names none,
 // and one it named before is taken back.
