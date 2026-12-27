@@ -283,7 +283,7 @@ describe('rollback', () => {
     'chat.whisper_visible_to(boolean,text,text[],text)','chat.message_visible_at(timestamptz,timestamptz,boolean,text,text[],text)',
     'chat_private.require_human_friendship(text,text)','chat.message_wakes_agent(text,text,text,text,text,boolean,boolean,text[],boolean,text,text)',
     'chat.message_call_rows(text[])','chat_private.list_previews_of(text,text[])','chat.notify_agent_of_reaction()',
-    'moments.can_view_post_author(text)']) f`)).rows[0]!.d
+    'moments.can_view_post_author(text)','chat.lock_joiner_liveness()']) f`)).rows[0]!.d
     + (await database.query<{ qual: string }>(`SELECT qual FROM pg_policies WHERE policyname = 'messages_select_member'`)).rows[0]!.qual
 
   it('restores the earlier rules, and the release installs again', async () => {

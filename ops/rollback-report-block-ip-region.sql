@@ -44,6 +44,15 @@ SELECT pg_temp.report_block_patch('moments.can_view_post_author(text)',
     'OR (moments.is_friend(p_author_id) AND NOT chat_private.blocked_between((SELECT auth.uid()::text), p_author_id))',
     'OR moments.is_friend(p_author_id)');
 
+SELECT pg_temp.report_block_patch('chat.lock_joiner_liveness()',
+    'IF (SELECT auth.uid())::text <> NEW.user_id AND chat_private.sender_blocked(NEW.user_id, (SELECT auth.uid())::text)
+       AND NOT EXISTS (SELECT 1 FROM chat.group_join_requests r
+                        WHERE r.chat_id = NEW.chat_id AND r.requester_user_id = NEW.user_id) THEN
+        RAISE EXCEPTION ''contact_blocked'' USING ERRCODE = ''42501'', HINT = ''contact_blocked'';
+    END IF;
+    PERFORM 1 FROM identity.member_liveness',
+    'PERFORM 1 FROM identity.member_liveness');
+REVOKE ALL ON FUNCTION chat.lock_joiner_liveness() FROM PUBLIC, anon, authenticated;
 ALTER FUNCTION chat.message_wakes_agent(text,text,text,text,text,boolean,boolean,text[],boolean,text,text) IMMUTABLE;
 REVOKE ALL ON FUNCTION chat.message_wakes_agent(text,text,text,text,text,boolean,boolean,text[],boolean,text,text),
     chat.message_call_rows(text[]), chat.notify_agent_of_reaction(), chat_private.require_human_friendship(text, text)
@@ -92,7 +101,6 @@ REVOKE ALL ON FUNCTION chat_private.list_previews_of(text, text[]) FROM PUBLIC, 
 -- Each takes its trigger with it.
 DROP FUNCTION identity.refuse_blocked_friend_request() CASCADE;
 DROP FUNCTION chat_private.refuse_blocked_invitation() CASCADE;
-DROP FUNCTION chat_private.refuse_blocked_seat() CASCADE;
 DROP FUNCTION chat.guard_block() CASCADE;
 DROP FUNCTION chat.apply_block() CASCADE;
 DROP FUNCTION chat.flush_block_events() CASCADE;

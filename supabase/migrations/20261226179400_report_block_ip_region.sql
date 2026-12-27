@@ -182,20 +182,17 @@ REVOKE ALL ON FUNCTION chat_private.refuse_blocked_invitation() FROM PUBLIC, ano
 CREATE TRIGGER group_invitations_refuse_blocked BEFORE INSERT ON chat.group_invitations
     FOR EACH ROW EXECUTE FUNCTION chat_private.refuse_blocked_invitation();
 
-CREATE FUNCTION chat_private.refuse_blocked_seat() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
-DECLARE adder text := (SELECT auth.uid())::text;
-BEGIN
-    IF adder IS NOT NULL AND adder <> NEW.user_id AND chat_private.sender_blocked(NEW.user_id, adder)
+-- Nobody is seated by someone they blocked. In the check every new seat already passes: a trigger of its own would make
+-- the rollback lock every membership write.
+SELECT pg_temp.report_block_patch('chat.lock_joiner_liveness()',
+    'PERFORM 1 FROM identity.member_liveness',
+    'IF (SELECT auth.uid())::text <> NEW.user_id AND chat_private.sender_blocked(NEW.user_id, (SELECT auth.uid())::text)
        AND NOT EXISTS (SELECT 1 FROM chat.group_join_requests r
                         WHERE r.chat_id = NEW.chat_id AND r.requester_user_id = NEW.user_id) THEN
-        RAISE EXCEPTION 'contact_blocked' USING ERRCODE = '42501', HINT = 'contact_blocked';
+        RAISE EXCEPTION ''contact_blocked'' USING ERRCODE = ''42501'', HINT = ''contact_blocked'';
     END IF;
-    RETURN NEW;
-END $function$;
-REVOKE ALL ON FUNCTION chat_private.refuse_blocked_seat() FROM PUBLIC, anon, authenticated, service_role;
-CREATE TRIGGER chat_members_refuse_blocked BEFORE INSERT ON chat.chat_members
-    FOR EACH ROW EXECUTE FUNCTION chat_private.refuse_blocked_seat();
+    PERFORM 1 FROM identity.member_liveness');
+REVOKE ALL ON FUNCTION chat.lock_joiner_liveness() FROM PUBLIC, anon, authenticated;
 
 -- Moments: neither sees the other's.
 SELECT pg_temp.report_block_patch('moments.can_view_post_author(text)',
