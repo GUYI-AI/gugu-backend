@@ -53,7 +53,8 @@ export const later = [
   '20261226060000_sign_up_without_profile_email',
   '20261226070000_installed_capabilities',
   '20261226177200_agent_flood_default_three',
-  '20261226177500_message_erasure_references']
+  '20261226177500_message_erasure_references',
+  '20261226178100_agent_waits']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
