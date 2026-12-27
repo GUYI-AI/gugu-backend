@@ -15,7 +15,7 @@ import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
 import { attachmentStorageConfig, OSS_ENV, StorageConfigError } from '../supabase/functions/_shared/attachment-storage-config.ts'
-import { apiSchemas, checkClientDir, codeLine, configureAttachments, exposeSchemas, printConnection, schemaPlaceholder, writeClientConfig } from './setup-common.mjs'
+import { apiSchemas, checkClientDir, configureAttachments, exposeSchemas, printConnection, schemaPlaceholder, signInMail, signInSubject, writeClientConfig } from './setup-common.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { values } = parseArgs({ options: {
@@ -219,6 +219,10 @@ ${files.service}
       GOTRUE_MAILER_OTP_LENGTH: "6"
       GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://gugu-templates/otp.html
       GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://gugu-templates/otp.html
+      GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: "\${GOTRUE_MAILER_SUBJECTS_MAGIC_LINK:-${signInSubject}}"
+      GOTRUE_MAILER_SUBJECTS_CONFIRMATION: "\${GOTRUE_MAILER_SUBJECTS_CONFIRMATION:-${signInSubject}}"
+      # Sign-in mails an hour. Auth's own 30 is used up by one team signing in on its first day.
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: "\${GOTRUE_RATE_LIMIT_EMAIL_SENT:-200}"
   gugu-templates:
     image: nginx:1.29-alpine
     restart: unless-stopped
@@ -286,7 +290,7 @@ if (!existsSync(mail)) {
 }
 if (!lstatSync(mail).isDirectory()) throw Error('Expected a directory for the sign-in email template')
 if (!existsSync(otp)) {
-  writeFileSync(otp, codeLine, { flag: 'wx', mode: 0o644 })
+  writeFileSync(otp, signInMail, { flag: 'wx', mode: 0o644 })
   chmodSync(otp, 0o644)
 }
 if (!lstatSync(otp).isFile() || !(lstatSync(mail).mode & 0o001) || !(lstatSync(otp).mode & 0o004)) {

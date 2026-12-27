@@ -7,6 +7,16 @@ export const apiSchemas = ['public', 'identity', 'chat', 'moments']
 export const schemaPlaceholder = 'settings_are_in_the_database'
 export const edgeFunctions = ['server-login', 'attachments', 'group-webhook', 'bot-api', 'account-deletion', 'face', 'server-info']
 export const codeLine = '<p>Your Gugu sign-in code: <strong>{{ .Token }}</strong></p>\n'
+// The sign-in mail of a server this repository installs, in English and Chinese. The code stays out of the subject,
+// which lock screens and mail logs show.
+export const signInSubject = 'Your Gugu sign-in code · 咕咕登录验证码'
+export const signInMail = '<!doctype html><html><head><meta charset="utf-8"></head><body>' + [
+  ['en', 'Your Gugu sign-in code', 'Enter this code in Gugu to sign in:',
+    'The code can be used once.', "If you didn't ask for this code, you can ignore this email."],
+  ['zh-CN', '咕咕登录验证码', '请在咕咕中输入以下验证码完成登录：', '验证码仅可使用一次。', '如果不是你本人操作，可以忽略此邮件。'],
+].map(([lang, title, enter, once, ignore]) => `<div lang="${lang}"><h1>${title}</h1><p>${enter}</p>`
+  + '<p style="font-size:28px;letter-spacing:6px"><strong>{{ .Token }}</strong></p>'
+  + `<p>${once}</p><p>${ignore}</p></div>`).join('<hr>') + '</body></html>\n'
 
 export function checkClientDir(clientDir) {
   if (!clientDir) return
