@@ -229,6 +229,31 @@ describe('block', () => {
       VALUES ($1,$2,$2,$3,$3,'hi')`, [room, ids.ben, ids.ann])).rejects.toThrow(/contact_blocked/)
   })
 
+  it('answers someone else’s table writes about other people the same before and after they block', async () => {
+    const dm = (await as<{ dm: string }>(ids.ann, 'SELECT chat.open_dm($1) AS dm', [ids.ben]))[0]!.dm
+    const message = await say(ids.ann, 'word between the two', null, dm)
+    await as(ids.cat, `INSERT INTO chat.contacts (owner_user_id,contact_user_id,state) VALUES ($1,$2,'normal')`, [ids.cat, ids.ann])
+    const writes: [string, unknown[]][] = [
+      ['INSERT INTO identity.friend_requests (sender_id,receiver_id) VALUES ($1,$2)', [ids.ben, ids.ann]],
+      ['INSERT INTO identity.friend_requests (sender_id,receiver_id) VALUES ($1,$2)', [ids.ann, ids.ben]],
+      // Whose agent it is: the same answer for ann's own agent and for someone else's.
+      [`INSERT INTO chat.contacts (owner_user_id,contact_user_id,state) VALUES ($1,$2,'blocked')`, [ids.ann, ids.a1]],
+      [`INSERT INTO chat.contacts (owner_user_id,contact_user_id,state) VALUES ($1,$2,'blocked')`, [ids.ann, ids.b1]],
+      [`UPDATE chat.contacts SET owner_user_id=$1, contact_user_id=$2, state='blocked' WHERE owner_user_id=$3`, [ids.ann, ids.a1, ids.cat]],
+      [`INSERT INTO chat.messages (id,chat_id,sender_user_id,content,content_type) VALUES ('${randomUUID()}',$1,$2,'x','text')`, [dm, ids.ben]],
+      [`INSERT INTO chat.message_reactions (message_id,user_id,emoji) VALUES ($1,$2,'+1')`, [message, ids.ben]],
+    ]
+    const answers = async () => {
+      const all: string[] = []
+      for (const [sql, values] of writes) all.push(await refusal(ids.cat, sql, values))
+      return all
+    }
+    const before = await answers()
+    for (const answer of before) expect(answer).toContain('row-level security')
+    await block(ids.ann, ids.ben)
+    expect(await answers()).toEqual(before)
+  })
+
   it('lists what I blocked, and never takes my own agent', async () => {
     await block(ids.ann, ids.ben)
     const rows = await as<{ user_id: string; display_name: string; sender_ids: string[] }>(ids.ann, 'SELECT * FROM chat.my_blocks()')

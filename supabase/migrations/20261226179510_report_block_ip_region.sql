@@ -158,16 +158,18 @@ SELECT pg_temp.report_block_patch('chat_private.require_human_friendship(text,te
   -- Same canonical relationship');
 REVOKE ALL ON FUNCTION chat_private.require_human_friendship(text, text) FROM PUBLIC, anon, authenticated, service_role;
 
+-- @@@after-row - both triggers on tables a client writes run AFTER, so row security has decided who may write the row
+-- before either looks at anybody.
 CREATE FUNCTION identity.refuse_blocked_friend_request() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
 BEGIN
     IF chat_private.blocked_between(NEW.sender_id, NEW.receiver_id) THEN
         RAISE EXCEPTION 'contact_blocked' USING ERRCODE = '42501', HINT = 'contact_blocked';
     END IF;
-    RETURN NEW;
+    RETURN NULL;
 END $function$;
 REVOKE ALL ON FUNCTION identity.refuse_blocked_friend_request() FROM PUBLIC, anon, authenticated, service_role;
-CREATE TRIGGER friend_requests_refuse_blocked BEFORE INSERT ON identity.friend_requests
+CREATE TRIGGER friend_requests_refuse_blocked AFTER INSERT ON identity.friend_requests
     FOR EACH ROW EXECUTE FUNCTION identity.refuse_blocked_friend_request();
 
 -- A blocked person cannot invite the blocker or seat them. Joining by oneself, and being approved after asking, stay.
@@ -209,10 +211,10 @@ BEGIN
          WHERE u.id = NEW.contact_user_id AND u.type = 'agent' AND u.owner_user_id = NEW.owner_user_id) THEN
         RAISE EXCEPTION 'cannot_block_own_agent' USING ERRCODE = '22023';
     END IF;
-    RETURN NEW;
+    RETURN NULL;
 END $function$;
 REVOKE ALL ON FUNCTION chat.guard_block() FROM PUBLIC, anon, authenticated, service_role;
-CREATE TRIGGER contacts_guard_block BEFORE INSERT OR UPDATE ON chat.contacts
+CREATE TRIGGER contacts_guard_block AFTER INSERT OR UPDATE ON chat.contacts
     FOR EACH ROW EXECUTE FUNCTION chat.guard_block();
 
 -- A block made or lifted changes what the blocker sees in every conversation the two share: their clients read those
