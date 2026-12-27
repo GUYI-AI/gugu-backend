@@ -80,7 +80,7 @@ async function login() {
     check(token, 'Missing six-digit confirmation code')
     const {data, error} = await client.auth.verifyOtp({email, token, type:'email'})
     check(!error && data.user, 'Code verification failed')
-    return {client, id:data.user.id}
+    return {client, id:data.user.id, email}
   }
   throw Error('No confirmation email')
 }
@@ -91,6 +91,18 @@ async function phoneSignUp(refusal) {
   assert.equal(data.session, null, 'A phone number must not sign in before its code is checked')
   assert.match(String(error?.message), refusal)
   assert.equal(sql(`SELECT count(*) FROM auth.users WHERE phone='${digits}'`), '0')
+}
+// Where the extension closed sign-up, an unknown address gets no account and a known one still signs in.
+async function signUpClosed(known) {
+  assert.equal(parseEnv(readFileSync(path.join(stack, '.env'), 'utf8')).DISABLE_SIGNUP, 'true', 'The stack .env says what the server does')
+  const client = createClient(origin, config().VITE_SUPABASE_ANON_KEY, {auth:{autoRefreshToken:false,persistSession:false}})
+  const email = 'stranger-' + randomUUID() + '@gugu.test'
+  assert.equal((await client.auth.signInWithOtp({email})).error?.code, 'signup_disabled')
+  assert.equal((await client.auth.signUp({email, password:randomUUID()})).error?.code, 'signup_disabled')
+  assert.equal(sql(`SELECT count(*) FROM auth.users WHERE email='${email}'`), '0')
+  // Auth mails one address once a minute, and this runs more often than that.
+  const again = (await client.auth.signInWithOtp({email:known})).error?.code
+  assert.ok(again === undefined || again === 'over_email_send_rate_limit', 'An existing account was refused: ' + again)
 }
 async function result(p, stage) {
   const {data,error}=await p
@@ -234,6 +246,7 @@ async function withExtension() {
     assert.match(sql("SELECT array_to_string(setconfig, ';') FROM pg_db_role_setting WHERE setrole='authenticator'::regrole AND setdatabase=0"), /pgrst\.db_schemas=[^;]*sample_api/)
     await verify(accounts[1])
     await verifyDocuments(accounts[1])
+    await signUpClosed(accounts[1].email)
   }
 
   const written = () => ['docker-compose.gugu.yml', 'volumes/gugu-files/lds.template.yaml', 'volumes/gugu-files/cds.yaml'].map(name => readFileSync(path.join(stack, name), 'utf8'))
@@ -243,6 +256,7 @@ async function withExtension() {
   refused(setup(), /No backup of this server is on record[\s\S]*backup:linux/)
   assert.ok(running().includes('api-gw'), 'A refusal leaves the server running')
   assert.deepEqual(written(), community, 'A refusal changes nothing')
+  assert.equal(parseEnv(readFileSync(envFile(), 'utf8')).DISABLE_SIGNUP, 'false', 'A refusal leaves sign-up as it was')
   done(setup([]))
   await verify(accounts[1])
 

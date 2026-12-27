@@ -5,6 +5,7 @@ const here = name => fileURLToPath(new URL(name, import.meta.url))
 export const extension = {
   name: 'the sample extension',
   capabilities: ['sample_extension'],
+  closedSignUp: true,
   schemas: ['sample_api'],
   functions: { directory: here('functions'), names: ['sample-extension'] },
   pages: { directory: here('pages'), routes: { '/sample/page': 'page.html' } },
