@@ -29,6 +29,9 @@ it('rolls back to the row as it was; installing records the messages still waiti
   expect(await state()).toEqual({ inRow: true, inRead: true, table: true, triggers: 3, functions: 5 })
   await rewindLaterReleases(db, { through: 'rollback-agent-waits.sql' })
   expect(await state()).toEqual({ inRow: false, inRead: false, table: false, triggers: 0, functions: 0 })
+  // Both scripts wait 10 ms inside their locking block; what follows them in the same transaction must not.
+  const lockTimeout = async () => (await db.query('SHOW lock_timeout')).rows[0].lock_timeout
+  expect(await lockTimeout()).toBe('5s')
 
   const w = await waitsWorld(db)
   const waiting = await w.send(), read = await w.send(), held = await w.send({ chat: w.otherGroup })
@@ -39,5 +42,6 @@ it('rolls back to the row as it was; installing records the messages still waiti
   await db.query(`UPDATE identity.gugu_device_commands SET completed_at = now() - interval '1 minute' WHERE payload->>'message_id'=$1`, [held])
   await w.notice(held, 'notAdmitted')
   await db.query(readFileSync(new URL('../../../supabase/migrations/20261226178100_agent_waits.sql', import.meta.url), 'utf8'))
+  expect(await lockTimeout()).toBe('5s')
   expect(await w.waits()).toEqual([[waiting, w.agent]])
 })

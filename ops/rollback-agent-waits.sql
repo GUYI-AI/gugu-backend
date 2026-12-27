@@ -43,6 +43,8 @@ BEGIN
         PERFORM pg_catalog.pg_sleep(0.03);
     END LOOP;
 END $locks$;
+-- The short wait was for that block only; SET LOCAL lasts as long as the transaction.
+SET LOCAL lock_timeout = '5s';
 
 DELETE FROM gugu_install.releases WHERE version = '20261226178100_agent_waits';
 COMMIT;
