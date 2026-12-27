@@ -5,6 +5,7 @@ import { chmodSync, cpSync, createReadStream, existsSync, mkdirSync, readdirSync
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
+import { releasedClientVersion } from './client-version.mjs'
 import { loadExtension } from './setup-extension.mjs'
 import { filesImage } from './setup-files.mjs'
 import { inboxImage } from './setup-linux-stack.mjs'
@@ -38,12 +39,12 @@ const sources = { backend: root, ...values.extension && { extension: path.resolv
 const files = {
   backend: ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
     ...['setup-linux', 'backup-linux', 'restore-linux', 'setup-linux-stack', 'setup-common', 'setup-extension', 'setup-files', 'setup-session',
-      'offline-package', 'files-login', 'foundation'].map(name => `scripts/${name}.mjs`),
+      'offline-package', 'files-login', 'foundation', 'client-version'].map(name => `scripts/${name}.mjs`),
     'supabase/config.toml', 'supabase/migrations', 'supabase/functions', 'packages/files-core', 'services/files', 'ops/auth-audit-retention-index.sql',
     ...['self-hosting-linux', 'auth-audit-retention', 'file-transfer-budgets', 'files-service'].map(name => `docs/${name}.md`)],
   extension: extension?.files,
 }
-const manifest = { images, commits: {} }
+const manifest = { images, commits: {}, clientVersion: await releasedClientVersion() }
 for (const [name, checkout] of Object.entries(sources)) manifest.commits[name] = await commit(checkout)
 // The same question the customer's setup will ask: do these two sources belong together?
 await extension?.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source: root, commit: manifest.commits.backend })

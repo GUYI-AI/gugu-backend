@@ -12,6 +12,7 @@ import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, se
 import { prepareFiles, configureFiles, declareCapabilities, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension } from './setup-extension.mjs'
 import { offlinePackage, sourceCommit } from './offline-package.mjs'
+import { declareClientVersion, releasedClientVersion } from './client-version.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
 import { attachmentStorageConfig, OSS_ENV, StorageConfigError } from '../supabase/functions/_shared/attachment-storage-config.ts'
@@ -135,6 +136,9 @@ if (extension) {
 }
 const docker = (...args) => run('docker', args)
 const packaged = offlinePackage(source)
+// An older source has nowhere to keep it. Read before the first write, so a failure leaves the server as it was.
+const clientVersion = existsSync(path.join(source, 'supabase/migrations/20261226179300_client_version.sql'))
+  ? packaged ? packaged.clientVersion : await releasedClientVersion() : null
 await packaged?.load(docker)
 const down = () => console.error('Setup stopped half-way and THE SERVER IS DOWN. What was installed is kept. After correcting the error below, run the same command again:\n  pnpm run setup:linux ' +
   process.argv.slice(2).join(' '))
@@ -468,6 +472,8 @@ try {
     // Clients cache the capability for the session. Offer it only after the gateway reaches the service.
     if (declares) await offerFiles(db)
   }
+  // Last, so a half-way upgrade never lets clients go beyond what was there before.
+  if (clientVersion) await declareClientVersion(db, clientVersion)
 } finally { await db.end() }
 console.log('Verifying backend capabilities through the loopback gateway.')
 const response = await fetch('http://127.0.0.1:' + apiPort + '/rest/v1/rpc/capabilities', {
