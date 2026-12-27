@@ -118,6 +118,44 @@ describe('block', () => {
     expect((await read(ids.ann)).table).toEqual(all)
   })
 
+  it('answers another member about other people the same before and after they block', async () => {
+    const message = await say(ids.ben, 'word from ben')
+    const reply = randomUUID()
+    await database.query(`INSERT INTO chat.messages (id,chat_id,sender_user_id,content,content_type,reply_to_message_id)
+      VALUES ($1,$2,$3,'word back','text',$4)`, [reply, ids.group, ids.cat, message])
+    const ask = async (sql: string, values: unknown[]): Promise<string> => {
+      await database.query('SAVEPOINT asked')
+      try {
+        return JSON.stringify(await as(ids.cat, sql, values))
+      } catch (error) {
+        await database.query('ROLLBACK TO SAVEPOINT asked')
+        return (error as Error).message
+      }
+    }
+    const internal: [string, unknown[]][] = [
+      ['SELECT chat.whisper_visible_to(false, $1, NULL, $2)', [ids.ben, ids.ann]],
+      ['SELECT chat_private.sender_blocked($1, $2)', [ids.ann, ids.ben]],
+      [`SELECT chat.message_visible_at('-infinity', now(), false, $1, NULL, $2)`, [ids.ben, ids.ann]],
+    ]
+    const asAnn: [string, unknown[]][] = [
+      ['SELECT chat.can_read_message($1, $2)', [message, ids.ann]],
+      ['SELECT * FROM chat.message_reply_preview_for($1, $2)', [reply, ids.ann]],
+      ['SELECT * FROM chat.messages_by_id_as($1, $2, $3)', [ids.ann, message, ids.group]],
+      ['SELECT * FROM chat.message_history_as($1, $2)', [ids.group, ids.ann]],
+      [`SELECT * FROM chat.message_search_as($1, 'word', $2)`, [ids.group, ids.ann]],
+      ['SELECT * FROM chat.list_my_chats_as($1)', [ids.ann]],
+    ]
+    const answers = async () => {
+      const all: string[] = []
+      for (const [sql, values] of [...internal, ...asAnn]) all.push(await ask(sql, values))
+      return all
+    }
+    const before = await answers()
+    for (const answer of before.slice(0, internal.length)) expect(answer).toContain('permission denied')
+    await block(ids.ann, ids.ben)
+    expect(await answers()).toEqual(before)
+  })
+
   it('hides each side’s moments from the other, and a friend’s again once lifted', async () => {
     await database.query(`INSERT INTO moments.posts (id,user_id,content) VALUES ($1,$2,'ann post'), ($3,$4,'ben post')`,
       [randomUUID(), ids.ann, randomUUID(), ids.ben])

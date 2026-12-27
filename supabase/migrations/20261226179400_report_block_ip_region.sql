@@ -58,8 +58,8 @@ BEGIN
     END IF;
     RETURN pg_catalog.strpos(hidden, ',' || p_sender || ',') > 0;
 END $function$;
-REVOKE ALL ON FUNCTION chat_private.sender_blocked(text, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION chat_private.sender_blocked(text, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION chat_private.sender_blocked(text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION chat_private.sender_blocked(text, text) TO service_role;
 
 -- The whisper half of the rule, on its own for row security below.
 CREATE FUNCTION chat.whisper_admits(p_is_whisper boolean, p_sender_user_id text, p_to_user_ids text[], p_actor text)
@@ -77,8 +77,9 @@ LANGUAGE sql STABLE PARALLEL RESTRICTED AS $function$
     SELECT chat.whisper_admits(p_is_whisper, p_sender_user_id, p_to_user_ids, p_actor)
        AND NOT chat_private.sender_blocked(p_actor, p_sender_user_id)
 $function$;
-REVOKE ALL ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) TO authenticated, service_role;
+-- Internal from here on: it takes any reader, so only the server and functions running as their owner call it.
+REVOKE ALL ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION chat.whisper_visible_to(boolean, text, text[], text) TO service_role;
 ALTER FUNCTION chat.message_visible_at(timestamptz, timestamptz, boolean, text, text[], text) PARALLEL RESTRICTED;
 
 
