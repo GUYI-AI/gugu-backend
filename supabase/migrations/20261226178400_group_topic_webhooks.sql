@@ -48,6 +48,12 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'error', 'not_found');
     END IF;
 
+    -- @@@devices-then-line - the locks inserting this message takes, in its order, taken before the conversation is read:
+    -- a leave, a removal or a close has either committed and is seen below, or waits until this message is in. The line
+    -- also takes the conversation's posts one at a time, so the limit below counts them all.
+    PERFORM chat_private.lock_agent_devices(v_hook.chat_id, v_hook.target_user_ids);
+    PERFORM chat.lock_lines(ARRAY[v_hook.chat_id]);
+
     SELECT * INTO v_chat FROM chat.chats c WHERE c.id = v_hook.chat_id;
     IF v_chat.kind = 'dm' AND (chat_private.webhook_dm_agent(v_hook.chat_id, v_hook.created_by)
             IS DISTINCT FROM v_hook.target_user_ids[1] OR cardinality(v_hook.target_user_ids) <> 1) THEN
@@ -73,12 +79,6 @@ BEGIN
             RETURN jsonb_build_object('ok', false, 'error', 'idempotency_conflict');
         END IF;
     END IF;
-
-    PERFORM pg_advisory_xact_lock(hashtextextended('chat.group_webhooks.post:' || v_hook.chat_id, 0));
-    -- @@@devices-then-line - the locks inserting this message takes, in its order, taken before the conversation is read:
-    -- a leave, a removal or a close has either committed and is seen below, or waits until this message is in.
-    PERFORM chat_private.lock_agent_devices(v_hook.chat_id, v_hook.target_user_ids);
-    PERFORM chat.lock_lines(ARRAY[v_hook.chat_id]);
 
     IF NOT EXISTS (
         SELECT 1 FROM chat.chats c

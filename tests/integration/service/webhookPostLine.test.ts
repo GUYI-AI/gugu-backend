@@ -147,6 +147,27 @@ describe('a webhook post beside a change of its conversation', () => {
       .toEqual([{ last_used_at: null }])
   })
 
+  it('the agent of a private chat is removed first: the post answers as for a chat without one', async () => {
+    const w = await world()
+    const [opened] = await committed(w.owner, 'SELECT chat.open_dm($1) AS id', [w.agent])
+    const token = await hook(w, opened.id as string, [])
+    const [, said] = await overlap(call(w.owner, 'SELECT identity.remove_owned_agent($1)', [w.agent]), post(token))
+    expect(said).toEqual({ ok: false, error: 'group_unavailable' })
+    expect(await sent(opened.id as string)).toEqual([])
+  })
+
+  it('a post of another webhook waits for this one, so the limit of the conversation counts both', async () => {
+    const w = await world()
+    const [first, second, busy] = [await hook(w, w.topic, []), await hook(w, w.topic, []), await hook(w, w.topic, [])]
+    // 59 of the 60 posts a conversation takes in a minute, all from a third webhook: neither of these is near its own 20.
+    await admin.query(`INSERT INTO chat.messages(id,chat_id,content,content_type,via_webhook)
+      SELECT gen_random_uuid()::text,$1,'earlier','text',w.id FROM chat.group_webhooks w, generate_series(1,59) WHERE w.token=$2`,
+    [w.topic, busy])
+    const [taken, refused] = await overlap(post(first), post(second))
+    expect(taken).toMatchObject({ ok: true })
+    expect(refused).toMatchObject({ ok: false, error: 'rate_limited' })
+  })
+
   it('removing the computer of a recipient agent does not deadlock a post: the computer is taken before the line', async () => {
     const w = await world()
     const token = await hook(w, w.topic, [w.agent])
