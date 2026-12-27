@@ -35,7 +35,7 @@ The booking names no conversation, so no group budget is charged and no conversa
 
 ## Deployment settings
 
-Both setup commands populate the global settings for native Supabase Storage. The initial cap is 25 MiB per file, 1 GiB of storage and 4 GiB of monthly download reservations. Account and group defaults use the same caps, all within the global limits. Each account and each group can request 100 signatures per minute. A new upload permit lasts 7200 seconds. These are application limits. Check the provider's own storage and traffic limits separately.
+Both setup commands populate the global settings for native Supabase Storage. The initial cap is 25 MiB per file, 1 GiB of storage and 4 GiB of monthly download reservations. Account and group defaults use the same caps, all within the global limits. Each account and each group can request 100 signatures per minute. A new upload permit lasts 7200 seconds. These are application limits. Check the provider's own storage and traffic limits separately. On a Linux installation, see [Transfer limits](self-hosting-linux.md#transfer-limits) to change them.
 
 Rerunning setup fills absent keys and preserves existing values, including a pause, a zero quota or a disabled inventory flag. Setup can mark an empty attachment and workspace inventory ready. A pre-existing deployment with stored objects and no readiness flag needs the [inventory procedure](#inventory-and-activation) first. Review the settings as a database administrator, for example with `SELECT settings FROM chat.file_transfer_limits WHERE scope='global' AND scope_id='*'`.
 
