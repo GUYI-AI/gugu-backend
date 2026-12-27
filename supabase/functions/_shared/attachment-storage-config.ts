@@ -27,8 +27,11 @@ export type AttachmentStorageConfig =
   | { kind: 'oss'; oss: OssConfig; cdn: CdnConfig }
 
 export class StorageConfigError extends Error {
-  constructor(readonly missing: string[]) {
+  // Not a parameter property: setup:linux imports this file with Node, which only strips types.
+  readonly missing: string[]
+  constructor(missing: string[]) {
     super(`attachments OSS storage is partially configured; missing ${missing.join(', ')}`)
+    this.missing = missing
   }
 }
 
