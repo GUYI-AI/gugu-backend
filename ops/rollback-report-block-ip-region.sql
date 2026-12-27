@@ -49,7 +49,8 @@ REVOKE ALL ON FUNCTION chat.message_wakes_agent(text,text,text,text,text,boolean
     chat.message_call_rows(text[]), chat.notify_agent_of_reaction(), chat_private.require_human_friendship(text, text)
     FROM PUBLIC, anon, authenticated, service_role;
 -- Replacing a function takes away the right to call it (gg_revoke_public_execute_on_functions).
-GRANT EXECUTE ON FUNCTION moments.can_view_post_author(text) TO PUBLIC;
+REVOKE ALL ON FUNCTION moments.can_view_post_author(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION moments.can_view_post_author(text) TO authenticated;
 
 CREATE OR REPLACE FUNCTION chat.whisper_visible_to(p_is_whisper boolean, p_sender_user_id text, p_to_user_ids text[], p_actor text)
  RETURNS boolean

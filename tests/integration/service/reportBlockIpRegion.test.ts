@@ -118,6 +118,19 @@ describe('block', () => {
     expect((await read(ids.ann)).table).toEqual(all)
   })
 
+  it('hides each side’s moments from the other, and a friend’s again once lifted', async () => {
+    await database.query(`INSERT INTO moments.posts (id,user_id,content) VALUES ($1,$2,'ann post'), ($3,$4,'ben post')`,
+      [randomUUID(), ids.ann, randomUUID(), ids.ben])
+    const posts = async (user: string) => (await as<{ content: string }>(user,
+      'SELECT content FROM moments.posts WHERE user_id = ANY($1) ORDER BY content', [[ids.ann, ids.ben]])).map(r => r.content)
+    expect(await posts(ids.ann)).toEqual(['ann post', 'ben post'])
+    await block(ids.ann, ids.ben)
+    expect(await posts(ids.ann)).toEqual(['ann post'])
+    expect(await posts(ids.ben)).toEqual(['ben post'])
+    await unblock(ids.ann, ids.ben)
+    expect(await posts(ids.ben)).toEqual(['ann post', 'ben post'])
+  })
+
   it('leaves the blocker the last line they may see as the preview', async () => {
     await say(ids.cat, 'from cat')
     await say(ids.ben, 'from ben')
@@ -269,7 +282,8 @@ describe('rollback', () => {
   const shape = async () => (await database.query<{ d: string }>(`SELECT string_agg(pg_get_functiondef(f::regprocedure) || coalesce((SELECT proacl::text FROM pg_proc WHERE oid = f::regprocedure), '-'), '' ORDER BY f) AS d FROM unnest(ARRAY[
     'chat.whisper_visible_to(boolean,text,text[],text)','chat.message_visible_at(timestamptz,timestamptz,boolean,text,text[],text)',
     'chat_private.require_human_friendship(text,text)','chat.message_wakes_agent(text,text,text,text,text,boolean,boolean,text[],boolean,text,text)',
-    'chat.message_call_rows(text[])','chat_private.list_previews_of(text,text[])','chat.notify_agent_of_reaction()']) f`)).rows[0]!.d
+    'chat.message_call_rows(text[])','chat_private.list_previews_of(text,text[])','chat.notify_agent_of_reaction()',
+    'moments.can_view_post_author(text)']) f`)).rows[0]!.d
 
   it('restores the earlier rules, and the release installs again', async () => {
     await rewindLaterReleases(database, RELEASE)

@@ -176,6 +176,8 @@ CREATE TRIGGER chat_members_refuse_blocked BEFORE INSERT ON chat.chat_members
 SELECT pg_temp.report_block_patch('moments.can_view_post_author(text)',
     'OR moments.is_friend(p_author_id)',
     'OR (moments.is_friend(p_author_id) AND NOT chat_private.blocked_between((SELECT auth.uid()::text), p_author_id))');
+REVOKE ALL ON FUNCTION moments.can_view_post_author(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION moments.can_view_post_author(text) TO authenticated;
 
 CREATE FUNCTION chat.guard_block() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
