@@ -8,15 +8,22 @@ DECLARE
     -- The account and its agents, as identity.erase_human_account takes them.
     v_ids text[] := ARRAY(SELECT u.id FROM identity.users u
         WHERE u.id = OLD.id::text OR (u.type = 'agent' AND u.owner_user_id = OLD.id::text));
+    v_rooms text[];
 BEGIN
-    -- @@@webhooks-first - their webhooks, and those of every conversation they are in or created, topics included.
+    -- The rooms identity.erase_human_account locks, found the same way: from seats and creation, then their topics.
+    WITH affected AS (
+        SELECT m.chat_id AS id FROM chat.chat_members m WHERE m.user_id = ANY(v_ids)
+        UNION SELECT c.id FROM chat.chats c WHERE c.creator_user_id = ANY(v_ids)
+    ), roots AS (
+        SELECT DISTINCT COALESCE(c.source_chat_id, c.id) AS id FROM affected a JOIN chat.chats c ON c.id = a.id
+    )
+    SELECT array_agg(r.id) INTO v_rooms FROM (
+        SELECT id FROM roots
+        UNION SELECT t.id FROM roots JOIN chat.chats t ON t.source_chat_id = roots.id AND t.kind = 'topic'
+    ) r;
+    -- @@@webhooks-first - their own webhooks and those of these rooms.
     PERFORM 1 FROM chat.group_webhooks w
-     WHERE w.created_by = ANY(v_ids)
-        OR w.chat_id IN (
-            SELECT c.id FROM chat.chats c WHERE COALESCE(c.source_chat_id, c.id) IN (
-                SELECT COALESCE(a.source_chat_id, a.id) FROM chat.chats a
-                 WHERE a.creator_user_id = ANY(v_ids)
-                    OR EXISTS (SELECT 1 FROM chat.chat_members m WHERE m.chat_id = a.id AND m.user_id = ANY(v_ids))))
+     WHERE w.created_by = ANY(v_ids) OR w.chat_id = ANY(v_rooms)
      ORDER BY w.id FOR UPDATE;
     PERFORM identity.erase_human_account(OLD.id::text,OLD.email);
     RETURN OLD;
