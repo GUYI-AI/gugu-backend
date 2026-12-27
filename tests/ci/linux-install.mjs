@@ -284,7 +284,11 @@ async function withExtension() {
   const list = setting('pgrst.db_schemas')
   writeFileSync(override, readFileSync(override, 'utf8').replace('PGRST_DB_SCHEMAS: ' + schemaPlaceholder, 'PGRST_DB_SCHEMAS: ' + JSON.stringify(list)))
   sql('ALTER ROLE authenticator RESET pgrst.db_schemas')
-  refused(setup([...fixture, '--api-port', String(port + 2)]), /--api-port differs/)
+  const replaced = spawn(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client, ...fixture], { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'inherit'] })
+  // It says this right after it has written the Compose file.
+  replaced.stdout.on('data', text => { if (String(text).includes('Starting the Supabase services')) process.kill(-replaced.pid, 'SIGKILL') })
+  assert.equal((await once(replaced, 'close'))[1], 'SIGKILL')
+  assert.ok(readFileSync(override, 'utf8').includes('PGRST_DB_SCHEMAS: ' + schemaPlaceholder), 'The Compose file was replaced')
   recreateRest()
   await present(1)
   console.log('The extension remained available after an interrupted upgrade from Compose settings.')
@@ -444,10 +448,17 @@ try {
   stops([], /Missing or invalid: OSS_REGION, OSS_ENDPOINT_INTERNAL[\s\S]*CDN_AUTH_TTL_SECONDS/)
   appendFileSync(envFile, ['OSS_REGION', 'OSS_ENDPOINT_INTERNAL', 'OSS_ENDPOINT_PUBLIC', 'OSS_ACCESS_KEY_ID', 'OSS_ACCESS_KEY_SECRET',
     'CDN_DOMAIN', 'CDN_AUTH_KEY_PRIMARY'].map(name => name + '=example\n').join('') + 'CDN_AUTH_TTL_SECONDS=1800\n')
+  const refusal = (...args) => {
+    const { stdout, stderr } = spawnSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client, ...args], { cwd: root, encoding: 'utf8' })
+    assert.doesNotMatch(stdout + stderr, /SERVER IS DOWN/)
+    return stdout + stderr
+  }
+  // What the configuration alone refuses is refused before any service stops.
+  const early = refusal('--api-port', String(port + 2))
+  assert.match(early, /--api-port differs/)
+  assert.doesNotMatch(early, /Stopping the services/)
   // The services are stopped to look at the files, and a refusal starts them again.
-  const refusal = spawnSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client], { cwd: root, encoding: 'utf8' })
-  assert.match(refusal.stdout + refusal.stderr, /Stopping the services while the file store changes[\s\S]*already keeps files in its own storage/)
-  assert.doesNotMatch(refusal.stdout + refusal.stderr, /SERVER IS DOWN/)
+  assert.match(refusal(), /Stopping the services while the file store changes[\s\S]*already keeps files in its own storage/)
   const up = run('docker', ['compose', 'ps', '--services', '--status', 'running'], stack).split('\n')
   for (const service of ['api-gw', 'functions', 'rest', 'gugu-files']) assert.ok(up.includes(service), service + ' runs again after a refusal')
   recreateRest()

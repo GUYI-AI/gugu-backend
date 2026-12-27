@@ -176,6 +176,122 @@ async function connect(options) {
   }
   return { db, query, restSchemas: services.rest.environment.PGRST_DB_SCHEMAS }
 }
+const functionsEnvironment = {
+  GUGU_PUBLIC_SUPABASE_URL: '${SUPABASE_PUBLIC_URL}',
+  ...oss && Object.fromEntries([...OSS_ENV, 'ATTACHMENTS_OBJECT_PREFIX'].map(name => [name, `\${${name}:-}`])),
+  ...oss && { GUGU_FILES_INSPECT_URL: 'http://gugu-files:18321', GUGU_FILES_INSPECT_SECRET: '${GUGU_FILES_INSPECT_SECRET}' },
+  ...documents && { GUGU_FILES_URL: 'http://gugu-files:18320' },
+  ...extension?.environment(settings),
+}
+const files = documents ? prepareFiles(stack, source, { pages: extension?.pages.routes, inspect: oss }) : null
+// On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
+// As long as Compose waits; a container that exits still ends the wait at once.
+const overrides = `x-patient: &patient
+  start_period: 240s
+services:
+  studio:
+    profiles: [dashboard]
+  meta:
+    profiles: [dashboard]
+  supavisor:
+    profiles: [pooler]
+  db:
+    container_name: !reset null
+    healthcheck: *patient
+    ports: !override ["127.0.0.1::5432"]
+  api-gw:
+    container_name: !reset null
+    healthcheck: *patient
+    ports: !override ["127.0.0.1:\${API_GW_HTTP_PORT:-8000}:8000"]
+${documents ? `    volumes:
+      - ./volumes/gugu-files/lds.template.yaml:/etc/envoy/lds.template.yaml:ro
+      - ./volumes/gugu-files/cds.yaml:/etc/envoy/cds.yaml:ro
+  gugu-files:
+    healthcheck: *patient
+${files.service}
+` : ''}  auth:
+    container_name: !reset null
+    healthcheck: *patient
+    environment:
+      # A phone number always takes a text message code, whatever .env says. The template turns this off,
+      # and existing installations still carry its setting.
+      GOTRUE_SMS_AUTOCONFIRM: "false"
+      GOTRUE_MAILER_OTP_LENGTH: "6"
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://gugu-templates/otp.html
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://gugu-templates/otp.html
+  gugu-templates:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    volumes: ["./volumes/gugu-mail:/usr/share/nginx/html:ro"]
+  rest:
+    container_name: !reset null
+    healthcheck: *patient
+    environment:
+      # Not a schema, on purpose. The list is in the database (exposeSchemas in scripts/setup-common.mjs), and whatever
+      # cannot read it there finds no such schema, answers 503 and tries again. Do not put the list here.
+      PGRST_DB_SCHEMAS: ${schemaPlaceholder}
+  realtime:
+    container_name: !reset null
+    healthcheck: *patient
+  storage:
+    container_name: !reset null
+    healthcheck: *patient
+  imgproxy:
+    container_name: !reset null
+    healthcheck: *patient
+  functions:
+    container_name: !reset null
+    healthcheck: *patient
+    environment:
+` + Object.entries(functionsEnvironment).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (inbox ? `  gugu-inbox:
+    image: ${inboxImage}
+    restart: unless-stopped
+    ports: ["127.0.0.1:\${GUGU_INBOX_PORT:-8025}:8025"]
+` : '') + (extension ? `  gugu-pages:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    volumes: ["./volumes/gugu-pages:/usr/share/nginx/html:ro"]
+` : '')
+// The configuration as it would be, read before anything is written or stopped: every refusal that depends on it comes now.
+const configured = (file, input) => JSON.parse(run('docker', ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', file, 'config', '--format', 'json'], input))
+const planned = configured('-', overrides)
+const active = run('docker', ['ps','-a','--filter','label=com.docker.compose.project=' + planned.name,
+  '--format','{{.Label "com.docker.compose.project.working_dir"}}']).split('\n').filter(Boolean)
+if (active.some(dir => dir !== stack)) throw new Error('The Compose project already belongs to another directory. Choose another project name.')
+const apiPort = planned.services['api-gw'].ports[0].published
+const inboxPort = planned.services['gugu-inbox']?.ports[0]?.published
+if (values['api-port'] && port(values['api-port']) !== Number(apiPort)) {
+  throw new Error('--api-port differs from API_GW_HTTP_PORT. Omit the flag to keep the configured port, or update the port and URLs in the stack .env.')
+}
+if (values['inbox-port'] && port(values['inbox-port']) !== Number(inboxPort)) {
+  throw new Error('--inbox-port differs from the stack .env. Omit the flag or set GUGU_INBOX_PORT when using the test inbox.')
+}
+const publicUrl = planned.services['api-gw'].environment.SUPABASE_PUBLIC_URL
+const url = new URL(publicUrl)
+const local = url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port === String(apiPort)
+if ((!local && url.protocol !== 'https:') || url.origin !== publicUrl || (!local && inbox)) {
+  throw new Error('Use a loopback HTTP origin for the local inbox, or configure an HTTPS origin and SMTP in .env')
+}
+if (planned.services.db.environment.POSTGRES_DB !== 'postgres' || planned.services.auth.environment.GOTRUE_MAILER_AUTOCONFIRM !== 'false') {
+  throw new Error('Use the bundled postgres database and require email confirmation')
+}
+if (Object.values(planned.services).some(s => s.ports?.some(p => p.host_ip !== '127.0.0.1'))) throw new Error('All published ports must bind to loopback')
+const { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY } = planned.services.functions.environment
+if (!SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY) throw new Error('The function service needs its Supabase keys')
+const mail = path.join(stack, 'volumes/gugu-mail')
+const otp = path.join(mail, 'otp.html')
+if (!existsSync(mail)) {
+  mkdirSync(mail)
+  chmodSync(mail, 0o755)
+}
+if (!lstatSync(mail).isDirectory()) throw Error('Expected a directory for the sign-in email template')
+if (!existsSync(otp)) {
+  writeFileSync(otp, codeLine, { flag: 'wx', mode: 0o644 })
+  chmodSync(otp, 0o644)
+}
+if (!lstatSync(otp).isFile() || !(lstatSync(mail).mode & 0o001) || !(lstatSync(otp).mode & 0o004)) {
+  throw Error('The mail container needs access to volumes/gugu-mail/otp.html. Restore the template and its directory permissions.')
+}
 if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
   const reach = step => {
     try { return step() } catch (error) {
@@ -244,119 +360,9 @@ if (oss && !settings.GUGU_FILES_INSPECT_SECRET) {
   settings.GUGU_FILES_INSPECT_SECRET = randomBytes(32).toString('hex')
   appendFileSync(envFile, '\nGUGU_FILES_INSPECT_SECRET=' + settings.GUGU_FILES_INSPECT_SECRET + '\n')
 }
-const functionsEnvironment = {
-  GUGU_PUBLIC_SUPABASE_URL: '${SUPABASE_PUBLIC_URL}',
-  ...oss && Object.fromEntries([...OSS_ENV, 'ATTACHMENTS_OBJECT_PREFIX'].map(name => [name, `\${${name}:-}`])),
-  ...oss && { GUGU_FILES_INSPECT_URL: 'http://gugu-files:18321', GUGU_FILES_INSPECT_SECRET: '${GUGU_FILES_INSPECT_SECRET}' },
-  ...documents && { GUGU_FILES_URL: 'http://gugu-files:18320' },
-  ...extension?.environment(settings),
-}
-const files = documents ? prepareFiles(stack, source, { pages: extension?.pages.routes, inspect: oss }) : ''
-// On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
-// As long as Compose waits; a container that exits still ends the wait at once.
-const overrides = `x-patient: &patient
-  start_period: 240s
-services:
-  studio:
-    profiles: [dashboard]
-  meta:
-    profiles: [dashboard]
-  supavisor:
-    profiles: [pooler]
-  db:
-    container_name: !reset null
-    healthcheck: *patient
-    ports: !override ["127.0.0.1::5432"]
-  api-gw:
-    container_name: !reset null
-    healthcheck: *patient
-    ports: !override ["127.0.0.1:\${API_GW_HTTP_PORT:-8000}:8000"]
-${documents ? `    volumes:
-      - ./volumes/gugu-files/lds.template.yaml:/etc/envoy/lds.template.yaml:ro
-      - ./volumes/gugu-files/cds.yaml:/etc/envoy/cds.yaml:ro
-  gugu-files:
-    healthcheck: *patient
-${files}
-` : ''}  auth:
-    container_name: !reset null
-    healthcheck: *patient
-    environment:
-      # A phone number always takes a text message code, whatever .env says. The template turns this off,
-      # and existing installations still carry its setting.
-      GOTRUE_SMS_AUTOCONFIRM: "false"
-      GOTRUE_MAILER_OTP_LENGTH: "6"
-      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://gugu-templates/otp.html
-      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://gugu-templates/otp.html
-  gugu-templates:
-    image: nginx:1.29-alpine
-    restart: unless-stopped
-    volumes: ["./volumes/gugu-mail:/usr/share/nginx/html:ro"]
-  rest:
-    container_name: !reset null
-    healthcheck: *patient
-    environment:
-      # Not a schema, on purpose. The list is in the database (exposeSchemas in scripts/setup-common.mjs), and whatever
-      # cannot read it there finds no such schema, answers 503 and tries again. Do not put the list here.
-      PGRST_DB_SCHEMAS: ${schemaPlaceholder}
-  realtime:
-    container_name: !reset null
-    healthcheck: *patient
-  storage:
-    container_name: !reset null
-    healthcheck: *patient
-  imgproxy:
-    container_name: !reset null
-    healthcheck: *patient
-  functions:
-    container_name: !reset null
-    healthcheck: *patient
-    environment:
-` + Object.entries(functionsEnvironment).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (inbox ? `  gugu-inbox:
-    image: ${inboxImage}
-    restart: unless-stopped
-    ports: ["127.0.0.1:\${GUGU_INBOX_PORT:-8025}:8025"]
-` : '') + (extension ? `  gugu-pages:
-    image: nginx:1.29-alpine
-    restart: unless-stopped
-    volumes: ["./volumes/gugu-pages:/usr/share/nginx/html:ro"]
-` : '')
+files?.publish()
 writeFileSync(composeFile, overrides)
-const { name: project, services, volumes } = JSON.parse(compose('config', '--format', 'json'))
-const active = run('docker', ['ps','-a','--filter','label=com.docker.compose.project=' + project,
-  '--format','{{.Label "com.docker.compose.project.working_dir"}}']).split('\n').filter(Boolean)
-if (active.some(dir => dir !== stack)) throw new Error('The Compose project already belongs to another directory. Choose another project name.')
-const apiPort = services['api-gw'].ports[0].published
-const inboxPort = services['gugu-inbox']?.ports[0]?.published
-if (values['api-port'] && port(values['api-port']) !== Number(apiPort)) {
-  throw new Error('--api-port differs from API_GW_HTTP_PORT. Omit the flag to keep the configured port, or update the port and URLs in the stack .env.')
-}
-if (values['inbox-port'] && port(values['inbox-port']) !== Number(inboxPort)) {
-  throw new Error('--inbox-port differs from the stack .env. Omit the flag or set GUGU_INBOX_PORT when using the test inbox.')
-}
-const publicUrl = services['api-gw'].environment.SUPABASE_PUBLIC_URL
-const url = new URL(publicUrl)
-const local = url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port === String(apiPort)
-if ((!local && url.protocol !== 'https:') || url.origin !== publicUrl || (!local && inbox)) {
-  throw new Error('Use a loopback HTTP origin for the local inbox, or configure an HTTPS origin and SMTP in .env')
-}
-if (services.db.environment.POSTGRES_DB !== 'postgres' || services.auth.environment.GOTRUE_MAILER_AUTOCONFIRM !== 'false') {
-  throw new Error('Use the bundled postgres database and require email confirmation')
-}
-if (Object.values(services).some(s => s.ports?.some(p => p.host_ip !== '127.0.0.1'))) throw new Error('All published ports must bind to loopback')
-const mail = path.join(stack, 'volumes/gugu-mail')
-const otp = path.join(mail, 'otp.html')
-if (!existsSync(mail)) {
-  mkdirSync(mail)
-  chmodSync(mail, 0o755)
-}
-if (!lstatSync(mail).isDirectory()) throw Error('Expected a directory for the sign-in email template')
-if (!existsSync(otp)) {
-  writeFileSync(otp, codeLine, { flag: 'wx', mode: 0o644 })
-  chmodSync(otp, 0o644)
-}
-if (!lstatSync(otp).isFile() || !(lstatSync(mail).mode & 0o001) || !(lstatSync(otp).mode & 0o004)) {
-  throw Error('The mail container needs access to volumes/gugu-mail/otp.html. Restore the template and its directory permissions.')
-}
+const { name: project, services, volumes } = configured('docker-compose.gugu.yml')
 if (packaged) {
   packaged.fill(docker, { name: volumes['deno-cache'].name, project, image: services.functions.image })
 }
@@ -392,7 +398,6 @@ async function up(...names) {
 }
 await up('db', 'auth', 'realtime', 'storage', 'gugu-templates', ...(inbox ? ['gugu-inbox'] : []))
 const functions = services.functions.environment
-if (!functions.SUPABASE_ANON_KEY || !functions.SUPABASE_SERVICE_ROLE_KEY) throw new Error('The function service needs its Supabase keys')
 console.log('Checking the database and applying missing releases.')
 const { db, query } = await connect()
 try {

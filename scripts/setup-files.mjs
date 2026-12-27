@@ -88,20 +88,23 @@ export function filesImage(source) {
   return 'gugu-files:' + hash.digest('hex').slice(0, 16)
 }
 
+/** The service for the Compose file, and publish(), which writes its gateway configuration. Nothing is written before that. */
 export function prepareFiles(stack, source, { pages, inspect } = {}) {
   const envoy = path.join(stack, 'volumes/api/envoy')
   const config = path.join(stack, directory)
-  if (!existsSync(config)) mkdirSync(config)
-  if (!lstatSync(config).isDirectory()) throw Error('Expected a document service configuration directory')
+  if (existsSync(config) && !lstatSync(config).isDirectory()) throw Error('Expected a document service configuration directory')
   const files = ['lds.template.yaml', 'cds.yaml']
   const generated = filesGateway(...files.map(name => read(path.join(envoy, name))), pages)
-  files.forEach((name, i) => {
-    const file = path.join(config, name)
-    if (existsSync(file) && !lstatSync(file).isFile()) throw Error('Expected an ordinary generated Envoy file')
-    writeFileSync(file, generated[i], { mode: 0o644 })
-    chmodSync(file, 0o644)
-  })
-  return stringify({
+  const targets = files.map(name => path.join(config, name))
+  if (targets.some(file => existsSync(file) && !lstatSync(file).isFile())) throw Error('Expected an ordinary generated Envoy file')
+  const publish = () => {
+    if (!existsSync(config)) mkdirSync(config)
+    targets.forEach((file, i) => {
+      writeFileSync(file, generated[i], { mode: 0o644 })
+      chmodSync(file, 0o644)
+    })
+  }
+  const service = stringify({
     image: filesImage(source),
     pull_policy: 'never',
     build: { context: source.replaceAll('$', '$$$$'), dockerfile: 'services/files/Dockerfile' },
@@ -112,6 +115,7 @@ export function prepareFiles(stack, source, { pages, inspect } = {}) {
       ...inspect && { FILES_ADMIN_HOST: '0.0.0.0', FILES_INSPECT_SECRET_FILE: '/run/files/inspect-secret' } },
     volumes: ['db-url', 'jwks', ...inspect ? ['inspect-secret'] : []].map(name => `./${directory}/private/${name}:/run/files/${name}:ro`),
   }).trimEnd().split('\n').map(line => '    ' + line).join('\n')
+  return { service, publish }
 }
 
 export async function configureFiles(db, stack, keys, inspectSecret) {
