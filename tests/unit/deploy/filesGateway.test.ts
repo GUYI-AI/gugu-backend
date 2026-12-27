@@ -46,6 +46,17 @@ describe('Linux setup document service', () => {
       .toEqual({ address: 'gugu-pages', port_value: 80 })
   })
 
+  it('also serves a page that is the index.html of its own path with a trailing slash', () => {
+    const pages = { '/team/page': 'team/page/index.html', '/team/page.css': 'team/page.css' }
+    const [lds] = filesGateway(listener([existing]), stringify(clusters), pages).map((text: string) => parse(text))
+    const routes = lds.resources[0].filter_chains[0].filters[0].typed_config.route_config.virtual_hosts[0].routes.slice(0, 3)
+    expect(routes.map((r: { match: unknown; route: { prefix_rewrite: string } }) => [r.match, r.route.prefix_rewrite])).toEqual([
+      [{ path: '/team/page' }, '/team/page/index.html'],
+      [{ path: '/team/page/' }, '/team/page/index.html'],
+      [{ path: '/team/page.css' }, '/team/page.css'],
+    ])
+  })
+
   it('refuses to take over an existing route or install on an unknown template', () => {
     for (const match of [{ path: '/files' }, { prefix: '/files/' }]) {
       expect(() => filesGateway(listener([existing, { match }]), stringify(clusters))).toThrow(/already routes/)
