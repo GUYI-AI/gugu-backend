@@ -55,7 +55,8 @@ export const later = [
   '20261226177200_agent_flood_default_three',
   '20261226177500_message_erasure_references',
   '20261226178100_agent_waits',
-  '20261226178400_group_topic_webhooks']
+  '20261226178400_group_topic_webhooks',
+  '20261226178900_webhook_rows_first']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
