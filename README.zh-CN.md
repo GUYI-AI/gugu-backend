@@ -50,6 +50,8 @@ pnpm run setup
 
 Linux 的 `setup:linux` 已经构建并启动协同编辑服务 `gugu-files`，同一台机器上无需再启动一份。用 Supabase Cloud 时，如需协同编辑，请[另行部署文档服务](docs/files-service.md)。没有该服务时，支持只读模式的客户端仍可打开 Markdown。
 
+《人工智能生成合成内容标识办法》要求的标识默认关闭，部署可以声明 `ai_content_label` 打开，见 [AI 生成内容标识](docs/ai-content-label.md)。
+
 ## 本地验证
 
 在一台有 Docker 的开发机上运行：

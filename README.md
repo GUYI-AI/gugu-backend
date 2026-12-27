@@ -63,6 +63,8 @@ On Linux, `setup:linux` builds and starts `gugu-files` for collaborative editing
 
 ## Local verification
 
+For China's AI-generated content labelling rules, an installation can declare `ai_content_label`; see [AI content labels](docs/ai-content-label.md) (in Chinese).
+
 Mobile push notifications are not part of this backend: an installation offers them by declaring the
 `mobile_push` capability and running its own delivery service. Clients register a phone only where it is declared.
 
