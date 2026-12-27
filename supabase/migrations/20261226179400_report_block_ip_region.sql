@@ -232,8 +232,8 @@ BEGIN
      WHERE u.id = other OR (u.type = 'agent' AND u.owner_user_id = other);
     FOR room IN
         SELECT c.id FROM chat.chats c
-         WHERE EXISTS (SELECT 1 FROM chat.chat_members m WHERE m.chat_id = COALESCE(c.source_chat_id, c.id) AND m.user_id = blocker)
-           AND EXISTS (SELECT 1 FROM chat.chat_members m WHERE m.chat_id = COALESCE(c.source_chat_id, c.id) AND m.user_id = ANY (theirs))
+         WHERE EXISTS (SELECT 1 FROM chat.active_members m WHERE m.chat_id = COALESCE(c.source_chat_id, c.id) AND m.user_id = blocker)
+           AND EXISTS (SELECT 1 FROM chat.active_members m WHERE m.chat_id = COALESCE(c.source_chat_id, c.id) AND m.user_id = ANY (theirs))
          ORDER BY c.id
     LOOP
         PERFORM chat.bump_view_v(room.id, blocker);
