@@ -26,6 +26,11 @@ export type PageCopy = {
     label: string; allow: (host: string) => string; allowing: string; thisMachine: string
     resend: string; change: string; wrong: string
   }
+  /** Where the installation offers phone sign-in: the first step, and what differs for a code sent by text. */
+  phone: {
+    step: string; textStep: string; field: string; need: string; notSent: string
+    heading: string; resent: string; change: string; wrong: string
+  }
   machineLimit: (refusal: MachineLimitRefusal | null | undefined) => string
   thisServer: string
   /** HTML; `host` and `limit` come in escaped. */
@@ -77,6 +82,17 @@ export const zh: PageCopy = {
     resend: '没收到？重新发送',
     change: '换一个邮箱',
     wrong: '验证码不对或已过期。检查最新那封邮件，或点「没收到？重新发送」。',
+  },
+  phone: {
+    step: '身份验证',
+    textStep: '短信验证',
+    field: '你的咕咕登录手机号或邮箱',
+    need: '请填写手机号或邮箱。',
+    notSent: '验证码没发出去：这个手机号可能还没有咕咕账号。',
+    heading: '输入短信里的验证码',
+    resent: '已重新发送，请查收最新的那条短信。',
+    change: '换一个手机号',
+    wrong: '验证码不对或已过期。检查最新那条短信，或点「没收到？重新发送」。',
   },
   // 与客户端 packages/core/src/cloud/machineLimit.ts 同一套措辞。
   machineLimit: (refusal) => {
@@ -156,6 +172,17 @@ Deny any link or code someone else sent you. Once allowed, this machine can run 
     resend: 'Didn’t get it? Send again',
     change: 'Use another email',
     wrong: 'The code is wrong or expired. Check the latest email, or send it again.',
+  },
+  phone: {
+    step: 'Verify it’s you',
+    textStep: 'Verify phone',
+    field: 'Your Gugu phone number or email',
+    need: 'Enter your phone number or email.',
+    notSent: 'The code was not sent. This number may not have a Gugu account.',
+    heading: 'Enter the code from the text message',
+    resent: 'Sent again. Use the code in the latest message.',
+    change: 'Use another number',
+    wrong: 'The code is wrong or expired. Check the latest message, or send it again.',
   },
   machineLimit: (refusal) => {
     if (refusal?.limit === 'tunnel') {
