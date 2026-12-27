@@ -1,5 +1,5 @@
--- Rollback of 20261226178100_agent_waits.sql: restore chat.message_row, drop the waits, their triggers and the clear
--- function. Hosts keep writing the command results and chat notices they wrote before.
+-- Rollback of 20261226178100_agent_waits.sql: restore chat.message_row and chat.publish_member_change, drop the waits,
+-- their triggers and the clear function. Hosts keep writing the command results and chat notices they wrote before.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
@@ -34,7 +34,6 @@ BEGIN
             SET LOCAL lock_timeout = '10ms';
             DROP FUNCTION chat_private.record_wait_of_undelivered_command() CASCADE;
             DROP FUNCTION chat_private.clear_agent_wait_on_receipt() CASCADE;
-            DROP FUNCTION chat_private.clear_agent_waits_on_read_position() CASCADE;
             DROP FUNCTION chat_private.clear_agent_waits_on_notice() CASCADE;
             DROP TABLE chat.message_agent_waits;
             EXIT;

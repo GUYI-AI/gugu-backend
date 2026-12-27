@@ -9,8 +9,8 @@
 --   * identity.clear_agent_waits, for a host that holds it and keeps the messages for later.
 --
 -- Cost where there is nothing to record or clear: an ordinary message, a person's read receipt and a settled command
--- other than an undelivered agent.deliver only evaluate a WHEN clause; an advancing read position, an agent's read
--- receipt and an agent's failure notice add one index probe.
+-- other than an undelivered agent.deliver only evaluate a WHEN clause, and a person's read position nothing; an agent's
+-- read position, read receipt and failure notice add one index probe.
 --
 -- Locks: the table is filled before anything that writers or sign-ins wait for is locked. The last block takes those
 -- locks: none is waited for longer than 10 ms, a refusal lets all of them go and tries again, and after one second the
@@ -73,14 +73,6 @@ BEGIN
     RETURN NULL;
 END $function$;
 
-CREATE FUNCTION chat_private.clear_agent_waits_on_read_position()
-RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
-BEGIN
-    DELETE FROM chat.message_agent_waits w USING chat.messages m
-     WHERE w.agent_user_id = NEW.user_id AND m.id = w.message_id AND m.chat_id = NEW.chat_id AND m.seq <= NEW.last_read_seq;
-    RETURN NULL;
-END $function$;
-
 CREATE FUNCTION chat_private.clear_agent_waits_on_notice()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
 BEGIN
@@ -90,8 +82,7 @@ BEGIN
 END $function$;
 
 REVOKE ALL ON FUNCTION chat_private.record_wait_of_undelivered_command(), chat_private.clear_agent_wait_on_receipt(),
-    chat_private.clear_agent_waits_on_read_position(), chat_private.clear_agent_waits_on_notice()
-    FROM PUBLIC, anon, authenticated, service_role;
+    chat_private.clear_agent_waits_on_notice() FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION identity.clear_agent_waits(p_agent_user_id text, p_chat_id text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
@@ -105,23 +96,42 @@ END $function$;
 REVOKE ALL ON FUNCTION identity.clear_agent_waits(text, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION identity.clear_agent_waits(text, text) TO authenticated;
 
--- The row a client receives for a changed message names the agents it waits on.
+-- Two functions gain their part here, edited in place: replacing a function locks no table.
+--   chat.message_row: the row a client receives for a changed message names the agents it waits on.
+--   chat.publish_member_change: it already sees every advance of a read position, and whether a person's.
 CREATE TABLE chat_private.agent_waits_predecessor (definition text NOT NULL);
 REVOKE ALL ON chat_private.agent_waits_predecessor FROM PUBLIC, anon, authenticated, service_role;
 INSERT INTO chat_private.agent_waits_predecessor
-SELECT pg_get_functiondef('chat.message_row(text)'::regprocedure);
+SELECT pg_get_functiondef(p.oid) FROM pg_proc p
+ WHERE p.oid IN ('chat.message_row(text)'::regprocedure, 'chat.publish_member_change()'::regprocedure);
 
-DO $row$
-DECLARE def text; marker constant text := '''delivery_blocks'', COALESCE(';
+DO $edit$
+DECLARE def text;
+    row_marker constant text := '''delivery_blocks'', COALESCE(';
+    read_marker constant text := 'IF v_human THEN PERFORM chat.note_self(m.chat_id, m.user_id, ''read''); END IF;';
 BEGIN
-    SELECT definition INTO STRICT def FROM chat_private.agent_waits_predecessor;
-    IF length(def) - length(replace(def, marker, '')) <> length(marker) THEN
-        RAISE EXCEPTION 'Unexpected message_row definition at %', marker;
+    SELECT definition INTO STRICT def FROM chat_private.agent_waits_predecessor
+     WHERE definition LIKE '%FUNCTION chat.message_row(%';
+    IF length(def) - length(replace(def, row_marker, '')) <> length(row_marker) THEN
+        RAISE EXCEPTION 'Unexpected message_row definition at %', row_marker;
     END IF;
-    EXECUTE replace(def, marker, $body$'waiting_agents', COALESCE((SELECT jsonb_agg(a.agent_user_id ORDER BY a.agent_user_id)
+    EXECUTE replace(def, row_marker, $body$'waiting_agents', COALESCE((SELECT jsonb_agg(a.agent_user_id ORDER BY a.agent_user_id)
             FROM chat.message_agent_waits a WHERE a.message_id = m.id), '[]'::jsonb),
-        $body$ || marker);
-END $row$;
+        $body$ || row_marker);
+
+    SELECT definition INTO STRICT def FROM chat_private.agent_waits_predecessor
+     WHERE definition LIKE '%FUNCTION chat.publish_member_change(%';
+    IF length(def) - length(replace(def, read_marker, '')) <> length(read_marker) THEN
+        RAISE EXCEPTION 'Unexpected publish_member_change definition at %', read_marker;
+    END IF;
+    -- An agent has what its read position passed, with or without a receipt of each message.
+    EXECUTE replace(def, read_marker, $body$IF v_human THEN PERFORM chat.note_self(m.chat_id, m.user_id, 'read');
+            ELSE
+                DELETE FROM chat.message_agent_waits a USING chat.messages x
+                 WHERE a.agent_user_id = m.user_id AND x.id = a.message_id
+                   AND x.chat_id = m.chat_id AND x.seq <= m.last_read_seq;
+            END IF;$body$);
+END $edit$;
 
 -- @@@all-or-nothing-locks - message writes and sign-ins take these tables in other orders, so never queue for them. The
 -- policy statement comes last: on Supabase it locks every table of Auth, Storage and Realtime until the commit.
@@ -141,9 +151,6 @@ BEGIN
             CREATE TRIGGER message_deliveries_clear_agent_wait AFTER INSERT OR UPDATE ON chat.message_deliveries
                 FOR EACH ROW WHEN (NEW.status = 'read' AND starts_with(NEW.device_id, 'gugu-agent:'))
                 EXECUTE FUNCTION chat_private.clear_agent_wait_on_receipt();
-            CREATE TRIGGER chat_members_clear_agent_waits AFTER UPDATE OF last_read_seq ON chat.chat_members
-                FOR EACH ROW WHEN (NEW.last_read_seq > OLD.last_read_seq)
-                EXECUTE FUNCTION chat_private.clear_agent_waits_on_read_position();
             CREATE TRIGGER messages_clear_agent_waits AFTER INSERT ON chat.messages
                 FOR EACH ROW WHEN (NEW.content_type = 'system' AND NEW.client_message_id LIKE 'turn-failure:%'
                                    AND NEW.client_message_id NOT LIKE '%:undelivered')
