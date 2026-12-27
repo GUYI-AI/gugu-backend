@@ -32,8 +32,9 @@ it('knows the commit of a package and of a checkout, never that of a repository 
   expect(() => sourceCommit(backend)).toThrow(/neither/)
   git(backend, 'init', '-q'); git(backend, 'commit', '-q', '--allow-empty', '-m', 'own')
   expect(sourceCommit(backend)).toBe(git(backend, 'rev-parse', 'HEAD'))
-  writeFileSync(path.join(dir, 'gugu-package.json'), JSON.stringify({ images: [], commits: { backend: 'packaged' } }))
+  writeFileSync(path.join(dir, 'gugu-package.json'), JSON.stringify({ images: [], commits: { backend: 'packaged' }, clientVersion: '0.3.40' }))
   expect(sourceCommit(backend)).toBe('packaged')
+  expect(offlinePackage(backend)!.clientVersion).toBe('0.3.40')
 })
 
 it('packages every script the commands of a server need', () => {

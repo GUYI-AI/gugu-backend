@@ -308,7 +308,7 @@ Setup downloads only what the machine does not have. An image that is already in
 
 ### Install without internet access
 
-A package holds both sources, the Supabase template, every image, the functions' npm packages, Node and pnpm. To make one, install a test server from the same sources on a machine with internet access and the same processor type, then:
+A package holds both sources, the Supabase template, every image, the functions' npm packages, Node and pnpm. It also names the client release that was the latest when it was made, read from `https://download.gugu.nextmind.space` (or `GUGU_DOWNLOAD_BASE_URL`): desktop and Android clients of a server set up from it update no further, so none gets ahead of the server, and they move on at their next update check after an upgrade. A server set up from a checkout holds no client back. To make a package, install a test server from the same sources on a machine with internet access and the same processor type, then:
 
 ```sh
 pnpm run package:linux --template ../supabase-source/docker --stack-dir ../gugu-stack --to /path/to/packages
@@ -357,8 +357,6 @@ Add `--extension ../extension` to each setup command if the server has one. The 
 ## Upgrade and verify
 
 Schedule downtime and take a [backup](#back-up) first. Then update the source in the backend checkout, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command first compares the migration ledger with the source. If the source cannot upgrade this server, it says why and ends, and the server keeps running: use a version made for this server or a newer one. Otherwise it applies missing releases and refreshes the deployed Edge Functions. Setup manages the Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
-
-**Client updates.** A server holds its desktop and Android clients at the client release it was installed or upgraded with, so that no client gets ahead of it. Setup reads the latest stable release from `https://download.gugu.nextmind.space` (or from `GUGU_DOWNLOAD_BASE_URL`), and `capabilities()` reports it as `max_client_version`; a package carries the version that was current when it was made. Upgrade the server and its clients update on their next check.
 
 Check service health with `docker compose ps` in the stack directory. A repeat installation with no new releases should report zero applied. Sign in and confirm the previous messages and file downloads still work. If setup stops, fix the reported error and rerun it. Preserve the database, keys and release ledger. Upgrading Supabase itself is a separate [upstream operation](https://supabase.com/docs/guides/self-hosting/updating).
 

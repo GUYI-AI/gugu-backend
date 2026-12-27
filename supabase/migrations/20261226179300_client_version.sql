@@ -1,6 +1,5 @@
--- Which client version this server supports. Setup writes it on every installation and upgrade, and clients update no
--- further than public.capabilities() says. A server without the row, as one whose clients are released with it, holds
--- nothing back.
+-- Which client version this server supports. Setup writes it from an offline package on every installation and upgrade,
+-- and clients update no further than public.capabilities() says. A server without the row holds nothing back.
 -- Rollback: ops/rollback-client-version.sql
 SET LOCAL lock_timeout = '5s';
 

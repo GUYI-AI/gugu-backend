@@ -19,14 +19,6 @@ const port = Number(process.env.GUGU_TEST_API_PORT || 54551)
 const origin = 'http://127.0.0.1:' + port
 const inbox = 'http://127.0.0.1:' + (port + 1)
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }).trim()
-// A stand-in for the download site. Its own process: setup runs while this one is blocked.
-const released = path.join(mkdtempSync(path.join(stack, 'test-downloads-')), 'latest.json')
-const release = version => writeFileSync(released, JSON.stringify({ version }))
-release('1.2.3')
-const downloads = spawn(process.execPath, ['-e', `const server = require('node:http').createServer((request, response) => response.end(require('node:fs').readFileSync(process.argv[1])))
-  server.listen(0, '127.0.0.1', () => console.log(server.address().port))`, released], { stdio: ['ignore', 'pipe', 'inherit'] })
-process.env.GUGU_DOWNLOAD_BASE_URL = 'http://127.0.0.1:' + String((await once(downloads.stdout, 'data'))[0]).trim()
-const held = () => sql("SELECT public.capabilities()->>'max_client_version'")
 assert.equal(run('git', ['rev-parse','HEAD'], first), '6ac6d2ab9f2a3703c2991a4cd734d87075e49a07')
 assert.ok(!existsSync(path.join(stack, '.env')), 'Use a new, empty stack')
 let client = mkdtempSync(path.join(stack, 'test-client-'))
@@ -415,11 +407,12 @@ try {
   assert.notEqual(ledger(), String(releases.length))
   await verify(accounts[1])
   console.log('An upgrade that stopped twice left the server in use.')
-  for (const [next, version] of [['upgrade', '1.2.3'], ['re-run', '1.3.0']]) {
-    release(version)
+  for (const next of ['upgrade','re-run']) {
     install(root)
     assert.equal(ledger(),String(releases.length))
-    assert.equal(held(), version, 'Every installation run declares the client version released at that time')
+    // Only a package names the clients a server supports. A checkout takes back what an earlier one declared.
+    assert.equal(sql("SELECT public.capabilities()->>'max_client_version'"), '')
+    sql("INSERT INTO gugu_install.client_version (version) VALUES ('1.2.3') ON CONFLICT (singleton) DO NOTHING")
     assert.equal(sql("SELECT settings->>'sign_group_count' FROM chat.file_transfer_limits WHERE scope='global'"),'87')
     assert.equal(sql("SELECT settings->>'sign_account_count' FROM chat.file_transfer_limits WHERE scope='global'"),'100')
     assert.equal(config().GUGU_SERVER_DOWNLOAD_BASE, 'https://packages.example.org/server')
@@ -479,6 +472,5 @@ try {
   await reconnects()
   await withExtension()
 } finally {
-  downloads.kill()
   for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')
 }

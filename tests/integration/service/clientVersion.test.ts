@@ -2,7 +2,7 @@
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
 import { rewindLaterReleases } from '../../support/opsRollback'
-import { declareClientVersion } from '../../../scripts/client-version.mjs'
+import { declareClientVersion } from '../../../scripts/setup-files.mjs'
 import { releases } from '../../../scripts/foundation.mjs'
 
 let db: pg.Client
@@ -27,12 +27,14 @@ async function told() {
   return answers[0]
 }
 
-it('names no version until setup declares one, then the latest declared', async () => {
+it('names no version until setup declares one, then the latest declared, and none again when taken back', async () => {
   expect((await told()).max_client_version).toBeNull()
   await declareClientVersion(db, '0.3.33')
   expect((await told()).max_client_version).toBe('0.3.33')
   await declareClientVersion(db, '0.4.0')
   expect((await told()).max_client_version).toBe('0.4.0')
+  await declareClientVersion(db, undefined)
+  expect((await told()).max_client_version).toBeNull()
 })
 
 it('lets no client role read or write the declaration', async () => {

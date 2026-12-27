@@ -5,7 +5,6 @@ import { chmodSync, cpSync, createReadStream, existsSync, mkdirSync, readdirSync
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
-import { releasedClientVersion } from './client-version.mjs'
 import { loadExtension } from './setup-extension.mjs'
 import { filesImage } from './setup-files.mjs'
 import { inboxImage } from './setup-linux-stack.mjs'
@@ -39,7 +38,7 @@ const sources = { backend: root, ...values.extension && { extension: path.resolv
 const files = {
   backend: ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
     ...['setup-linux', 'backup-linux', 'restore-linux', 'setup-linux-stack', 'setup-common', 'setup-extension', 'setup-files', 'setup-session',
-      'offline-package', 'files-login', 'foundation', 'client-version'].map(name => `scripts/${name}.mjs`),
+      'offline-package', 'files-login', 'foundation'].map(name => `scripts/${name}.mjs`),
     'supabase/config.toml', 'supabase/migrations', 'supabase/functions', 'packages/files-core', 'services/files', 'ops/auth-audit-retention-index.sql',
     ...['self-hosting-linux', 'auth-audit-retention', 'file-transfer-budgets', 'files-service'].map(name => `docs/${name}.md`)],
   extension: extension?.files,
@@ -88,6 +87,25 @@ const hash = createHash('sha256')
 for await (const chunk of createReadStream(file)) hash.update(chunk)
 writeFileSync(file + '.sha256', `${hash.digest('hex')}  ${path.basename(file)}\n`)
 console.log('Package: ' + file)
+
+/**
+ * The newest stable client release, which is what a server installed from this package supports: its clients update no
+ * further (public.capabilities().max_client_version). A package that cannot tell is not made.
+ */
+async function releasedClientVersion() {
+  const url = (process.env.GUGU_DOWNLOAD_BASE_URL || 'https://download.gugu.nextmind.space') + '/releases/latest.json'
+  const refused = why => new Error(`No package was made: could not read the released client version from ${url}: ${why}`)
+  let body
+  try {
+    const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(30_000) })
+    if (!response.ok) throw Error('HTTP ' + response.status)
+    body = await response.json()
+  } catch (error) {
+    throw refused(error.cause?.message ?? error.message)
+  }
+  if (typeof body?.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(body.version)) throw refused('it names no version')
+  return body.version
+}
 
 /**
  * What the functions load from npm and JSR, fetched by the runtime that will run them. Each function is started as a server
