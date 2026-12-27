@@ -262,8 +262,9 @@ function htmlToMarkdown(text: string): string {
     if (code) out += code.tag === 'pre' ? codeBlock(code.text, code.language) : codeSpan(code.text)
     code = null
   }
-  for (const part of text.split(/(<[^>]*>)/)) {
-    const tag = /^<(\/?)([a-z-]+)([^>]*)>$/i.exec(part)
+  // A "<" that no ">" follows takes the rest in one match: otherwise every "<" after the last tag scans to the end.
+  for (const part of text.split(/(<[^>]*(?:>|$))/)) {
+    const tag = part.endsWith('>') && /^<(\/?)([a-z-]+)([^>]*)>$/i.exec(part)
     if (!tag) {
       if (code) code.text += unescapeHtml(part)
       // A link's text is not linked again inside it.

@@ -52,7 +52,9 @@ export const later = [
   '20261226050000_retired_assistant_inbox_is_empty',
   '20261226060000_sign_up_without_profile_email',
   '20261226070000_installed_capabilities',
-  '20261226163000_group_topic_webhooks']
+  '20261226177200_agent_flood_default_three',
+  '20261226177500_message_erasure_references',
+  '20261226178400_group_topic_webhooks']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`

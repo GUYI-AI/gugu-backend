@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
  * <checkout>/gugu-extension.mjs exports `extension`:
  *   name                     for messages
  *   capabilities             names clients are told about; the complete list for this server, besides the document service
- *   schemas                  added to what the Data API exposes
+ *   schemas                  added to what the Data API exposes. None if its own releases keep the list in the database
  *   functions                { directory, names }: Edge Functions, with the `_shared` folder beside them
  *   pages                    { directory, routes }: URL path on the API origin -> file; each is served as it is
  *   environment(settings)    for the functions. Name a secret as "${NAME}" of the stack's .env, never its value:

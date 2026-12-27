@@ -832,36 +832,9 @@ export async function registerStaged(deps: AttachmentsDeps, userId: string, stag
         throw error
       }
     }
-    // 先复制、再登记:登记的 blob 一定已经有字节。撞上正在回收的同一份内容(HINT file_blob_deleting)就等一下、
-    // 重新复制再登记 —— 回收那一边删完对象才删行,不复制的话字节可能已经没了。
-    let created = false
-    for (let attempt = 1; ; attempt++) {
-      await copy()
-      const { data, error } = settle
-        ? await deps.serviceRpc('file_blob_settle', {
-          p_uploader: userId, p_pending_key: settle.pendingKey, p_upload_key: stagingKey, p_sha256: sha, p_size_bytes: sizeBytes,
-          p_content_type: type.contentType, p_width: type.width, p_height: type.height,
-          p_document: document.kind === 'document' ? { text: document.text, content_type: document.contentType } : null,
-        })
-        : await deps.serviceRpc('file_blob_register', {
-          p_uploader: userId,
-          p_staging_key: stagingKey,
-          p_sha256: sha,
-          p_size_bytes: sizeBytes,
-          p_content_type: type.contentType,
-          p_width: type.width,
-          p_height: type.height,
-        })
-      if (!error && settle && (data as { status?: string } | null)?.status === 'failed') {
-        throw new Refusal(409, 'upload_mismatch', 'the uploaded bytes are not the file this message declared')
-      }
-      if (!error) {
-        created = settle ? (data as { created?: boolean }).created === true : ((data as { created?: boolean }[] | null)?.[0]?.created) === true
-        break
-      }
-      if (error.hint !== 'file_blob_deleting' || attempt >= 5) throw refusalFromDb(error)
-      await new Promise((r) => setTimeout(r, deps.retryDelayMs ?? 1000))
-    }
+    // 先复制、再登记:登记的 blob 一定已经有字节。撞上回收时也先重新复制 —— 回收那一边删完对象才删行,不复制的话字节可能已经没了。
+    const data = await recordBlob(deps, settle, { userId, key: stagingKey, sha, size: sizeBytes, type, document }, copy)
+    const created = settle ? (data as { created?: boolean }).created === true : ((data as { created?: boolean }[] | null)?.[0]?.created) === true
     // 新建的一行:复制和登记之间,回收可能把同一个 sha 的旧 blob 整个收完(连对象一起删了)。这时上传登记已经引用着
     // 新的一行,回收领不走它 —— 返回之前看一眼,对象不在就再复制一次。
     // Settle already made the storage ready: a repair copy can briefly answer 404, which retryFileDownload retries.
@@ -870,6 +843,29 @@ export async function registerStaged(deps: AttachmentsDeps, userId: string, stag
       p_document:document.kind === 'document' ? {text:document.text,content_type:document.contentType} : null})
     // Registration settled the reservation; the staging copy is now redundant. GC removes it once the permit has expired
     // (a replay of the still-valid signature could recreate a copy deleted earlier) and its blob's object is verified.
+  }
+}
+
+/**
+ * Records the uploaded bytes as a blob (settling the pending message's, when there is one) and returns what the database
+ * answered. While the same content's old blob is being collected (HINT file_blob_deleting) it waits and tries again, five
+ * times in all; `ready` runs before each try and leaves the bytes where the record says they are.
+ */
+async function recordBlob(deps: AttachmentsDeps, settle: { pendingKey: string } | undefined, blob: { userId: string; key: string; sha: string; size: number; type: ReturnType<typeof blobType>; document: ReturnType<AttachmentsDeps['textFiles']['classify']> }, ready: (attempt: number) => Promise<void>) {
+  const { userId, key, sha, size, type, document } = blob
+  const args = { p_uploader: userId, p_sha256: sha, p_size_bytes: size, p_content_type: type.contentType, p_width: type.width, p_height: type.height }
+  for (let attempt = 1; ; attempt++) {
+    await ready(attempt)
+    const { data, error } = settle
+      ? await deps.serviceRpc('file_blob_settle', { ...args, p_pending_key: settle.pendingKey, p_upload_key: key,
+        p_document: document.kind === 'document' ? { text: document.text, content_type: document.contentType } : null })
+      : await deps.serviceRpc('file_blob_register', { ...args, p_staging_key: key })
+    if (!error && settle && (data as { status?: string } | null)?.status === 'failed') {
+      throw new Refusal(409, 'upload_mismatch', 'the uploaded bytes are not the file this message declared')
+    }
+    if (!error) return data
+    if (error.hint !== 'file_blob_deleting' || attempt >= 5) throw refusalFromDb(error)
+    await new Promise((r) => setTimeout(r, deps.retryDelayMs ?? 1000))
   }
 }
 
@@ -900,26 +896,8 @@ async function registerDirect(deps: AttachmentsDeps, userId: string, key: string
   const sha = object.slice(object.lastIndexOf('/') + 1)
   const document = deps.textFiles.classify(fileName, h.head, documentType)
   const type = blobType(declaredType, h.head)
-  for (let attempt = 1; ; attempt++) {
-    // The same object's previous blob being collected: wait, and register again only while the bytes are still there.
-    if (attempt > 1) await read()
-    const { data, error } = settle
-      ? await deps.serviceRpc('file_blob_settle', {
-        p_uploader: userId, p_pending_key: settle.pendingKey, p_upload_key: key, p_sha256: sha, p_size_bytes: h.size,
-        p_content_type: type.contentType, p_width: type.width, p_height: type.height,
-        p_document: document.kind === 'document' ? { text: document.text, content_type: document.contentType } : null,
-      })
-      : await deps.serviceRpc('file_blob_register', {
-        p_uploader: userId, p_staging_key: key, p_sha256: sha, p_size_bytes: h.size,
-        p_content_type: type.contentType, p_width: type.width, p_height: type.height,
-      })
-    if (!error && settle && (data as { status?: string } | null)?.status === 'failed') {
-      throw new Refusal(409, 'upload_mismatch', 'the uploaded bytes are not the file this message declared')
-    }
-    if (!error) break
-    if (error.hint !== 'file_blob_deleting' || attempt >= 5) throw refusalFromDb(error)
-    await new Promise((r) => setTimeout(r, deps.retryDelayMs ?? 1000))
-  }
+  // Being collected: register again only while the bytes are still there.
+  await recordBlob(deps, settle, { userId, key, sha, size: h.size, type, document }, async (attempt) => { if (attempt > 1) await read() })
   if (!settle) await call(deps.serviceRpc, 'file_managed_upload_registered', { p_key: key, p_user: userId,
     p_document: document.kind === 'document' ? { text: document.text, content_type: document.contentType } : null })
 }

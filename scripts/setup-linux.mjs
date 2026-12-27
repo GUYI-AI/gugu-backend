@@ -13,7 +13,7 @@ import { backupMissing, loadExtension } from './setup-extension.mjs'
 import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
-import { apiSchemas, checkClientDir, codeLine, configureAttachments, printConnection, writeClientConfig } from './setup-common.mjs'
+import { apiSchemas, checkClientDir, codeLine, configureAttachments, exposeSchemas, printConnection, schemaPlaceholder, writeClientConfig } from './setup-common.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { values } = parseArgs({ options: {
@@ -110,8 +110,7 @@ if (!lstatSync(envFile).isFile()) throw new Error('Expected a regular stack .env
 chmodSync(envFile, 0o600)
 const settings = validateSettings(read(envFile))
 const inbox = settings.SMTP_HOST === 'gugu-inbox'
-const schemas = new Set((settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean))
-for (const schema of [...apiSchemas, ...extension?.schemas ?? []]) schemas.add(schema)
+const schemas = [...(settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean), ...apiSchemas]
 // The upgrade test also bootstraps historical releases that predate the file service API.
 const documents = existsSync(path.join(source, 'supabase/migrations/20261220250000_files_api.sql'))
 // An older source has nowhere to declare the service. The next upgrade declares it.
@@ -126,7 +125,8 @@ const packaged = offlinePackage(source)
 await packaged?.load(docker)
 async function connect(options) {
   // As the database itself got it: Compose expands a "$" in .env.
-  const password = JSON.parse(compose('config', '--format', 'json')).services.db.environment.POSTGRES_PASSWORD
+  const { services } = JSON.parse(compose('config', '--format', 'json'))
+  const password = services.db.environment.POSTGRES_PASSWORD
   const address = compose('port', 'db', '5432').trim().match(/^127\.0\.0\.1:(\d+)$/)
   if (!address) throw new Error('Expected a loopback database port')
   const db = new pg.Client({ host: '127.0.0.1', port: Number(address[1]), database: 'postgres', user: 'postgres', password, options })
@@ -135,7 +135,7 @@ async function connect(options) {
     const result = await db.query(sql, parameters)
     return (Array.isArray(result) ? result.at(-1) : result).rows
   }
-  return { db, query }
+  return { db, query, restSchemas: services.rest.environment.PGRST_DB_SCHEMAS }
 }
 if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
   const reach = step => {
@@ -163,6 +163,13 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
     if (missing) {
       throw new Error(missing + ' Nothing was changed. Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
     }
+    // Before the Compose file below stops naming them: whatever stops setup from here on, a service somebody creates again has its list.
+    const own = await connect()
+    try {
+      // Older extensions could expose schemas through Compose alone. Keep that list until the upgrade
+      // actually runs, without publishing any new schema named by the incoming extension.
+      await exposeSchemas(own.query, schemas, own.restSchemas)
+    } finally { await own.db.end() }
   }
 }
 const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
@@ -209,7 +216,9 @@ ${files}
     container_name: !reset null
     healthcheck: *patient
     environment:
-      PGRST_DB_SCHEMAS: ${JSON.stringify([...schemas].join(','))}
+      # Not a schema, on purpose. The list is in the database (exposeSchemas in scripts/setup-common.mjs), and whatever
+      # cannot read it there finds no such schema, answers 503 and tries again. Do not put the list here.
+      PGRST_DB_SCHEMAS: ${schemaPlaceholder}
   realtime:
     container_name: !reset null
     healthcheck: *patient
@@ -327,6 +336,8 @@ try {
     console.log('Stopping the API, the functions and the document service until the installation is complete.')
     compose('stop', 'api-gw', 'functions', 'rest', 'gugu-files')
   }
+  // An extension's schemas only now: while the old service runs, it must not be told of one that does not exist yet.
+  await exposeSchemas(query, [...schemas, ...extension?.schemas ?? []])
   if (!layered) await installFoundation(query, { searchPartitions: 1 })
   // Only the Auth table owner prepares the optional index. All application releases run as postgres.
   if (!(await authAuditIndexPresent(query))) run('docker', [...composeArgs,
