@@ -315,8 +315,12 @@ async function withExtension() {
   // The second run installs from what is on the machine: the document service's image is neither built nor fetched again.
   const image = () => run('docker', ['inspect', '--format', '{{.Image}}', run('docker', ['compose', 'ps', '-q', 'gugu-files'], stack)])
   const before = image()
+  // A switch the operator turns on by hand is not the extension's to remove.
+  sql("INSERT INTO gugu_install.capabilities(name) VALUES ('ai_content_label'), ('mobile_push')")
   done(setup())
   assert.equal(image(), before)
+  assert.equal(sql("SELECT count(*) FROM gugu_install.capabilities WHERE name IN ('ai_content_label','mobile_push')"), '2', "Setup keeps the operator's switches")
+  sql("DELETE FROM gugu_install.capabilities WHERE name IN ('ai_content_label','mobile_push')")
   await present(2)
   console.log('The extension survived a failed installation and a repeat.')
 
