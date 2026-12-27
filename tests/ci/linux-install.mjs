@@ -410,6 +410,9 @@ try {
   for (const next of ['upgrade','re-run']) {
     install(root)
     assert.equal(ledger(),String(releases.length))
+    // Only a package names the clients a server supports. A checkout takes back what an earlier one declared.
+    assert.equal(sql("SELECT public.capabilities()->>'max_client_version'"), '')
+    sql("INSERT INTO gugu_install.client_version (version) VALUES ('1.2.3') ON CONFLICT (singleton) DO NOTHING")
     assert.equal(sql("SELECT settings->>'sign_group_count' FROM chat.file_transfer_limits WHERE scope='global'"),'87')
     assert.equal(sql("SELECT settings->>'sign_account_count' FROM chat.file_transfer_limits WHERE scope='global'"),'100')
     assert.equal(config().GUGU_SERVER_DOWNLOAD_BASE, 'https://packages.example.org/server')

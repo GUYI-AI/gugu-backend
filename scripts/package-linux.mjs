@@ -43,7 +43,7 @@ const files = {
     ...['self-hosting-linux', 'auth-audit-retention', 'file-transfer-budgets', 'files-service'].map(name => `docs/${name}.md`)],
   extension: extension?.files,
 }
-const manifest = { images, commits: {} }
+const manifest = { images, commits: {}, clientVersion: await releasedClientVersion() }
 for (const [name, checkout] of Object.entries(sources)) manifest.commits[name] = await commit(checkout)
 // The same question the customer's setup will ask: do these two sources belong together?
 await extension?.check({ settings, publicUrl: settings.SUPABASE_PUBLIC_URL, source: root, commit: manifest.commits.backend })
@@ -87,6 +87,25 @@ const hash = createHash('sha256')
 for await (const chunk of createReadStream(file)) hash.update(chunk)
 writeFileSync(file + '.sha256', `${hash.digest('hex')}  ${path.basename(file)}\n`)
 console.log('Package: ' + file)
+
+/**
+ * The newest stable client release, which is what a server installed from this package supports: its clients update no
+ * further (public.capabilities().max_client_version). A package that cannot tell is not made.
+ */
+async function releasedClientVersion() {
+  const url = (process.env.GUGU_DOWNLOAD_BASE_URL || 'https://download.gugu.nextmind.space') + '/releases/latest.json'
+  const refused = why => new Error(`No package was made: could not read the released client version from ${url}: ${why}`)
+  let body
+  try {
+    const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(30_000) })
+    if (!response.ok) throw Error('HTTP ' + response.status)
+    body = await response.json()
+  } catch (error) {
+    throw refused(error.cause?.message ?? error.message)
+  }
+  if (typeof body?.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(body.version)) throw refused('it names no version')
+  return body.version
+}
 
 /**
  * What the functions load from npm and JSR, fetched by the runtime that will run them. Each function is started as a server
