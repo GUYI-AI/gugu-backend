@@ -444,7 +444,13 @@ try {
   stops([], /Missing or invalid: OSS_REGION, OSS_ENDPOINT_INTERNAL[\s\S]*CDN_AUTH_TTL_SECONDS/)
   appendFileSync(envFile, ['OSS_REGION', 'OSS_ENDPOINT_INTERNAL', 'OSS_ENDPOINT_PUBLIC', 'OSS_ACCESS_KEY_ID', 'OSS_ACCESS_KEY_SECRET',
     'CDN_DOMAIN', 'CDN_AUTH_KEY_PRIMARY'].map(name => name + '=example\n').join('') + 'CDN_AUTH_TTL_SECONDS=1800\n')
-  stops([], /already keeps files in its own storage/)
+  // The services are stopped to look at the files, and a refusal starts them again.
+  const refusal = spawnSync(process.execPath, ['scripts/setup-linux.mjs', '--stack-dir', stack, '--client-dir', client], { cwd: root, encoding: 'utf8' })
+  assert.match(refusal.stdout + refusal.stderr, /Stopping the services while the file store changes[\s\S]*already keeps files in its own storage/)
+  assert.doesNotMatch(refusal.stdout + refusal.stderr, /SERVER IS DOWN/)
+  const up = run('docker', ['compose', 'ps', '--services', '--status', 'running'], stack).split('\n')
+  for (const service of ['api-gw', 'functions', 'rest', 'gugu-files']) assert.ok(up.includes(service), service + ' runs again after a refusal')
+  recreateRest()
   assert.equal(override(), before, 'A refusal changes nothing')
   writeFileSync(envFile, local)
   await verify(accounts[1])

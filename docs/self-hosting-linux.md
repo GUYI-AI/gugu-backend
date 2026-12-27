@@ -209,7 +209,7 @@ Check `docker compose ps gugu-files` and confirm that `capabilities()` includes 
 
 ## Keep files on OSS and CDN
 
-By default attached files stay on the server's disk. The server can keep them in an [Alibaba Cloud OSS](https://www.alibabacloud.com/help/en/oss/) bucket instead and serve downloads through Alibaba Cloud CDN. Decide before the first file is sent: setup does not move files between the two, and it refuses a change that would leave files unreadable.
+By default attached files stay on the server's disk. The server can keep them in an [Alibaba Cloud OSS](https://www.alibabacloud.com/help/en/oss/) bucket instead and serve downloads through Alibaba Cloud CDN. Decide before the first file is sent: setup does not move files between the two, and it refuses a change that would leave files unreadable. While the store changes, setup stops the server, so plan a short downtime.
 
 Prepare these with your provider first. Setup cannot create or check them.
 

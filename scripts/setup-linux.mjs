@@ -136,6 +136,32 @@ if (extension) {
 const docker = (...args) => run('docker', args)
 const packaged = offlinePackage(source)
 await packaged?.load(docker)
+const down = () => console.error('Setup stopped half-way and THE SERVER IS DOWN. What was installed is kept. After correcting the error below, run the same command again:\n  pnpm run setup:linux ' +
+  process.argv.slice(2).join(' '))
+let watched = false
+/** Stops what takes requests until the installation is complete, and returns what had been serving. */
+function pause() {
+  const states = new Map(compose('ps', '--all', '--format', '{{.Service}}|{{.State}}').split('\n').map(line => line.split('|')))
+  // Also one that is restarting: it would come back and take requests.
+  const present = ['api-gw', 'functions', 'rest', 'gugu-files'].filter(name => states.has(name))
+  paused = true
+  if (!watched) {
+    watched = true
+    outliveTerminal()
+    // Whatever throws from here on, the reader learns first that the server is down.
+    process.on('uncaughtExceptionMonitor', () => { if (paused) down() })
+    for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+      if (paused) {
+        starting?.kill()
+        down()
+      }
+      console.error('Interrupted.')
+      process.exit(1)
+    })
+  }
+  if (present.length) compose('stop', ...present)
+  return present.filter(name => /^(running|restarting)$/.test(states.get(name)))
+}
 async function connect(options) {
   // As the database itself got it: Compose expands a "$" in .env.
   const { services } = JSON.parse(compose('config', '--format', 'json'))
@@ -157,7 +183,8 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
     }
   }
   reach(() => compose('up', '-d', '--wait', '--wait-timeout', '240', '--no-recreate', 'db'))
-  const says = sql => reach(() => run('docker', [...composeArgs, 'exec', '-T', 'db', 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', sql])).trim() === 't'
+  const asks = sql => run('docker', [...composeArgs, 'exec', '-T', 'db', 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', sql]).trim() === 't'
+  const says = sql => reach(() => asks(sql))
   if (says("SELECT to_regclass('gugu_install.releases') IS NOT NULL")) {
     if (!extension && says("SELECT to_regnamespace('billing') IS NOT NULL")) {
       throw new Error('This server has an extension installed. Nothing was changed. Run setup:linux with the same --extension.')
@@ -172,19 +199,36 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
       throw new Error(`This ${what} cannot upgrade this server. Nothing was changed and no service was stopped.\n  Reason: ${error.message}\n` +
         `Running it again gives the same answer. Use a ${what} made for this server's version or a newer one. If someone gave it to you, ask them.`)
     } finally { await db.end() }
-    // A file's row says 'oss' whichever store holds its bytes, so changing the store under existing files would lose them.
-    const inStorage = "SELECT FROM storage.objects o WHERE o.bucket_id = 'attachments' AND o.name = b.object_name"
-    const ossFile = found => says(`SELECT EXISTS (SELECT FROM chat.file_blobs b WHERE b.bucket_id = 'oss' AND b.state = 'live' AND ${found} (${inStorage}))`)
-    if (oss && ossFile('EXISTS')) {
-      throw new Error('This server already keeps files in its own storage, and setup does not move them to OSS. Nothing was changed. ' +
-        'Remove the OSS and CDN settings from the stack .env to keep them readable.')
-    }
-    if (!oss && /^\s+OSS_BUCKET: /m.test(read(composeFile)) && ossFile('NOT EXISTS')) {
-      throw new Error('This server keeps files on OSS, and they cannot be read without it. Nothing was changed. Restore the OSS and CDN settings in the stack .env.')
-    }
     const missing = extension && says('SELECT EXISTS (SELECT 1 FROM auth.users)') && backupMissing(stack)
     if (missing) {
       throw new Error(missing + ' Nothing was changed. Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
+    }
+    // A file's row says 'oss' whichever store holds its bytes, so changing the store under existing files would lose them.
+    // What counts is the store the functions that take uploads were started with: a change that failed half-way has
+    // written the Compose file and left them as they were.
+    const functionsContainer = compose('ps', '-a', '-q', 'functions').trim()
+    const usesOss = functionsContainer
+      ? JSON.parse(run('docker', ['inspect', '--format', '{{json .Config.Env}}', functionsContainer])).some(entry => /^OSS_BUCKET=./.test(entry))
+      : /^\s+OSS_BUCKET: /m.test(read(composeFile))
+    if (oss !== usesOss) {
+      // Stopped before the files are looked at, and until the new functions run: no upload can arrive in between.
+      console.log('Stopping the services while the file store changes.')
+      const stopped = pause()
+      let unreadable = true
+      try {
+        const inStorage = "SELECT FROM storage.objects o WHERE o.bucket_id = 'attachments' AND o.name = b.object_name"
+        unreadable = asks(`SELECT EXISTS (SELECT FROM chat.file_blobs b WHERE b.bucket_id = 'oss' AND b.state = 'live' AND ${oss ? 'EXISTS' : 'NOT EXISTS'} (${inStorage}))`)
+      } finally {
+        if (unreadable) {
+          if (stopped.length) compose('up', '-d', '--wait', '--wait-timeout', '240', '--no-recreate', '--no-deps', ...stopped)
+          paused = false
+        }
+      }
+      if (unreadable) {
+        throw new Error(oss
+          ? 'This server already keeps files in its own storage, and setup does not move them to OSS. Nothing was changed. Remove the OSS and CDN settings from the stack .env to keep them readable.'
+          : 'This server keeps files on OSS, and they cannot be read without it. Nothing was changed. Restore the OSS and CDN settings in the stack .env.')
+      }
     }
     // Before the Compose file below stops naming them: whatever stops setup from here on, a service somebody creates again has its list.
     const own = await connect()
@@ -351,24 +395,12 @@ const functions = services.functions.environment
 if (!functions.SUPABASE_ANON_KEY || !functions.SUPABASE_SERVICE_ROLE_KEY) throw new Error('The function service needs its Supabase keys')
 console.log('Checking the database and applying missing releases.')
 const { db, query } = await connect()
-const down = () => console.error('Setup stopped half-way and THE SERVER IS DOWN. What was installed is kept. After correcting the error below, run the same command again:\n  pnpm run setup:linux ' +
-  process.argv.slice(2).join(' '))
 try {
   const layered = Boolean(extension && await extension.installed(query))
   if (extension) {
     // Both layers change under one downtime: nobody waits for a lock, and no measured time limit is needed.
-    paused = true
-    outliveTerminal()
-    for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
-      if (paused) {
-        starting?.kill()
-        down()
-      }
-      console.error('Interrupted.')
-      process.exit(1)
-    })
     console.log('Stopping the API, the functions and the document service until the installation is complete.')
-    compose('stop', 'api-gw', 'functions', 'rest', 'gugu-files')
+    pause()
   }
   // An extension's schemas only now: while the old service runs, it must not be told of one that does not exist yet.
   await exposeSchemas(query, [...schemas, ...extension?.schemas ?? []])
@@ -427,9 +459,6 @@ try {
     // Clients cache the capability for the session. Offer it only after the gateway reaches the service.
     if (declares) await offerFiles(db)
   }
-} catch (error) {
-  if (paused) down()
-  throw error
 } finally { await db.end() }
 console.log('Verifying backend capabilities through the loopback gateway.')
 const response = await fetch('http://127.0.0.1:' + apiPort + '/rest/v1/rpc/capabilities', {
