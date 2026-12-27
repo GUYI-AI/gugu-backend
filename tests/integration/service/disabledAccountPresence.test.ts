@@ -1,4 +1,4 @@
-// 20261226180800_disabled_account_agent_presence: the agent of a disabled account is offline, both to a window already
+// 20261226182000_disabled_account_agent_presence: the agent of a disabled account is offline, both to a window already
 // open (the value pushed when its computer goes) and to a fresh read.
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
