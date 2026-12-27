@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
 import pg from 'pg'
 import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
-import { prepareFiles, configureFiles, declareCapabilities, offerFiles } from './setup-files.mjs'
+import { prepareFiles, configureFiles, declareCapabilities, declareClientVersion, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension } from './setup-extension.mjs'
 import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
@@ -468,6 +468,8 @@ try {
     // Clients cache the capability for the session. Offer it only after the gateway reaches the service.
     if (declares) await offerFiles(db)
   }
+  // Last, so a half-way upgrade never lets clients go beyond what was there before. An older source has nowhere to keep it.
+  if (existsSync(path.join(source, 'supabase/migrations/20261226179300_client_version.sql'))) await declareClientVersion(db, packaged?.clientVersion)
 } finally { await db.end() }
 console.log('Verifying backend capabilities through the loopback gateway.')
 const response = await fetch('http://127.0.0.1:' + apiPort + '/rest/v1/rpc/capabilities', {

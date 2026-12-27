@@ -10,6 +10,7 @@ const read = file => readFileSync(file, 'utf8')
 
 // Keep the upstream templates untouched so rerunning setup after an upstream upgrade uses the new routes.
 // pages: exact URL paths an extension serves from the API origin, each to one file of the gugu-pages service.
+// A path whose file is its own index.html is also served with a trailing slash, as web servers do for a directory.
 export function filesGateway(lds, cds, pages = {}) {
   const listeners = parse(lds)
   const clusters = parse(cds)
@@ -39,7 +40,9 @@ export function filesGateway(lds, cds, pages = {}) {
   })
   if (Object.keys(pages).length) {
     // First, so that the routes with a prefix do not take them.
-    routes.unshift(...Object.entries(pages).map(([url, file]) => ({
+    const paths = Object.entries(pages).flatMap(([url, file]) =>
+      (file === url.slice(1) + '/index.html' ? [url, url + '/'] : [url]).map(at => [at, file]))
+    routes.unshift(...paths.map(([url, file]) => ({
       name: 'gugu-page' + url.replaceAll('/', '-'), match: { path: url }, route: { cluster: 'gugu-pages', prefix_rewrite: '/' + file },
       typed_per_filter_config: structuredClone(functions.typed_per_filter_config),
     })))
@@ -167,3 +170,10 @@ export const offerFiles = db => db.query("INSERT INTO gugu_install.capabilities(
 /** With an extension the list is what it declares, whatever an earlier version of it left. */
 export const declareCapabilities = (db, names) => db.query(`WITH gone AS (DELETE FROM gugu_install.capabilities WHERE name <> ALL ($1::text[]))
   INSERT INTO gugu_install.capabilities(name) SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS declared(name, n) ORDER BY n ON CONFLICT DO NOTHING`, [names])
+
+// The newest client a server from a package supports (scripts/package-linux.mjs). Any other installation names none,
+// and one it named before is taken back.
+export const declareClientVersion = (db, version) => version
+  ? db.query(`INSERT INTO gugu_install.client_version (version) VALUES ($1)
+      ON CONFLICT (singleton) DO UPDATE SET version = excluded.version`, [version])
+  : db.query('DELETE FROM gugu_install.client_version')

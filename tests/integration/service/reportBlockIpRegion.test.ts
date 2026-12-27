@@ -1,4 +1,4 @@
-// 20261226179400_report_block_ip_region: blocking, reporting and IP region. Authenticated role with real JWT claims;
+// 20261226179510_report_block_ip_region: blocking, reporting and IP region. Authenticated role with real JWT claims;
 // every case rolls back.
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -316,7 +316,7 @@ describe('IP region', () => {
 })
 
 describe('rollback', () => {
-  const RELEASE = '20261226179400_report_block_ip_region'
+  const RELEASE = '20261226179510_report_block_ip_region'
   const shape = async () => (await database.query<{ d: string }>(`SELECT string_agg(pg_get_functiondef(f::regprocedure) || coalesce((SELECT proacl::text FROM pg_proc WHERE oid = f::regprocedure), '-'), '' ORDER BY f) AS d FROM unnest(ARRAY[
     'chat.whisper_visible_to(boolean,text,text[],text)','chat.message_visible_at(timestamptz,timestamptz,boolean,text,text[],text)',
     'chat_private.require_human_friendship(text,text)','chat.message_wakes_agent(text,text,text,text,text,boolean,boolean,text[],boolean,text,text)',

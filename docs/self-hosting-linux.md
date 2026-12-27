@@ -308,7 +308,7 @@ Setup downloads only what the machine does not have. An image that is already in
 
 ### Install without internet access
 
-A package holds both sources, the Supabase template, every image, the functions' npm packages, Node and pnpm. To make one, install a test server from the same sources on a machine with internet access and the same processor type, then:
+A package holds both sources, the Supabase template, every image, the functions' npm packages, Node and pnpm. It also names the client release that was the latest when it was made, read from `https://download.gugu.nextmind.space` (or `GUGU_DOWNLOAD_BASE_URL`): desktop and Android clients of a server set up from it update no further, so none gets ahead of the server, and they move on at their next update check after an upgrade. A server set up from a checkout holds no client back. To make a package, install a test server from the same sources on a machine with internet access and the same processor type, then:
 
 ```sh
 pnpm run package:linux --template ../supabase-source/docker --stack-dir ../gugu-stack --to /path/to/packages

@@ -20,9 +20,10 @@ function containerdImages(config = '/etc/containerd/config.toml') {
 export function offlinePackage(root) {
   const at = path.join(root, '..'), manifest = path.join(at, 'gugu-package.json')
   if (!existsSync(manifest)) return null
-  const { images, commits } = JSON.parse(readFileSync(manifest, 'utf8'))
+  const { images, commits, clientVersion } = JSON.parse(readFileSync(manifest, 'utf8'))
   return {
     commit: commits.backend,
+    clientVersion,
     /** The images, into the local Docker engine, if one of those needed is missing. */
     async load(docker, needed = images) {
       const here = new Set((await docker('image', 'ls', '--format', '{{.Repository}}:{{.Tag}}')).split('\n'))

@@ -1,4 +1,4 @@
--- Rollback of 20261226179400_report_block_ip_region.sql: blocked people are seen and reach the blocker again, and reports and IP regions
+-- Rollback of 20261226179510_report_block_ip_region.sql: blocked people are seen and reach the blocker again, and reports and IP regions
 -- are gone. The reports and the loaded IP ranges are deleted with their tables; export them first if they are wanted.
 -- The blocked rows of chat.contacts stay. Clients of this release need it installed.
 BEGIN;
@@ -6,9 +6,9 @@ SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261226179400_report_block_ip_region')
-       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261226179400_report_block_ip_region') THEN
-        RAISE EXCEPTION '20261226179400_report_block_ip_region rollback requires its release and no later release';
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261226179510_report_block_ip_region')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261226179510_report_block_ip_region') THEN
+        RAISE EXCEPTION '20261226179510_report_block_ip_region rollback requires its release and no later release';
     END IF;
 END $order$;
 
@@ -139,5 +139,5 @@ END $policy$;
 DROP FUNCTION chat.whisper_admits(boolean, text, text[], text);
 DROP FUNCTION chat_private.caller_blocked_senders();
 
-DELETE FROM gugu_install.releases WHERE version = '20261226179400_report_block_ip_region';
+DELETE FROM gugu_install.releases WHERE version = '20261226179510_report_block_ip_region';
 COMMIT;
