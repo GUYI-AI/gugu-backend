@@ -49,7 +49,9 @@ it('rolls back to the answer of the release before it, and installs again', asyn
   const { max_client_version: _, ...before } = await told()
   await rewindLaterReleases(db, { through: 'rollback-client-version.sql' })
   const at = releases.findIndex(entry => entry.version === '20261226179300_client_version')
-  expect(await told()).toEqual({ ...before, release: releases[at - 1]!.version.slice(0, 14) })
+  const previous = { ...before, release: releases[at - 1]!.version.slice(0, 14) }
+  expect(await told()).toEqual(previous)
+  // The release's own SQL; the installer records the release itself.
   await db.query(releases[at]!.sql)
-  expect(await told()).toEqual({ ...before, max_client_version: null })
+  expect(await told()).toEqual({ ...previous, max_client_version: null })
 })
