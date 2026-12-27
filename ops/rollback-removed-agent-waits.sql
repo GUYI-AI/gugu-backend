@@ -14,7 +14,7 @@ END $order$;
 DO $edit$
 DECLARE def text := pg_get_functiondef('identity.archive_user(text,boolean)'::regprocedure);
     added constant text := $body$
-    DELETE FROM chat.message_agent_waits a WHERE a.agent_user_id = target.id;$body$;
+    PERFORM chat_private.drop_agent_waits(target.id, NULL);$body$;
 BEGIN
     IF length(def) - length(replace(def, added, '')) <> length(added) THEN
         RAISE EXCEPTION 'Unexpected archive_user definition';
@@ -25,8 +25,9 @@ GRANT EXECUTE ON FUNCTION identity.archive_user(text, boolean) TO authenticated;
 
 DO $edit$
 DECLARE def text := pg_get_functiondef('chat.publish_member_change()'::regprocedure);
-    added constant text := $body$    DELETE FROM chat.message_agent_waits a USING chat.messages x
-             WHERE a.agent_user_id = m.user_id AND x.id = a.message_id AND x.chat_id = m.chat_id;
+    added constant text := $body$    IF v_human IS NOT TRUE THEN
+            PERFORM chat_private.drop_agent_waits(m.user_id, m.chat_id);
+        END IF;
     $body$;
 BEGIN
     IF length(def) - length(replace(def, added, '')) <> length(added) THEN
@@ -51,6 +52,8 @@ RETURNS void LANGUAGE sql SET search_path = '' AS $function$
                         WHERE b.message_id = m.id AND b.agent_user_id = w.agent_user_id)
     ON CONFLICT DO NOTHING
 $function$;
+
+DROP FUNCTION chat_private.drop_agent_waits(text, text);
 
 DELETE FROM gugu_install.releases WHERE version = '20261226180700_removed_agent_waits';
 COMMIT;
