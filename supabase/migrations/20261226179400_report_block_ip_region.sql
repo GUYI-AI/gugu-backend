@@ -222,7 +222,8 @@ DECLARE
     blocker text := CASE WHEN TG_OP = 'DELETE' THEN OLD.owner_user_id ELSE NEW.owner_user_id END;
     other text := CASE WHEN TG_OP = 'DELETE' THEN OLD.contact_user_id ELSE NEW.contact_user_id END;
     theirs text[];
-    room record;
+    rooms text[];
+    room text;
 BEGIN
     IF (TG_OP <> 'INSERT' AND OLD.state = 'blocked') IS NOT DISTINCT FROM (TG_OP <> 'DELETE' AND NEW.state = 'blocked') THEN
         RETURN NULL;
@@ -230,18 +231,17 @@ BEGIN
     PERFORM set_config('gugu.blocked_senders', '', true);
     SELECT array_agg(u.id) INTO theirs FROM identity.users u
      WHERE u.id = other OR (u.type = 'agent' AND u.owner_user_id = other);
-    FOR room IN
-        SELECT c.id FROM chat.chats c
-         WHERE EXISTS (SELECT 1 FROM chat.active_members m WHERE m.chat_id = COALESCE(c.source_chat_id, c.id) AND m.user_id = blocker)
-           AND EXISTS (SELECT 1 FROM chat.active_members m WHERE m.chat_id = COALESCE(c.source_chat_id, c.id) AND m.user_id = ANY (theirs))
-         ORDER BY c.id
-    LOOP
-        PERFORM chat.bump_view_v(room.id, blocker);
-        PERFORM chat.note_chat_event(room.id, 'mine|' || room.id || '|' || blocker);
+    SELECT COALESCE(array_agg(c.id ORDER BY c.id), '{}') INTO rooms FROM chat.chats c
+     WHERE EXISTS (SELECT 1 FROM chat.active_members m WHERE m.chat_id = COALESCE(c.source_chat_id, c.id) AND m.user_id = blocker)
+       AND EXISTS (SELECT 1 FROM chat.active_members m WHERE m.chat_id = COALESCE(c.source_chat_id, c.id) AND m.user_id = ANY (theirs));
+    PERFORM chat.lock_lines(rooms); -- @@@line-first: the lines before any row a message insert also writes
+    FOREACH room IN ARRAY rooms LOOP
+        PERFORM chat.bump_view_v(room, blocker);
+        PERFORM chat.note_chat_event(room, 'mine|' || room || '|' || blocker);
         -- What already calls the blocker from that sender stops counting.
         IF TG_OP <> 'DELETE' AND NEW.state = 'blocked' THEN
             DELETE FROM chat.message_calls mc USING chat.messages m
-             WHERE mc.chat_id = room.id AND mc.user_id = blocker AND m.id = mc.message_id AND m.sender_user_id = ANY (theirs);
+             WHERE mc.chat_id = room AND mc.user_id = blocker AND m.id = mc.message_id AND m.sender_user_id = ANY (theirs);
         END IF;
     END LOOP;
     -- How things stand between the two changed: their other devices read the block list again.
@@ -391,6 +391,7 @@ BEGIN
     IF NOT FOUND OR r.handled_at IS NOT NULL THEN RAISE EXCEPTION 'report_not_open' USING ERRCODE = '22023'; END IF;
     IF p_outcome = 'removed' THEN
         IF r.message_id IS NULL THEN RAISE EXCEPTION 'report_has_no_message' USING ERRCODE = '22023'; END IF;
+        PERFORM chat.lock_lines(ARRAY[r.chat_id]); -- @@@line-first: the line before the message row
         UPDATE chat.messages SET deleted_at = now() WHERE id = r.message_id AND deleted_at IS NULL;
     END IF;
     UPDATE chat.reports o SET handled_at = now(), handled_by = p_actor, outcome = p_outcome
