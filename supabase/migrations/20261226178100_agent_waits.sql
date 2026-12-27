@@ -12,9 +12,10 @@
 -- other than an undelivered agent.deliver only evaluate a WHEN clause, and a person's read position nothing; an agent's
 -- read position, read receipt and failure notice add one index probe.
 --
--- Locks: the table is filled before anything that writers or sign-ins wait for is locked. The last block takes those
--- locks: none is waited for longer than 10 ms, a refusal lets all of them go and tries again, and after one second the
--- release fails with 55P03 and changes nothing: run the installer again.
+-- Locks: the release itself takes nothing that writers or sign-ins wait for until the table is filled; an installer that
+-- locks the policy tables when the transaction starts holds the sign-in tables for the whole release, backfill included.
+-- The last block takes the release's own such locks: none is waited for longer than 10 ms, a refusal lets all of them go
+-- and tries again, and after one second the release fails with 55P03 and changes nothing: run the installer again.
 -- Rollback in ops/rollback-agent-waits.sql.
 SET LOCAL lock_timeout = '5s';
 
