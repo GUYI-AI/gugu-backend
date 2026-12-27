@@ -21,11 +21,11 @@ afterEach(async () => { await db.query('ROLLBACK') })
 const state = async () => (await db.query(`SELECT
   pg_get_functiondef('chat.message_row(text)'::regprocedure) LIKE '%waiting_agents%' AS "inRow",
   to_regclass('chat.message_agent_waits') IS NOT NULL AS "table",
-  (SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('agent_deliver_records_wait','message_deliveries_clear_agent_wait','messages_clear_agent_waits')) AS triggers,
-  (SELECT count(*)::int FROM pg_proc WHERE proname IN ('record_agent_wait','record_wait_of_undelivered_command','clear_agent_wait_on_read','clear_agent_waits_on_notice','clear_agent_waits')) AS functions`)).rows[0]
+  (SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('agent_deliver_records_wait','message_deliveries_clear_agent_wait','chat_members_clear_agent_waits','messages_clear_agent_waits')) AS triggers,
+  (SELECT count(*)::int FROM pg_proc WHERE proname IN ('record_agent_wait','record_wait_of_undelivered_command','clear_agent_wait_on_receipt','clear_agent_waits_on_read_position','clear_agent_waits_on_notice','clear_agent_waits')) AS functions`)).rows[0]
 
 it('rolls back to the row as it was; installing records the messages still waiting', async () => {
-  expect(await state()).toEqual({ inRow: true, table: true, triggers: 3, functions: 5 })
+  expect(await state()).toEqual({ inRow: true, table: true, triggers: 4, functions: 6 })
   await rewindLaterReleases(db, { through: 'rollback-agent-waits.sql' })
   expect(await state()).toEqual({ inRow: false, table: false, triggers: 0, functions: 0 })
 

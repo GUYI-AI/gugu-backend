@@ -4,19 +4,24 @@
 -- Recorded from what hosts already write: an agent.deliver command that ends in `error` with result.reason 'undelivered'.
 -- A whisper is not recorded, as hosts do not say it in the chat either.
 -- Cleared when the agent is known to be held or to have the message:
---   * its read receipt of the message;
+--   * its read receipt of the message, or its read position passing it;
 --   * a turn-failure notice it posts in the chat that is not 'undelivered' (a host that holds it wrote that);
 --   * identity.clear_agent_waits, for a host that holds it and keeps the messages for later.
 --
--- Cost where there is nothing to record or clear: a person's read receipt and an ordinary message only evaluate a WHEN
--- clause; an agent's read receipt and an agent's failure notice add one index probe; a settled command other than an
--- undelivered agent.deliver only evaluates a WHEN clause.
+-- Cost where there is nothing to record or clear: an ordinary message, a person's read receipt and a settled command
+-- other than an undelivered agent.deliver only evaluate a WHEN clause; an advancing read position, an agent's read
+-- receipt and an agent's failure notice add one index probe.
+--
+-- Locks: the table is filled before anything that writers or sign-ins wait for is locked. The last block takes those
+-- locks: none is waited for longer than 10 ms, a refusal lets all of them go and tries again, and after one second the
+-- release fails with 55P03 and changes nothing: run the installer again.
 -- Rollback in ops/rollback-agent-waits.sql.
 SET LOCAL lock_timeout = '5s';
 
+-- Its foreign keys come at the end: each locks the table it points at against writes.
 CREATE TABLE chat.message_agent_waits (
-    message_id text NOT NULL REFERENCES chat.messages(id) ON DELETE CASCADE,
-    agent_user_id text NOT NULL REFERENCES identity.users(id) ON DELETE CASCADE,
+    message_id text NOT NULL,
+    agent_user_id text NOT NULL,
     PRIMARY KEY (message_id, agent_user_id)
 );
 CREATE INDEX message_agent_waits_agent ON chat.message_agent_waits (agent_user_id, message_id);
@@ -60,11 +65,19 @@ BEGIN
     RETURN NULL;
 END $function$;
 
-CREATE FUNCTION chat_private.clear_agent_wait_on_read()
+CREATE FUNCTION chat_private.clear_agent_wait_on_receipt()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
 BEGIN
     DELETE FROM chat.message_agent_waits
      WHERE message_id = NEW.message_id AND agent_user_id = substr(NEW.device_id, length('gugu-agent:') + 1);
+    RETURN NULL;
+END $function$;
+
+CREATE FUNCTION chat_private.clear_agent_waits_on_read_position()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
+BEGIN
+    DELETE FROM chat.message_agent_waits w USING chat.messages m
+     WHERE w.agent_user_id = NEW.user_id AND m.id = w.message_id AND m.chat_id = NEW.chat_id AND m.seq <= NEW.last_read_seq;
     RETURN NULL;
 END $function$;
 
@@ -76,29 +89,9 @@ BEGIN
     RETURN NULL;
 END $function$;
 
-REVOKE ALL ON FUNCTION chat_private.record_wait_of_undelivered_command(), chat_private.clear_agent_wait_on_read(),
-    chat_private.clear_agent_waits_on_notice() FROM PUBLIC, anon, authenticated, service_role;
-
-CREATE TRIGGER agent_deliver_records_wait AFTER UPDATE OF status ON identity.gugu_device_commands
-    FOR EACH ROW WHEN (NEW.type = 'agent.deliver' AND NEW.status = 'error' AND NEW.result->>'reason' = 'undelivered')
-    EXECUTE FUNCTION chat_private.record_wait_of_undelivered_command();
-CREATE TRIGGER message_deliveries_clear_agent_wait AFTER INSERT OR UPDATE ON chat.message_deliveries
-    FOR EACH ROW WHEN (NEW.status = 'read' AND starts_with(NEW.device_id, 'gugu-agent:'))
-    EXECUTE FUNCTION chat_private.clear_agent_wait_on_read();
-CREATE TRIGGER messages_clear_agent_waits AFTER INSERT ON chat.messages
-    FOR EACH ROW WHEN (NEW.content_type = 'system' AND NEW.client_message_id LIKE 'turn-failure:%'
-                       AND NEW.client_message_id NOT LIKE '%:undelivered')
-    EXECUTE FUNCTION chat_private.clear_agent_waits_on_notice();
-
--- A wait that appears or goes is a change of its message, as a delivery block is.
-CREATE CONSTRAINT TRIGGER message_agent_waits_ev_added AFTER INSERT ON chat.message_agent_waits
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION chat.touch_message_on_commit();
-CREATE TRIGGER message_agent_waits_ev_added_noted AFTER INSERT ON chat.message_agent_waits
-    FOR EACH ROW EXECUTE FUNCTION chat.note_message_change();
-CREATE CONSTRAINT TRIGGER message_agent_waits_ev_removed AFTER DELETE ON chat.message_agent_waits
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION chat.touch_message_on_commit();
-CREATE TRIGGER message_agent_waits_ev_removed_noted AFTER DELETE ON chat.message_agent_waits
-    FOR EACH ROW EXECUTE FUNCTION chat.note_message_change();
+REVOKE ALL ON FUNCTION chat_private.record_wait_of_undelivered_command(), chat_private.clear_agent_wait_on_receipt(),
+    chat_private.clear_agent_waits_on_read_position(), chat_private.clear_agent_waits_on_notice()
+    FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION identity.clear_agent_waits(p_agent_user_id text, p_chat_id text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
@@ -130,6 +123,48 @@ BEGIN
         $body$ || marker);
 END $row$;
 
--- Last: on Supabase a policy statement locks the sign-in tables until the transaction ends.
-CREATE POLICY message_agent_waits_visible ON chat.message_agent_waits FOR SELECT TO authenticated
-    USING (EXISTS (SELECT 1 FROM chat.messages m WHERE m.id = message_agent_waits.message_id));
+-- @@@all-or-nothing-locks - message writes and sign-ins take these tables in other orders, so never queue for them. The
+-- policy statement comes last: on Supabase it locks every table of Auth, Storage and Realtime until the commit.
+DO $locks$
+DECLARE give_up timestamptz := pg_catalog.clock_timestamp() + interval '1 second';
+BEGIN
+    LOOP
+        BEGIN
+            SET LOCAL lock_timeout = '10ms';
+            ALTER TABLE chat.message_agent_waits
+                ADD FOREIGN KEY (message_id) REFERENCES chat.messages(id) ON DELETE CASCADE,
+                ADD FOREIGN KEY (agent_user_id) REFERENCES identity.users(id) ON DELETE CASCADE;
+
+            CREATE TRIGGER agent_deliver_records_wait AFTER UPDATE OF status ON identity.gugu_device_commands
+                FOR EACH ROW WHEN (NEW.type = 'agent.deliver' AND NEW.status = 'error' AND NEW.result->>'reason' = 'undelivered')
+                EXECUTE FUNCTION chat_private.record_wait_of_undelivered_command();
+            CREATE TRIGGER message_deliveries_clear_agent_wait AFTER INSERT OR UPDATE ON chat.message_deliveries
+                FOR EACH ROW WHEN (NEW.status = 'read' AND starts_with(NEW.device_id, 'gugu-agent:'))
+                EXECUTE FUNCTION chat_private.clear_agent_wait_on_receipt();
+            CREATE TRIGGER chat_members_clear_agent_waits AFTER UPDATE OF last_read_seq ON chat.chat_members
+                FOR EACH ROW WHEN (NEW.last_read_seq > OLD.last_read_seq)
+                EXECUTE FUNCTION chat_private.clear_agent_waits_on_read_position();
+            CREATE TRIGGER messages_clear_agent_waits AFTER INSERT ON chat.messages
+                FOR EACH ROW WHEN (NEW.content_type = 'system' AND NEW.client_message_id LIKE 'turn-failure:%'
+                                   AND NEW.client_message_id NOT LIKE '%:undelivered')
+                EXECUTE FUNCTION chat_private.clear_agent_waits_on_notice();
+
+            -- A wait that appears or goes is a change of its message, as a delivery block is.
+            CREATE CONSTRAINT TRIGGER message_agent_waits_ev_added AFTER INSERT ON chat.message_agent_waits
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION chat.touch_message_on_commit();
+            CREATE TRIGGER message_agent_waits_ev_added_noted AFTER INSERT ON chat.message_agent_waits
+                FOR EACH ROW EXECUTE FUNCTION chat.note_message_change();
+            CREATE CONSTRAINT TRIGGER message_agent_waits_ev_removed AFTER DELETE ON chat.message_agent_waits
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION chat.touch_message_on_commit();
+            CREATE TRIGGER message_agent_waits_ev_removed_noted AFTER DELETE ON chat.message_agent_waits
+                FOR EACH ROW EXECUTE FUNCTION chat.note_message_change();
+
+            CREATE POLICY message_agent_waits_visible ON chat.message_agent_waits FOR SELECT TO authenticated
+                USING (EXISTS (SELECT 1 FROM chat.messages m WHERE m.id = message_agent_waits.message_id));
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF pg_catalog.clock_timestamp() >= give_up THEN RAISE; END IF;
+        END;
+        PERFORM pg_catalog.pg_sleep(0.03);
+    END LOOP;
+END $locks$;

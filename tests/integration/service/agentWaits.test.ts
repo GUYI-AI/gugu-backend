@@ -70,6 +70,17 @@ describe('waits cleared once the agent is held or has the message', () => {
     expect(await w.ev(second)).toBeGreaterThan(before)
   })
 
+  it('goes when the agent\'s read position passes it without a receipt, up to that position only', async () => {
+    const w = await waitsWorld(db)
+    const first = await w.send(), second = await w.send(), there = await w.send({ chat: w.otherGroup })
+    for (const id of [first, second, there]) await w.settle(id)
+    const seq = Number((await db.query('SELECT seq FROM chat.messages WHERE id=$1', [first])).rows[0].seq)
+    await w.run(w.peer, 'SELECT * FROM chat.mark_read($1,$2)', [w.group, seq + 1])
+    expect(await w.waits()).toHaveLength(3)
+    await w.run(w.owner, 'SELECT * FROM chat.mark_read($1,$2,$3)', [w.group, seq, w.agent])
+    expect(await w.waits()).toEqual([[second, w.agent], [there, w.agent]].sort())
+  })
+
   it('goes, in that conversation only, with a notice from the agent that is not "undelivered"', async () => {
     const w = await waitsWorld(db)
     const here = await w.send(), there = await w.send({ chat: w.otherGroup })
