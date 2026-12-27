@@ -58,6 +58,7 @@ export const later = [
   '20261226178400_group_topic_webhooks',
   '20261226178900_webhook_rows_first',
   '20261226179300_client_version',
+  '20261226179500_sign_in_by_phone',
   '20261226179510_report_block_ip_region']
 
 export function rollbackFile(name) {
