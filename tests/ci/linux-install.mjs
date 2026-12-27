@@ -475,6 +475,10 @@ try {
   writeFileSync(envFile, readFileSync(envFile, 'utf8').replace('$GUGU_TEST_UNSET', ''))
   await reconnects()
   await withExtension()
+} catch (error) {
+  // The sign-out below needs a running server: when it cannot, say what failed first.
+  console.error('The check that failed first:', error)
+  throw error
 } finally {
   for (const user of accounts) check(!(await user.client.auth.signOut({scope:'global'})).error, 'Sign out failed')
 }
