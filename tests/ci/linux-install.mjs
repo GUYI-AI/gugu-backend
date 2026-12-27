@@ -436,6 +436,18 @@ try {
     assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "collab_files"]')
     assert.equal(sql("SET gugu.test_extension = 'another_extension'; SELECT public.capabilities()->>'capabilities'"), '["another_extension", "collab_files"]')
   }
+  // Half an OSS configuration is refused by name, and a complete one cannot take over a server that holds files.
+  const local = readFileSync(envFile, 'utf8')
+  const override = () => readFileSync(path.join(stack, 'docker-compose.gugu.yml'), 'utf8')
+  const before = override()
+  appendFileSync(envFile, '\nOSS_BUCKET=files\n')
+  stops([], /Missing or invalid: OSS_REGION, OSS_ENDPOINT_INTERNAL[\s\S]*CDN_AUTH_TTL_SECONDS/)
+  appendFileSync(envFile, ['OSS_REGION', 'OSS_ENDPOINT_INTERNAL', 'OSS_ENDPOINT_PUBLIC', 'OSS_ACCESS_KEY_ID', 'OSS_ACCESS_KEY_SECRET',
+    'CDN_DOMAIN', 'CDN_AUTH_KEY_PRIMARY'].map(name => name + '=example\n').join('') + 'CDN_AUTH_TTL_SECONDS=1800\n')
+  stops([], /already keeps files in its own storage/)
+  assert.equal(override(), before, 'A refusal changes nothing')
+  writeFileSync(envFile, local)
+  await verify(accounts[1])
   writeFileSync(envFile, readFileSync(envFile, 'utf8').replace('$GUGU_TEST_UNSET', ''))
   await reconnects()
   await withExtension()

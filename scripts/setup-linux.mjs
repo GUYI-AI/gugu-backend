@@ -1,5 +1,6 @@
 // Run from a backend checkout, with a dedicated directory for the Supabase Docker stack.
 import { execFileSync, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -13,6 +14,7 @@ import { backupMissing, loadExtension } from './setup-extension.mjs'
 import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
+import { attachmentStorageConfig, OSS_ENV, StorageConfigError } from '../supabase/functions/_shared/attachment-storage-config.ts'
 import { apiSchemas, checkClientDir, codeLine, configureAttachments, exposeSchemas, printConnection, schemaPlaceholder, writeClientConfig } from './setup-common.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -109,6 +111,17 @@ if (!existsSync(envFile)) {
 if (!lstatSync(envFile).isFile()) throw new Error('Expected a regular stack .env file')
 chmodSync(envFile, 0o600)
 const settings = validateSettings(read(envFile))
+// Attachments on OSS and CDN: every setting the functions read, or none. They refuse every request of half a configuration.
+function storesOnOss() {
+  try {
+    return attachmentStorageConfig(name => settings[name]).kind === 'oss'
+  } catch (error) {
+    if (!(error instanceof StorageConfigError)) throw error
+    throw new Error('No service was changed. The stack .env needs every OSS and CDN setting, or none of them. Missing or invalid: ' +
+      error.missing.join(', ') + '. See "Keep files on OSS and CDN" in docs/self-hosting-linux.md.')
+  }
+}
+const oss = storesOnOss()
 const inbox = settings.SMTP_HOST === 'gugu-inbox'
 const schemas = [...(settings.PGRST_DB_SCHEMAS || 'public,graphql_public').split(',').map(s => s.trim()).filter(Boolean), ...apiSchemas]
 // The upgrade test also bootstraps historical releases that predate the file service API.
@@ -159,6 +172,16 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
       throw new Error(`This ${what} cannot upgrade this server. Nothing was changed and no service was stopped.\n  Reason: ${error.message}\n` +
         `Running it again gives the same answer. Use a ${what} made for this server's version or a newer one. If someone gave it to you, ask them.`)
     } finally { await db.end() }
+    // A file's row says 'oss' whichever store holds its bytes, so changing the store under existing files would lose them.
+    const inStorage = "SELECT FROM storage.objects o WHERE o.bucket_id = 'attachments' AND o.name = b.object_name"
+    const ossFile = found => says(`SELECT EXISTS (SELECT FROM chat.file_blobs b WHERE b.bucket_id = 'oss' AND b.state = 'live' AND ${found} (${inStorage}))`)
+    if (oss && ossFile('EXISTS')) {
+      throw new Error('This server already keeps files in its own storage, and setup does not move them to OSS. Nothing was changed. ' +
+        'Remove the OSS and CDN settings from the stack .env to keep them readable.')
+    }
+    if (!oss && /^\s+OSS_BUCKET: /m.test(read(composeFile)) && ossFile('NOT EXISTS')) {
+      throw new Error('This server keeps files on OSS, and they cannot be read without it. Nothing was changed. Restore the OSS and CDN settings in the stack .env.')
+    }
     const missing = extension && says('SELECT EXISTS (SELECT 1 FROM auth.users)') && backupMissing(stack)
     if (missing) {
       throw new Error(missing + ' Nothing was changed. Back up first, then run setup again:\n  pnpm run backup:linux --stack-dir ' + stack + ' --to <directory outside the stack>')
@@ -172,7 +195,19 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
     } finally { await own.db.end() }
   }
 }
-const files = documents ? prepareFiles(stack, source, extension?.pages.routes) : ''
+// The file service reads an OSS upload to check it, for the functions alone.
+if (oss && !settings.GUGU_FILES_INSPECT_SECRET) {
+  settings.GUGU_FILES_INSPECT_SECRET = randomBytes(32).toString('hex')
+  appendFileSync(envFile, '\nGUGU_FILES_INSPECT_SECRET=' + settings.GUGU_FILES_INSPECT_SECRET + '\n')
+}
+const functionsEnvironment = {
+  GUGU_PUBLIC_SUPABASE_URL: '${SUPABASE_PUBLIC_URL}',
+  ...oss && Object.fromEntries([...OSS_ENV, 'ATTACHMENTS_OBJECT_PREFIX'].map(name => [name, `\${${name}:-}`])),
+  ...oss && { GUGU_FILES_INSPECT_URL: 'http://gugu-files:18321', GUGU_FILES_INSPECT_SECRET: '${GUGU_FILES_INSPECT_SECRET}' },
+  ...documents && { GUGU_FILES_URL: 'http://gugu-files:18320' },
+  ...extension?.environment(settings),
+}
+const files = documents ? prepareFiles(stack, source, { pages: extension?.pages.routes, inspect: oss }) : ''
 // On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
 // As long as Compose waits; a container that exits still ends the wait at once.
 const overrides = `x-patient: &patient
@@ -232,8 +267,7 @@ ${files}
     container_name: !reset null
     healthcheck: *patient
     environment:
-      GUGU_PUBLIC_SUPABASE_URL: "\${SUPABASE_PUBLIC_URL}"
-` + Object.entries(extension?.environment(settings) ?? {}).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (documents ? '      GUGU_FILES_URL: http://gugu-files:18320\n' : '') + (inbox ? `  gugu-inbox:
+` + Object.entries(functionsEnvironment).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (inbox ? `  gugu-inbox:
     image: ${inboxImage}
     restart: unless-stopped
     ports: ["127.0.0.1:\${GUGU_INBOX_PORT:-8025}:8025"]
@@ -353,7 +387,7 @@ try {
   }
   if (documents) {
     console.log('Configuring the document service.')
-    await configureFiles(db, stack, functions.SUPABASE_JWKS)
+    await configureFiles(db, stack, functions.SUPABASE_JWKS, functions.GUGU_FILES_INSPECT_SECRET)
     // Bring the service up first. A failed build or health check must not advertise a live editor.
     const { image } = services['gugu-files']
     const built = run('docker', ['image', 'ls', '-q', image]).trim()

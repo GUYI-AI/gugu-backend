@@ -88,7 +88,7 @@ export function filesImage(source) {
   return 'gugu-files:' + hash.digest('hex').slice(0, 16)
 }
 
-export function prepareFiles(stack, source, pages) {
+export function prepareFiles(stack, source, { pages, inspect } = {}) {
   const envoy = path.join(stack, 'volumes/api/envoy')
   const config = path.join(stack, directory)
   if (!existsSync(config)) mkdirSync(config)
@@ -107,12 +107,14 @@ export function prepareFiles(stack, source, pages) {
     build: { context: source.replaceAll('$', '$$$$'), dockerfile: 'services/files/Dockerfile' },
     restart: 'unless-stopped',
     user: process.getuid() === 0 ? '1000:1000' : process.getuid() + ':' + process.getgid(),
-    environment: { FILES_HOST: '0.0.0.0', FILES_DB_URL_FILE: '/run/files/db-url', FILES_JWKS_FILE: '/run/files/jwks' },
-    volumes: ['db-url', 'jwks'].map(name => `./${directory}/private/${name}:/run/files/${name}:ro`),
+    environment: { FILES_HOST: '0.0.0.0', FILES_DB_URL_FILE: '/run/files/db-url', FILES_JWKS_FILE: '/run/files/jwks',
+      // The internal port stays off the gateway; with inspection the functions reach it over the Compose network.
+      ...inspect && { FILES_ADMIN_HOST: '0.0.0.0', FILES_INSPECT_SECRET_FILE: '/run/files/inspect-secret' } },
+    volumes: ['db-url', 'jwks', ...inspect ? ['inspect-secret'] : []].map(name => `./${directory}/private/${name}:/run/files/${name}:ro`),
   }).trimEnd().split('\n').map(line => '    ' + line).join('\n')
 }
 
-export async function configureFiles(db, stack, keys) {
+export async function configureFiles(db, stack, keys, inspectSecret) {
   if (!keys || !JSON.parse(keys)?.keys?.length) throw Error('The document service needs the Edge key set')
   const dir = ensurePrivateDir(stack)
   const url = path.join(dir, 'db-url')
@@ -152,6 +154,7 @@ export async function configureFiles(db, stack, keys) {
     renameSync(pending, url)
   }
   privateFile(path.join(dir, 'jwks'), keys, 0o400)
+  if (inspectSecret) privateFile(path.join(dir, 'inspect-secret'), inspectSecret, 0o400)
 }
 
 // Clients open the document service once public.capabilities() names it.

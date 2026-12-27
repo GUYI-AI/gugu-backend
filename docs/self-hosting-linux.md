@@ -207,6 +207,63 @@ Setup creates a limited login called `gugu_files_app` under the existing `gugu_f
 
 Check `docker compose ps gugu-files` and confirm that `capabilities()` includes `collab_files`. An anonymous WebSocket request to `/files` should return 401. A regular HTTP authorization header alone does not establish a document session. To check editing, open the same Markdown file from two signed-in clients, type on both and reopen it. For a custom setup, see [document service configuration](files-service.md). Supabase Cloud setup does not install a Docker service.
 
+## Keep files on OSS and CDN
+
+By default attached files stay on the server's disk. The server can keep them in an [Alibaba Cloud OSS](https://www.alibabacloud.com/help/en/oss/) bucket instead and serve downloads through Alibaba Cloud CDN. Decide before the first file is sent: setup does not move files between the two, and it refuses a change that would leave files unreadable.
+
+Prepare these with your provider first. Setup cannot create or check them.
+
+- **Bucket:** private, and versioning never turned on. Uploads are refused if it was ever enabled.
+- **CORS rule on the bucket, and the same response headers on the CDN domain:** origin `*`; methods `GET`, `HEAD`, `PUT`, `POST`; any request header; expose `Content-Length`, `Content-Range`, `Accept-Ranges`. Apps upload to the bucket and download from the CDN directly.
+- **Lifecycle rules:** under `staging/`, delete objects and abort incomplete multipart uploads after one day. Under `u/`, only abort incomplete multipart uploads. Never expire objects under `u/`: they are the files. With `ATTACHMENTS_OBJECT_PREFIX`, put the prefix in front of both.
+- **CDN domain:** HTTPS with a public certificate, the private bucket as its origin, and URL authentication type A. Note the validity period you set there.
+- **Access key:** a RAM user limited to this bucket and domain, allowed `oss:PutObject`, `oss:GetObject`, `oss:DeleteObject`, `oss:ListParts`, `oss:AbortMultipartUpload`, `oss:GetBucketVersioning` and `cdn:RefreshObjectCaches`.
+
+Then add all nine settings to the stack's `.env`:
+
+| Key | Value |
+|---|---|
+| `OSS_REGION` | Region ID without the `oss-` prefix, such as `cn-hangzhou` |
+| `OSS_BUCKET` | Bucket name |
+| `OSS_ENDPOINT_PUBLIC` | Endpoint the apps upload to, host name only, such as `oss-cn-hangzhou.aliyuncs.com` |
+| `OSS_ENDPOINT_INTERNAL` | Endpoint the server reads from: the `-internal` one on a cloud server in the bucket's region, otherwise the public one |
+| `OSS_ACCESS_KEY_ID`, `OSS_ACCESS_KEY_SECRET` | The access key |
+| `CDN_DOMAIN` | CDN domain, host name only |
+| `CDN_AUTH_KEY_PRIMARY` | Primary key of the type A authentication |
+| `CDN_AUTH_TTL_SECONDS` | The validity period set on the CDN, such as `1800` |
+
+`ATTACHMENTS_OBJECT_PREFIX` is optional: a directory in the bucket for this server, such as `gugu`, for a bucket that several environments share.
+
+Rerun the installation command. With all nine set, the functions use OSS, and setup connects them to the file service, which reads each upload to check it. Setup generates the key between them, `GUGU_FILES_INSPECT_SECRET`, in `.env`. With some but not all set, setup names the missing ones and stops. The server needs outbound HTTPS to both OSS endpoints.
+
+Setup does not contact OSS or the CDN. After it, send a file from one account, download it from another, and check the object in the bucket. The [transfer limits](#transfer-limits) apply to OSS too.
+
+Keep the settings for as long as the server holds files. A new access key or CDN key takes effect after you change `.env` and rerun setup.
+
+## Transfer limits
+
+A new server starts with 25 MiB per file, 1 GiB of storage and 4 GiB of downloads per month, for the whole server as well as for each account and group. Raise them to what your disk or bucket and your traffic allow. This sets 200 MiB per file, 500 GiB of storage and 1 TiB of downloads; an account or group can then use as much as the whole server. From the stack directory:
+
+```sh
+docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+update chat.file_transfer_limits set updated_at = now(), settings = settings || jsonb_build_object(
+  'file_max_bytes',         200 * 1024::bigint ^ 2,
+  'storage_global_bytes',   500 * 1024::bigint ^ 3,
+  'storage_account_bytes',  500 * 1024::bigint ^ 3,
+  'storage_group_bytes',    500 * 1024::bigint ^ 3,
+  'download_global_bytes',  1024 * 1024::bigint ^ 3,
+  'download_account_bytes', 1024 * 1024::bigint ^ 3,
+  'download_group_bytes',   1024 * 1024::bigint ^ 3
+)
+where scope = 'global' and scope_id = '*'
+returning jsonb_pretty(settings);
+SQL
+```
+
+The change applies to the next request, and rerunning setup keeps it. [File transfer budgets](file-transfer-budgets.md#deployment-settings) describes each key and the rows that limit one account or group.
+
+With files on the server's disk, leave the `file_max_bytes` line out. The `attachments` bucket holds a single file to 25 MiB, and with a higher `file_max_bytes` a larger upload is refused as `not_configured`. The Edge worker hashes these files too, so [read about larger files](self-hosting.md) before raising the bucket's limit.
+
 ## Back up
 
 From the backend checkout:
@@ -216,6 +273,8 @@ pnpm run backup:linux --stack-dir ../gugu-stack --to /path/to/backups
 ```
 
 The command stops the services, writes one archive and starts them again. It goes on if your connection drops, and Ctrl-C starts the services too. The target needs as much free space as the server holds. To keep the database or files on another disk, mount it at `volumes/db/data` or `volumes/storage`: the command refuses a symbolic link there. The archive holds the whole stack directory (database, uploaded files, `.env`, document service login) and the Compose project's `db-config` volume. **Without that volume the secrets stored in the database cannot be decrypted**, so a copy of the directory alone is not a backup. The archive contains every key and message: keep it private and keep a copy on another machine.
+
+**With [files on OSS](#keep-files-on-oss-and-cdn), the attached files are not in the archive.** It holds their records and the OSS keys, not their bytes. Protect the bucket separately, for example by replicating or copying it to another bucket, and keep objects the server still refers to. An old backup restored later cannot bring back files deleted from the bucket since. Do not try out a restore with the live bucket configured: the copy would delete and expire objects in it.
 
 ## Restore
 

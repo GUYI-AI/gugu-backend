@@ -90,7 +90,7 @@ SELECT public.capabilities();
 
 ## 对象检查与版本要求
 
-附件存在 OSS 上时，attachments 函数不在自己的 worker 里算哈希（edge 每个请求只有 2 秒 CPU，大文件的 sha256 一项就超了），而是把签好的读暂存对象请求交给这个服务的内部口 `POST /inspect`，由它流式读完、返回 sha256、大小、ETag 和前缀。服务本身不持有存储凭据。这一条路只认服务间密钥：服务端用 `FILES_INSPECT_SECRET_FILE`（0600 文件），函数端用 `GUGU_FILES_INSPECT_SECRET`，两边是同一个值；函数用 `GUGU_FILES_INSPECT_URL` 找到内部口（与函数同一内网，不经反向代理）。任一处缺配置，附件提交就报 `not_configured`。
+附件存在 OSS 上时，attachments 函数不在自己的 worker 里算哈希（edge 每个请求只有 2 秒 CPU，大文件的 sha256 一项就超了），而是把签好的读暂存对象请求交给这个服务的内部口 `POST /inspect`，由它流式读完、返回 sha256、大小、ETag 和前缀。服务本身不持有存储凭据。这一条路只认服务间密钥：服务端用 `FILES_INSPECT_SECRET_FILE`（0600 文件），函数端用 `GUGU_FILES_INSPECT_SECRET`，两边是同一个值；函数用 `GUGU_FILES_INSPECT_URL` 找到内部口（与函数同一内网，不经反向代理）。任一处缺配置，附件提交就报 `not_configured`。Linux 安装在 `.env` 配齐 OSS 时由 `setup:linux` 接好这一条（[Keep files on OSS and CDN](self-hosting-linux.md#keep-files-on-oss-and-cdn)）。
 
 相关变量与上限见 `services/files/src/config.mjs`。当前没有把这一常驻进程包装成 Supabase Cloud 的一键部署；多用户文件权限与协作逻辑由隔离集成测试验证。
 
