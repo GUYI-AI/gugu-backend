@@ -48,6 +48,12 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'error', 'not_found');
     END IF;
 
+    -- @@@devices-then-line - the locks inserting this message takes, in its order, taken before the conversation is read:
+    -- a leave, a removal or a close has either committed and is seen below, or waits until this message is in. The line
+    -- also takes the conversation's posts one at a time, so the limit below counts them all.
+    PERFORM chat_private.lock_agent_devices(v_hook.chat_id, v_hook.target_user_ids);
+    PERFORM chat.lock_lines(ARRAY[v_hook.chat_id]);
+
     SELECT * INTO v_chat FROM chat.chats c WHERE c.id = v_hook.chat_id;
     IF v_chat.kind = 'dm' AND (chat_private.webhook_dm_agent(v_hook.chat_id, v_hook.created_by)
             IS DISTINCT FROM v_hook.target_user_ids[1] OR cardinality(v_hook.target_user_ids) <> 1) THEN
@@ -74,21 +80,16 @@ BEGIN
         END IF;
     END IF;
 
-    -- Reject unavailable topics early. The INSERT rechecks under the line lock, after device locks.
-    IF v_chat.kind = 'topic' THEN
-        IF NOT EXISTS (
-            SELECT 1 FROM chat.chats t JOIN chat.chats s ON s.id = t.source_chat_id
-             WHERE t.id = v_hook.chat_id AND t.kind = 'topic' AND t.status = 'active'
-               AND s.kind = 'group' AND s.status = 'active'
-        ) THEN
-            RETURN jsonb_build_object('ok', false, 'error', 'group_unavailable');
-        END IF;
-    ELSIF v_chat.id IS NULL OR v_chat.kind NOT IN ('group', 'dm') OR v_chat.status <> 'active' THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM chat.chats c
+         WHERE c.id = v_hook.chat_id AND c.status = 'active'
+           AND (c.kind IN ('group', 'dm') OR (c.kind = 'topic' AND EXISTS (
+               SELECT 1 FROM chat.chats s WHERE s.id = c.source_chat_id AND s.kind = 'group' AND s.status = 'active'
+           )))
+    ) THEN
         RETURN jsonb_build_object('ok', false, 'error', 'group_unavailable');
     END IF;
     IF v_hook.disabled_at IS NOT NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'disabled'); END IF;
-
-    PERFORM pg_advisory_xact_lock(hashtextextended('chat.group_webhooks.post:' || v_hook.chat_id, 0));
 
     -- Targets who left since they were set are dropped; if every one of them left, nothing is sent.
     SELECT COALESCE(array_agg(t.id ORDER BY t.ord), '{}') INTO v_to
@@ -113,10 +114,6 @@ BEGIN
 
     INSERT INTO chat.messages(id, chat_id, sender_user_id, content, content_type, to_user_ids, via_webhook)
     VALUES (v_message_id, v_hook.chat_id, NULL, p_content, 'text', NULLIF(v_to, '{}'), v_hook.id);
-    IF NOT FOUND THEN
-        -- A topic closed or lost its last target while we waited. Do not record a delivery.
-        RETURN jsonb_build_object('ok', false, 'error', 'group_unavailable');
-    END IF;
     IF v_key IS NOT NULL THEN
         INSERT INTO chat.group_webhook_deliveries(webhook_id, idempotency_key, message_id, content_sha256)
         VALUES (v_hook.id, v_key, v_message_id, v_digest);
@@ -126,38 +123,43 @@ BEGIN
 END;
 $_$;
 
--- BEFORE INSERT triggers run in name order. Let messages_a_lock_agent_devices and messages_a_lock_line
--- obtain the locks in the normal order. Recheck before messages_join_topic_participants can add back
--- a recipient who left while the webhook waited. Never turn a targeted message into a broadcast.
-CREATE FUNCTION chat_private.check_topic_webhook_destination() RETURNS trigger
+-- The computers a message in this conversation can wake, locked before its line. Inserting a message takes them from
+-- the trigger below; chat.webhook_post takes them with the line ahead of its checks.
+CREATE FUNCTION chat_private.lock_agent_devices(p_chat_id text, p_to_user_ids text[]) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     AS $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM chat.chats c WHERE c.id = NEW.chat_id AND c.kind = 'topic') THEN
+    PERFORM 1
+       FROM identity.gugu_devices d
+      WHERE d.device_id IN (
+            SELECT u.device_id
+              FROM chat.active_members cm
+              JOIN identity.users u ON u.id = cm.user_id
+             WHERE cm.chat_id = p_chat_id
+               AND u.type = 'agent' AND u.device_id IS NOT NULL AND u.owner_user_id IS NOT NULL
+               AND u.desired_status = 'online' AND u.session_archived_at IS NULL
+            UNION
+            SELECT u.device_id
+              FROM identity.users u
+             WHERE u.id = ANY (p_to_user_ids)
+               AND u.type = 'agent' AND u.device_id IS NOT NULL AND u.owner_user_id IS NOT NULL
+               AND u.desired_status = 'online' AND u.session_archived_at IS NULL)
+      ORDER BY d.device_id
+      FOR KEY SHARE OF d;
+END;
+$$;
+REVOKE ALL ON FUNCTION chat_private.lock_agent_devices(text, text[]) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION chat.lock_message_agent_devices() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+    IF NEW.deleted_at IS NOT NULL OR chat.message_wakes_nobody(NEW.content_type, NEW.reply_to_message_id) THEN
         RETURN NEW;
     END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM chat.chats t JOIN chat.chats s ON s.id = t.source_chat_id
-         WHERE t.id = NEW.chat_id AND t.status = 'active' AND s.kind = 'group' AND s.status = 'active'
-    ) THEN
-        RETURN NULL;
-    END IF;
-    IF cardinality(NEW.to_user_ids) > 0 THEN
-        NEW.to_user_ids := ARRAY(
-            SELECT t.id FROM unnest(NEW.to_user_ids) WITH ORDINALITY AS t(id, ord)
-             WHERE EXISTS (SELECT 1 FROM chat.active_members m WHERE m.chat_id = NEW.chat_id AND m.user_id = t.id)
-             ORDER BY t.ord
-        );
-        IF cardinality(NEW.to_user_ids) = 0 THEN RETURN NULL; END IF;
-    END IF;
+    PERFORM chat_private.lock_agent_devices(NEW.chat_id, NEW.to_user_ids);
     RETURN NEW;
 END;
 $$;
-REVOKE ALL ON FUNCTION chat_private.check_topic_webhook_destination() FROM PUBLIC, anon, authenticated, service_role;
-
--- Bound the wait for SHARE ROW EXCLUSIVE on the live message table.
-SET LOCAL lock_timeout = '5s';
-CREATE TRIGGER messages_a_webhook_destination BEFORE INSERT ON chat.messages
-    FOR EACH ROW WHEN (NEW.via_webhook IS NOT NULL)
-    EXECUTE FUNCTION chat_private.check_topic_webhook_destination();

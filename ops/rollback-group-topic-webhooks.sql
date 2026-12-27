@@ -10,24 +10,36 @@ BEGIN
     END IF;
 END $order$;
 
--- Supautils takes locks on sign-in tables for explicit trigger drops. Remove the private
--- function with its sole dependent trigger, refusing to cascade into any other object.
-DO $dependencies$
+CREATE OR REPLACE FUNCTION chat.lock_message_agent_devices() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
 BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_catalog.pg_depend d
-         WHERE d.refclassid = 'pg_proc'::regclass
-           AND d.refobjid = 'chat_private.check_topic_webhook_destination()'::regprocedure
-           AND NOT EXISTS (
-               SELECT 1 FROM pg_catalog.pg_trigger t
-                WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid
-                  AND t.tgrelid = 'chat.messages'::regclass AND t.tgname = 'messages_a_webhook_destination'
-           )
-    ) THEN
-        RAISE EXCEPTION 'Unexpected dependency on the topic webhook trigger function';
+    IF NEW.deleted_at IS NOT NULL OR chat.message_wakes_nobody(NEW.content_type, NEW.reply_to_message_id) THEN
+        RETURN NEW;
     END IF;
-END $dependencies$;
-DROP FUNCTION chat_private.check_topic_webhook_destination() CASCADE;
+    PERFORM 1
+       FROM identity.gugu_devices d
+      WHERE d.device_id IN (
+            SELECT u.device_id
+              FROM chat.active_members cm
+              JOIN identity.users u ON u.id = cm.user_id
+             WHERE cm.chat_id = NEW.chat_id
+               AND u.type = 'agent' AND u.device_id IS NOT NULL AND u.owner_user_id IS NOT NULL
+               AND u.desired_status = 'online' AND u.session_archived_at IS NULL
+            UNION
+            SELECT u.device_id
+              FROM identity.users u
+             WHERE u.id = ANY (NEW.to_user_ids)
+               AND u.type = 'agent' AND u.device_id IS NOT NULL AND u.owner_user_id IS NOT NULL
+               AND u.desired_status = 'online' AND u.session_archived_at IS NULL)
+      ORDER BY d.device_id
+      FOR KEY SHARE OF d;
+    RETURN NEW;
+END;
+$$;
+
+DROP FUNCTION chat_private.lock_agent_devices(text, text[]);
 
 CREATE OR REPLACE FUNCTION chat_private.require_group_webhook_manager(p_chat_id text, p_as_user_id text) RETURNS text
     LANGUAGE plpgsql STABLE SECURITY DEFINER
