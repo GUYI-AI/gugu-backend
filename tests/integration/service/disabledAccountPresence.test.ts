@@ -1,5 +1,5 @@
-// 20261226182000_disabled_account_agent_presence: the agent of a disabled account is offline, both to a window already
-// open (the value pushed when its computer goes) and to a fresh read.
+// The agent of a disabled account is offline, both to a window already open (20261226182000: the value pushed when its
+// computer goes; 20261226182500: a value pushed when the account is disabled or enabled) and to a fresh read.
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
@@ -76,6 +76,48 @@ it('reads offline from the moment the account is disabled, and as the computer s
   expect(await read()).toMatchObject({ device_status: 'offline', runtime_status: 'offline', activity_status: 'idle', agent_status: null, agent_status_detail: null })
   await enable()
   expect(await read()).toMatchObject({ device_status: 'online', runtime_status: 'online', activity_status: 'running', agent_status: 'working' })
+})
+
+it('tells an open window at once when the account is disabled, and again when it is enabled', async () => {
+  await working()
+  const held = await read()
+  const before = (await pushed()).length
+  await disable()
+  const offline = (await pushed()).slice(before)
+  expect(offline).toEqual([await read()])
+  expect(offline[0]).toMatchObject({ device_status: 'offline', runtime_status: 'offline', activity_status: 'idle', agent_status: null })
+  // Newer than the value the window holds, by the order a client keeps.
+  expect(offline[0]!.presence_revision as number).toBeGreaterThan(held.presence_revision as number)
+  await enable()
+  const online = (await pushed()).slice(before + 1)
+  expect(online).toEqual([await read()])
+  expect(online[0]).toMatchObject({ device_status: 'online', runtime_status: 'online', agent_status: 'working' })
+})
+
+it('tells an open window when the account is deleted', async () => {
+  await working()
+  const before = (await pushed()).length
+  await db.query('UPDATE auth.users SET deleted_at=now() WHERE id=$1', [owner])
+  expect((await pushed()).slice(before)).toEqual([expect.objectContaining({ device_status: 'offline', agent_status: null })])
+})
+
+it('pushes nothing when the account stays as usable as it was', async () => {
+  await working()
+  await disable()
+  const before = (await pushed()).length
+  await db.query("UPDATE auth.users SET banned_until=now() + interval '2 days' WHERE id=$1", [owner])
+  await db.query("UPDATE auth.users SET banned_until=now() + interval '3 days', deleted_at=NULL WHERE id=$1", [owner])
+  expect((await pushed()).length).toBe(before)
+})
+
+it('stops pushing on a disable once rolled back', async () => {
+  const installed = async () => (await db.query<{ trigger: boolean; fn: string | null }>(`SELECT
+    EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND tgname='agents_presence_account_access') AS trigger,
+    to_regprocedure('identity.account_agents_presence_changed()')::text AS fn`)).rows[0]
+  await db.query('BEGIN')
+  expect(await installed()).toEqual({ trigger: true, fn: 'identity.account_agents_presence_changed()' })
+  await rewindLaterReleases(db, { through: 'rollback-disabled-account-presence-push.sql' })
+  expect(await installed()).toEqual({ trigger: false, fn: null })
 })
 
 it('rolls back to the definitions and grants before it', async () => {
