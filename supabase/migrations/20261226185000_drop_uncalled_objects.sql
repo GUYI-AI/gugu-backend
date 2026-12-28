@@ -1,27 +1,16 @@
--- Drop what nothing calls: no released client, no other repository and nothing in the database. 19 functions, 7 tables
--- and 2 indexes. ops/rollback-drop-uncalled-objects.sql puts every one of them back.
+-- Drop what nothing calls: no released client, no other repository and nothing in the database. 19 functions, 2 tables
+-- and 2 indexes. ops/rollback-drop-uncalled-objects.sql puts every one of them back; the throttle table comes back
+-- empty, it only held when a viewer was last woken.
 --
 -- account_revisions_push_presence_idx covers only event='presence_changed' rows. Presence has not been stored in
 -- account_revisions since it became a broadcast, and no query asks for those rows, so nothing can use the index.
 --
--- Dropping a table with a foreign key locks the table it points to, and dropping an index locks its table. All are busy,
--- so take the locks in one statement before the first change and give up before a deadlock check (1 s) runs: a
--- refused install changes nothing, and running the installer again goes on from here.
+-- Dropping a table or an index locks the table. Take the locks in one statement before the first change and give up
+-- before a deadlock check (1 s) runs: a refused install changes nothing, and running the installer again goes on from
+-- here.
 SET LOCAL lock_timeout = '500ms';
 SET LOCAL search_path = pg_catalog;
-LOCK TABLE identity.users, identity.gugu_devices, chat.chats, chat.workspace_items, chat.message_deliveries, chat.account_revisions IN ACCESS EXCLUSIVE MODE;
-
--- Nothing writes these five. Rows would be somebody's own, so stop rather than delete them.
-DO $empty$
-BEGIN
-    IF EXISTS (SELECT FROM chat.catch_up_summaries)
-       OR EXISTS (SELECT FROM chat.file_device_revisions_retired)
-       OR EXISTS (SELECT FROM chat.legacy_attachment_adoptions)
-       OR EXISTS (SELECT FROM chat.workspace_name_migrations)
-       OR EXISTS (SELECT FROM identity.connection_legacy_functions) THEN
-        RAISE EXCEPTION 'A table this release drops holds rows: chat.catch_up_summaries, chat.file_device_revisions_retired, chat.legacy_attachment_adoptions, chat.workspace_name_migrations, identity.connection_legacy_functions';
-    END IF;
-END $empty$;
+LOCK TABLE chat.message_deliveries, chat.account_revisions, chat.presence_wake_throttles, public.preset_teams IN ACCESS EXCLUSIVE MODE;
 
 -- The erasure function deletes from the throttle table. Edit the installed text: a second layer may have added to it.
 DO $edit$
@@ -72,10 +61,5 @@ DROP FUNCTION identity.upsert_agent_session(text,text,text);
 DROP INDEX chat.idx_message_deliveries_message;
 DROP INDEX chat.account_revisions_push_presence_idx;
 
-DROP TABLE chat.catch_up_summaries;
-DROP TABLE chat.file_device_revisions_retired;
-DROP TABLE chat.legacy_attachment_adoptions;
-DROP TABLE chat.workspace_name_migrations;
-DROP TABLE identity.connection_legacy_functions;
 DROP TABLE chat.presence_wake_throttles;
 DROP TABLE public.preset_teams;

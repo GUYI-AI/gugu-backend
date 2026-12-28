@@ -74,7 +74,6 @@ it('a writer holding a touched table past the lock timeout refuses the rollback 
   await db.query('BEGIN')
   await rewindLaterReleases(db, '20261220250000_files_api')
   await writer.query('BEGIN')
-  // Not workspace_items: a later rollback already holds it in the transaction above, to put a foreign key back.
-  await writer.query('LOCK TABLE chat.chat_members IN ROW EXCLUSIVE MODE')
+  await writer.query('LOCK TABLE chat.workspace_items IN ROW EXCLUSIVE MODE')
   await expect(rewindLaterReleases(db, rollback)).rejects.toMatchObject({ code: '55P03' })
 }, 30_000)
