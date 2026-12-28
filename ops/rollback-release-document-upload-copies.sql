@@ -9,7 +9,8 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '120s';
-SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-transfer:quota', 0));
+-- Every writer of the inventory waits until this run commits, before it takes a row; readers carry on.
+LOCK TABLE chat.file_transfer_storage, chat.file_transfer_storage_refs IN EXCLUSIVE MODE;
 
 DROP TABLE IF EXISTS pg_temp.restore_targets;
 CREATE TEMP TABLE restore_targets ON COMMIT DROP AS

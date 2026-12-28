@@ -22,8 +22,8 @@ const jobs = async (blob: string) => (await db.query('SELECT status FROM chat.fi
 /** Time passes for this blob's job: it is due now. */
 async function due(blob: string) { await db.query("UPDATE chat.file_blob_gc SET next_attempt_at=now()-interval '1 second' WHERE blob_id=$1", [blob]) }
 async function claimed(blob: string) {
-  // The claim only tries the inventory lock, which the scheduled kick takes every ten minutes: wait for it here instead.
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-transfer:quota', 0))")
+  // The claim only tries the blob owner's content lock: wait for it here instead.
+  await db.query('SELECT chat.file_content_lock(p_blobs => ARRAY[$1::uuid])', [blob])
   return (await db.query('SELECT * FROM chat.file_blob_gc_claim(500,600)')).rows.filter((row) => row.blob_id === blob)
 }
 /** A file put into the group folder through the ordinary managed upload path. */
