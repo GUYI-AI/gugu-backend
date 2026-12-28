@@ -119,6 +119,16 @@ describe('stable task agent name serial metadata', () => {
     expect([await serial(a), await serial(b)]).toEqual([1, 2])
   })
 
+  it('gives a restored task the name its removed identity held', async () => {
+    const sql = `SELECT * FROM identity.provision_taskpage_agent($1::uuid,$2,'explicit','codex',$3)`
+    for (const name of ['Fix login', 'Fix login 2']) {
+      const removed = randomUUID()
+      expect((await db.query(sql, [removed, name, device])).rows[0].display_name).toBe(name)
+      await db.query('SELECT identity.archive_user($1,true)', [removed])
+      expect((await db.query(sql, [randomUUID(), name, device])).rows[0].display_name).toBe(name)
+    }
+  })
+
   it('attests an offline-issued legacy number without consuming a second serial', async () => {
     const first = randomUUID(), offline = randomUUID(), next = randomUUID()
     const sql = `SELECT * FROM identity.provision_taskpage_agent($1::uuid,$2,$3,'codex',$4)`
