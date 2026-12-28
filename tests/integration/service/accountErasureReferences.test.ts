@@ -94,7 +94,6 @@ describe('auth account erasure removes residual references without losing shared
     // When each reader last asked a file's holder to upload it: the erased reader's go, the peer's stay.
     await db.query(`INSERT INTO chat.file_upload_requests(reader_account,item_id,sent_at) VALUES($1,$3,now()),($2,$3,now())`,
       [owner, peer, item.id])
-    await db.query('INSERT INTO chat.presence_wake_throttles(viewer_user_id,last_sent_at) VALUES($1,now())', [owner])
     await db.query('INSERT INTO identity.gugu_device_removals(device_id,user_id) VALUES($1,$2)', [randomUUID(), owner])
     // These exist only on adopted installations. Test that path as well as the
     // normal fresh-install path where the tables do not exist.

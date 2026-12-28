@@ -61,7 +61,6 @@ promise to retain self-only content.
 | `chat.gugu_decision_events` | Remove erased per-user JSON keys and clear creator attribution |
 | `chat.account_revisions` | Delete erased user's personal revision feed |
 | `chat.account_revision_heads` | Delete erased user's revision head |
-| `chat.presence_wake_throttles` | Delete erased viewer's throttles |
 | `identity.gugu_device_commands` | Delete erased owner's/sender's commands; redact quoted sender IDs/names and filter recipient IDs on surviving commands |
 
 The sender FK already anonymizes the author. A second forward release makes

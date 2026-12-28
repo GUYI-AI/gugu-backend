@@ -3,8 +3,8 @@ import { Client } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
 
 // 20261110050000: a topic root is the message marked is_thread_root, and a reply marks its root. Before, a root nobody
-// marked (the client's best-effort mark_thread_root) was listed by thread_summaries because it had replies, while the
-// unread locators never counted those replies.
+// marked (the client's best-effort mark_thread_root) was listed as a topic because it had replies, while the unread
+// locators never counted those replies.
 let db: Client
 let owner: string, reader: string, group: string
 
@@ -20,8 +20,6 @@ const marked = async (id: string) => (await db.query('SELECT is_thread_root FROM
 const threadStreams = async () => (await asUser<{ thread_root_id: string; unread_count: string }>(reader,
   "SELECT thread_root_id, unread_count FROM chat.list_unread_locators_for_chats($1) WHERE stream_kind='thread'", [[group]]))
   .map(r => [r.thread_root_id, Number(r.unread_count)])
-const summaries = async () => (await asUser<{ thread_root_id: string; reply_count: string }>(reader,
-  'SELECT thread_root_id, reply_count FROM chat.thread_summaries($1) ORDER BY 1', [group])).map(r => [r.thread_root_id, Number(r.reply_count)])
 
 beforeAll(async () => {
   const url = new URL(process.env.GUGU_INTEGRATION_DATABASE_URL ?? '')
@@ -47,7 +45,6 @@ it('a reply marks its unmarked root, so the topic is listed and its replies are 
   expect(await marked(root)).toBe(false)
   await send(randomUUID(), owner, { thread_root_id: root })
   expect(await marked(root)).toBe(true)
-  expect(await summaries()).toEqual([[root, 1]])
   expect(await threadStreams()).toEqual([[root, 1]])
 })
 

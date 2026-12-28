@@ -137,12 +137,6 @@ describe('a file settling against another change to its folder item', () => {
     expect(item).toEqual({ preview: true })
   })
 
-  it('a metadata write to the item queues behind the settle, and both commit', async () => {
-    const image = await declaredImage()
-    const result = await race(image, (c) => c.query("SELECT chat.workspace_set_metadata($1,'line_probe','{\"seen\":true}')", [image.item]))
-    expect(result).toEqual({ settled: null, changed: null, waiting: 'advisory' })
-  })
-
   it('a move through workspace_item_for queues behind the settle, and both commit', async () => {
     const image = await declaredImage()
     const result = await race(image, async (c) => {
