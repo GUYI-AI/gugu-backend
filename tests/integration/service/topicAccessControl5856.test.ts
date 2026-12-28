@@ -246,14 +246,14 @@ describe('#5856 话题的访问控制(对着真库跑)', () => {
       // Bob 不在群里:局外人。
       await asUser(f.bob)
       const blocked = await database.query(
-        `SELECT reply_to_content FROM chat.message_reply_preview($1)`, [f.sourceMessage],
+        `SELECT reply_to_content FROM chat.message_reply_preview_for($1, auth.uid()::text)`, [f.sourceMessage],
       )
       expect(blocked.rows).toHaveLength(0)
 
       // 正对照:同一条 RPC、同一个 message id,群主读得到 —— 证明不是把函数废了。
       await asUser(f.owner)
       const allowed = await database.query<{ reply_to_content: string }>(
-        `SELECT reply_to_content FROM chat.message_reply_preview($1)`, [f.sourceMessage],
+        `SELECT reply_to_content FROM chat.message_reply_preview_for($1, auth.uid()::text)`, [f.sourceMessage],
       )
       expect(allowed.rows[0]?.reply_to_content).toContain('SECRET-SOURCE')
     })
