@@ -121,10 +121,11 @@ Bots and webhook links of a kept account keep working, so remove any its owner d
 
 - **Port busy.** Before `.env` exists, pass a different port on the command line. After it exists, omit the port flags to keep its values. To change them, update `API_GW_HTTP_PORT`, `GUGU_INBOX_PORT` and the matching URLs there.
 - **Service failed.** In the stack directory, check the named service with `docker compose ps --all`. Inspect its logs locally. Do not paste raw Docker output, keys or login codes. After correcting the error, rerun setup on the same directory.
+- **The API answers 503 (`PGRST002`).** The Data API serves requests only once it has read its settings from the database, and tries again by itself, at most 32 seconds apart. If it does not come back, check the database first. The schemas it exposes are in the setting `pgrst.db_schemas` of the role `authenticator`. `PGRST_DB_SCHEMAS` in `docker-compose.gugu.yml` holds a name that is not a schema, on purpose. Do not put the list there. To expose a schema of your own, add it to `PGRST_DB_SCHEMAS` in `.env` and rerun setup. With an extension that brings its own list, do so after its first installation. To stop exposing it, remove it there and from the role's setting.
 - **Missing or unreadable template.** Restore only the indicated public file and its mode from the matching release. Never recursively change permissions or copy the template over live data.
 - **Key generation stopped.** Normal failure discards the staged settings. If setup reports `.gugu-init` or an original Compose backup, first confirm no installer is running. Keep existing `.env` and data in place. Move the private staging directory and any backup to a private location outside the stack. If publication failed before `.env` was created, restore the saved Compose file as `docker-compose.yml` before retrying. If `.env` exists, keep the matching Compose file and verify the pair before retrying. Never use a staged file as `.env`.
 - **Missing `.env`.** Setup can generate keys only when `volumes/db/data` is absent or confirmed empty and no other installation markers are present. A partial restore or a directory the installer cannot inspect also stops initialization. Restore the original `.env` for an existing database. Keep its permissions and data intact. For a new installation use a separate stack directory.
-- **"This installation stopped before it completed the first public release."** That installation cannot be continued by a newer source. It never finished, so it holds no usable data: reset the database (a new, empty stack), then run setup again.
+- **"This source does not recognise the starting point of this database."** Nothing was changed. Leave the database as it is and use the source or package made for its version, or a newer one. If someone gave you the package, ask them.
 
 ## Template secrets
 
@@ -194,7 +195,9 @@ The certificate must come from a public authority such as Let's Encrypt. Certifi
 
 Check and load it with `nginx -t && nginx -s reload`. Any other proxy works if it forwards WebSocket upgrades, does not limit the size of a request and does not close quiet connections early. Keep the other ports private.
 
-In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Some providers want an authorization code or app password in `SMTP_PASS` instead of the mailbox password. Keep Supabase's email rate limits appropriate for your provider.
+In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Some providers want an authorization code or app password in `SMTP_PASS` instead of the mailbox password. Setup allows 200 sign-in mails an hour. To follow your provider's limit, set `GOTRUE_RATE_LIMIT_EMAIL_SENT` in `.env` and rerun setup.
+
+The sign-in mail is in English and Chinese. To change its subject, set `GOTRUE_MAILER_SUBJECTS_CONFIRMATION` (a new address) and `GOTRUE_MAILER_SUBJECTS_MAGIC_LINK` (a returning one) in `.env` and rerun setup. To change its body, edit `volumes/gugu-mail/otp.html` and keep the six-digit code `{{ .Token }}`.
 
 Rerun the installation command and rebuild the client with the updated public configuration. Only the public URL and public anonymous key are needed for API access. Keep server credentials on the host. The website, relay and server package site are separate optional client settings.
 
@@ -206,6 +209,63 @@ Setup creates a limited login called `gugu_files_app` under the existing `gugu_f
 
 Check `docker compose ps gugu-files` and confirm that `capabilities()` includes `collab_files`. An anonymous WebSocket request to `/files` should return 401. A regular HTTP authorization header alone does not establish a document session. To check editing, open the same Markdown file from two signed-in clients, type on both and reopen it. For a custom setup, see [document service configuration](files-service.md). Supabase Cloud setup does not install a Docker service.
 
+## Keep files on OSS and CDN
+
+By default attached files stay on the server's disk. The server can keep them in an [Alibaba Cloud OSS](https://www.alibabacloud.com/help/en/oss/) bucket instead and serve downloads through Alibaba Cloud CDN. Decide before the first file is sent: setup does not move files between the two, and it refuses a change that would leave files unreadable. While the store changes, setup stops the server, so plan a short downtime.
+
+Prepare these with your provider first. Setup cannot create or check them.
+
+- **Bucket:** private, and versioning never turned on. Uploads are refused if it was ever enabled.
+- **CORS rule on the bucket, and the same response headers on the CDN domain:** origin `*`; methods `GET`, `HEAD`, `PUT`, `POST`; any request header; expose `Content-Length`, `Content-Range`, `Accept-Ranges`. Apps upload to the bucket and download from the CDN directly.
+- **Lifecycle rules:** under `staging/`, delete objects and abort incomplete multipart uploads after one day. Under `u/`, only abort incomplete multipart uploads. Never expire objects under `u/`: they are the files. With `ATTACHMENTS_OBJECT_PREFIX`, put the prefix in front of both.
+- **CDN domain:** HTTPS with a public certificate, the private bucket as its origin, and URL authentication type A. Note the validity period you set there.
+- **Access key:** a RAM user limited to this bucket and domain, allowed `oss:PutObject`, `oss:GetObject`, `oss:DeleteObject`, `oss:ListParts`, `oss:AbortMultipartUpload`, `oss:GetBucketVersioning` and `cdn:RefreshObjectCaches`.
+
+Then add all nine settings to the stack's `.env`:
+
+| Key | Value |
+|---|---|
+| `OSS_REGION` | Region ID without the `oss-` prefix, such as `cn-hangzhou` |
+| `OSS_BUCKET` | Bucket name |
+| `OSS_ENDPOINT_PUBLIC` | Endpoint the apps upload to, host name only, such as `oss-cn-hangzhou.aliyuncs.com` |
+| `OSS_ENDPOINT_INTERNAL` | Endpoint the server reads from: the `-internal` one on a cloud server in the bucket's region, otherwise the public one |
+| `OSS_ACCESS_KEY_ID`, `OSS_ACCESS_KEY_SECRET` | The access key |
+| `CDN_DOMAIN` | CDN domain, host name only |
+| `CDN_AUTH_KEY_PRIMARY` | Primary key of the type A authentication |
+| `CDN_AUTH_TTL_SECONDS` | The validity period set on the CDN, such as `1800` |
+
+`ATTACHMENTS_OBJECT_PREFIX` is optional: a directory in the bucket for this server, such as `gugu`, for a bucket that several environments share.
+
+Rerun the installation command. With all nine set, the functions use OSS, and setup connects them to the file service, which reads each upload to check it. Setup generates the key between them, `GUGU_FILES_INSPECT_SECRET`, in `.env`. With some but not all set, setup names the missing ones and stops. The server needs outbound HTTPS to both OSS endpoints.
+
+Setup does not contact OSS or the CDN. After it, send a file from one account, download it from another, and check the object in the bucket. The [transfer limits](#transfer-limits) apply to OSS too.
+
+Keep the settings for as long as the server holds files. A new access key or CDN key takes effect after you change `.env` and rerun setup.
+
+## Transfer limits
+
+A new server starts with 25 MiB per file, 1 GiB of storage and 4 GiB of downloads per month, for the whole server as well as for each account and group. Raise them to what your disk or bucket and your traffic allow. This sets 200 MiB per file, 500 GiB of storage and 1 TiB of downloads; an account or group can then use as much as the whole server. From the stack directory:
+
+```sh
+docker compose exec -T db psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+update chat.file_transfer_limits set updated_at = now(), settings = settings || jsonb_build_object(
+  'file_max_bytes',         200 * 1024::bigint ^ 2,
+  'storage_global_bytes',   500 * 1024::bigint ^ 3,
+  'storage_account_bytes',  500 * 1024::bigint ^ 3,
+  'storage_group_bytes',    500 * 1024::bigint ^ 3,
+  'download_global_bytes',  1024 * 1024::bigint ^ 3,
+  'download_account_bytes', 1024 * 1024::bigint ^ 3,
+  'download_group_bytes',   1024 * 1024::bigint ^ 3
+)
+where scope = 'global' and scope_id = '*'
+returning jsonb_pretty(settings);
+SQL
+```
+
+The change applies to the next request, and rerunning setup keeps it. [File transfer budgets](file-transfer-budgets.md#deployment-settings) describes each key and the rows that limit one account or group.
+
+With files on the server's disk, leave the `file_max_bytes` line out. The `attachments` bucket holds a single file to 25 MiB, and with a higher `file_max_bytes` a larger upload is refused as `not_configured`. The Edge worker hashes these files too, so [read about larger files](self-hosting.md) before raising the bucket's limit.
+
 ## Back up
 
 From the backend checkout:
@@ -215,6 +275,8 @@ pnpm run backup:linux --stack-dir ../gugu-stack --to /path/to/backups
 ```
 
 The command stops the services, writes one archive and starts them again. It goes on if your connection drops, and Ctrl-C starts the services too. The target needs as much free space as the server holds. To keep the database or files on another disk, mount it at `volumes/db/data` or `volumes/storage`: the command refuses a symbolic link there. The archive holds the whole stack directory (database, uploaded files, `.env`, document service login) and the Compose project's `db-config` volume. **Without that volume the secrets stored in the database cannot be decrypted**, so a copy of the directory alone is not a backup. The archive contains every key and message: keep it private and keep a copy on another machine.
+
+**With [files on OSS](#keep-files-on-oss-and-cdn), the attached files are not in the archive.** It holds their records and the OSS keys, not their bytes. Protect the bucket separately, for example by replicating or copying it to another bucket, and keep objects the server still refers to. An old backup restored later cannot bring back files deleted from the bucket since. Do not try out a restore with the live bucket configured: the copy would delete and expire objects in it.
 
 ## Restore
 
@@ -246,7 +308,7 @@ Setup downloads only what the machine does not have. An image that is already in
 
 ### Install without internet access
 
-A package holds both sources, the Supabase template, every image, the functions' npm packages, Node and pnpm. To make one, install a test server from the same sources on a machine with internet access and the same processor type, then:
+A package holds both sources, the Supabase template, every image, the functions' npm packages, Node and pnpm. It also names the client release that was the latest when it was made, read from `https://download.gugu.nextmind.space` (or `GUGU_DOWNLOAD_BASE_URL`): desktop and Android clients of a server set up from it update no further, so none gets ahead of the server, and they move on at their next update check after an upgrade. A server set up from a checkout holds no client back. To make a package, install a test server from the same sources on a machine with internet access and the same processor type, then:
 
 ```sh
 pnpm run package:linux --template ../supabase-source/docker --stack-dir ../gugu-stack --to /path/to/packages
@@ -294,7 +356,7 @@ Add `--extension ../extension` to each setup command if the server has one. The 
 
 ## Upgrade and verify
 
-Schedule downtime and take a [backup](#back-up) first. Then update the source in the backend checkout, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command checks the migration ledger, applies missing releases and refreshes the deployed Edge Functions. Setup manages the Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
+Schedule downtime and take a [backup](#back-up) first. Then update the source in the backend checkout, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command first compares the migration ledger with the source. If the source cannot upgrade this server, it says why and ends, and the server keeps running: use a version made for this server or a newer one. Otherwise it applies missing releases and refreshes the deployed Edge Functions. Setup manages the Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
 
 Check service health with `docker compose ps` in the stack directory. A repeat installation with no new releases should report zero applied. Sign in and confirm the previous messages and file downloads still work. If setup stops, fix the reported error and rerun it. Preserve the database, keys and release ledger. Upgrading Supabase itself is a separate [upstream operation](https://supabase.com/docs/guides/self-hosting/updating).
 

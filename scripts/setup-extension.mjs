@@ -8,7 +8,10 @@ import { pathToFileURL } from 'node:url'
  * <checkout>/gugu-extension.mjs exports `extension`:
  *   name                     for messages
  *   capabilities             names clients are told about; the complete list for this server, besides the document service
- *   schemas                  added to what the Data API exposes
+ *   closedSignUp             true: nobody signs up on this server, so every setup run keeps DISABLE_SIGNUP=true in the
+ *                            stack .env. Its functions make accounts through the Auth admin API; whoever has an account
+ *                            already still signs in
+ *   schemas                  added to what the Data API exposes. None if its own releases keep the list in the database
  *   functions                { directory, names }: Edge Functions, with the `_shared` folder beside them
  *   pages                    { directory, routes }: URL path on the API origin -> file; each is served as it is
  *   environment(settings)    for the functions. Name a secret as "${NAME}" of the stack's .env, never its value:
@@ -18,6 +21,8 @@ import { pathToFileURL } from 'node:url'
  *                            source is not the one it was made for
  *   installed(query)         whether this database already has the layer. A layer creates the schema `billing`: that is how the
  *                            community installer knows it is there
+ *   verify(db, community)    reads only. Throws when this source cannot bring that layer, and the backend below it, up to date.
+ *                            Asked before the services stop, so a source that does not fit leaves the server running
  *   install(db, community, { publicUrl, settings, log })  brings the layer up to date. `log` takes lines for whoever
  *                            looks into a failure: they go to gugu-setup.log in the stack, not to the screen. On a database that has it, that includes
  *                            the community releases, in the order the two layers need; otherwise they are already in

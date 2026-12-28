@@ -51,7 +51,17 @@ export const later = [
   '20261226040000_friend_requests_own_rows_first',
   '20261226050000_retired_assistant_inbox_is_empty',
   '20261226060000_sign_up_without_profile_email',
-  '20261226070000_installed_capabilities']
+  '20261226070000_installed_capabilities',
+  '20261226177200_agent_flood_default_three',
+  '20261226177500_message_erasure_references',
+  '20261226178100_agent_waits',
+  '20261226178400_group_topic_webhooks',
+  '20261226178900_webhook_rows_first',
+  '20261226179300_client_version',
+  '20261226179500_sign_in_by_phone',
+  '20261226179510_report_block_ip_region',
+  '20261226180700_removed_agent_waits',
+  '20261226182000_disabled_account_agent_presence']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`

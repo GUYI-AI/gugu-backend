@@ -136,6 +136,8 @@ describe('archive terminates identity without touching its seats or history', ()
     const physical = new Set(['chat.chats_membership_invariants','chat.chats_status_invariants',
       'chat.conversation_release_on_change','identity.erase_self_only_conversations',
       'chat.publish_native_conversation_message','chat.list_conversation_memberships','identity.erase_human_account',
+      // Calls the erasure, after taking the webhook rows of the conversations those same historical seats are in.
+      'identity.handle_deleted_auth_user',
       // Permanent delete of an archived session: the owner's removed agents hold no live seat, so finding
       // their direct conversations reads historical seats. Authorized by ownership, never by membership.
       'identity.purge_owned_agent_history',

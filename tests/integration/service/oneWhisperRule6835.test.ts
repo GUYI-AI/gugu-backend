@@ -262,7 +262,7 @@ describe('#6835 one whisper rule: every entry reads the same answer sheet', () =
 
   // 事件触发器 gg_revoke_public_execute_on_functions 在每次 CREATE [OR REPLACE] FUNCTION 后收回客户端的 EXECUTE:
   // 重建过的函数必须照原样补回,新的两个小件按各自的用途给。
-  it('re-created functions keep their client grants; the rule is callable by clients, the floor is not', async () => {
+  it('keeps the client entry points callable and the rules behind them internal', async () => {
     await inRollback(async () => {
       const clientCalled = [
         'chat.can_read_message(text,text)',
@@ -274,10 +274,11 @@ describe('#6835 one whisper rule: every entry reads the same answer sheet', () =
         'chat.topic_source_state(text,text)',
         'chat.list_unread_locators(text)',
         'identity.get_agent_join_context(text,text)',
-        'chat.whisper_visible_to(boolean,text,text[],text)',
       ]
       const serverOnly = [
         'chat.history_floor(text,text)',
+        'chat.whisper_visible_to(boolean,text,text[],text)',
+        'chat_private.sender_blocked(text,text)',
         'chat.message_visible_to(text,timestamptz,boolean,text,text[],text)',
         'chat.message_visible_at(timestamptz,timestamptz,boolean,text,text[],text)',
         'chat.message_reply_preview_row(text,text)',
@@ -286,7 +287,7 @@ describe('#6835 one whisper rule: every entry reads the same answer sheet', () =
       const privileges = async (signatures: string[]) => (await database.query<{ fn: string; authenticated: boolean; anon: boolean }>(
         `SELECT s AS fn, has_function_privilege('authenticated', s::regprocedure, 'EXECUTE') AS authenticated,
                 has_function_privilege('anon', s::regprocedure, 'EXECUTE') AS anon
-           FROM unnest($1::text[]) s ORDER BY s`, [signatures])).rows
+           FROM unnest($1::text[]) s ORDER BY s COLLATE "C"`, [signatures])).rows
       expect(await privileges(clientCalled)).toEqual([...clientCalled].sort().map((fn) => ({ fn, authenticated: true, anon: false })))
       expect(await privileges(serverOnly)).toEqual([...serverOnly].sort().map((fn) => ({ fn, authenticated: false, anon: false })))
       expect((await database.query<{ gone: boolean }>(

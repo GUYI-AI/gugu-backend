@@ -10,6 +10,7 @@ const read = file => readFileSync(file, 'utf8')
 
 // Keep the upstream templates untouched so rerunning setup after an upstream upgrade uses the new routes.
 // pages: exact URL paths an extension serves from the API origin, each to one file of the gugu-pages service.
+// A path whose file is its own index.html is also served with a trailing slash, as web servers do for a directory.
 export function filesGateway(lds, cds, pages = {}) {
   const listeners = parse(lds)
   const clusters = parse(cds)
@@ -39,7 +40,9 @@ export function filesGateway(lds, cds, pages = {}) {
   })
   if (Object.keys(pages).length) {
     // First, so that the routes with a prefix do not take them.
-    routes.unshift(...Object.entries(pages).map(([url, file]) => ({
+    const paths = Object.entries(pages).flatMap(([url, file]) =>
+      (file === url.slice(1) + '/index.html' ? [url, url + '/'] : [url]).map(at => [at, file]))
+    routes.unshift(...paths.map(([url, file]) => ({
       name: 'gugu-page' + url.replaceAll('/', '-'), match: { path: url }, route: { cluster: 'gugu-pages', prefix_rewrite: '/' + file },
       typed_per_filter_config: structuredClone(functions.typed_per_filter_config),
     })))
@@ -88,31 +91,37 @@ export function filesImage(source) {
   return 'gugu-files:' + hash.digest('hex').slice(0, 16)
 }
 
-export function prepareFiles(stack, source, pages) {
+/** The service for the Compose file, and publish(), which writes its gateway configuration. Nothing is written before that. */
+export function prepareFiles(stack, source, { pages, inspect } = {}) {
   const envoy = path.join(stack, 'volumes/api/envoy')
   const config = path.join(stack, directory)
-  if (!existsSync(config)) mkdirSync(config)
-  if (!lstatSync(config).isDirectory()) throw Error('Expected a document service configuration directory')
+  if (existsSync(config) && !lstatSync(config).isDirectory()) throw Error('Expected a document service configuration directory')
   const files = ['lds.template.yaml', 'cds.yaml']
   const generated = filesGateway(...files.map(name => read(path.join(envoy, name))), pages)
-  files.forEach((name, i) => {
-    const file = path.join(config, name)
-    if (existsSync(file) && !lstatSync(file).isFile()) throw Error('Expected an ordinary generated Envoy file')
-    writeFileSync(file, generated[i], { mode: 0o644 })
-    chmodSync(file, 0o644)
-  })
-  return stringify({
+  const targets = files.map(name => path.join(config, name))
+  if (targets.some(file => existsSync(file) && !lstatSync(file).isFile())) throw Error('Expected an ordinary generated Envoy file')
+  const publish = () => {
+    if (!existsSync(config)) mkdirSync(config)
+    targets.forEach((file, i) => {
+      writeFileSync(file, generated[i], { mode: 0o644 })
+      chmodSync(file, 0o644)
+    })
+  }
+  const service = stringify({
     image: filesImage(source),
     pull_policy: 'never',
     build: { context: source.replaceAll('$', '$$$$'), dockerfile: 'services/files/Dockerfile' },
     restart: 'unless-stopped',
     user: process.getuid() === 0 ? '1000:1000' : process.getuid() + ':' + process.getgid(),
-    environment: { FILES_HOST: '0.0.0.0', FILES_DB_URL_FILE: '/run/files/db-url', FILES_JWKS_FILE: '/run/files/jwks' },
-    volumes: ['db-url', 'jwks'].map(name => `./${directory}/private/${name}:/run/files/${name}:ro`),
+    environment: { FILES_HOST: '0.0.0.0', FILES_DB_URL_FILE: '/run/files/db-url', FILES_JWKS_FILE: '/run/files/jwks',
+      // The internal port stays off the gateway; with inspection the functions reach it over the Compose network.
+      ...inspect && { FILES_ADMIN_HOST: '0.0.0.0', FILES_INSPECT_SECRET_FILE: '/run/files/inspect-secret' } },
+    volumes: ['db-url', 'jwks', ...inspect ? ['inspect-secret'] : []].map(name => `./${directory}/private/${name}:/run/files/${name}:ro`),
   }).trimEnd().split('\n').map(line => '    ' + line).join('\n')
+  return { service, publish }
 }
 
-export async function configureFiles(db, stack, keys) {
+export async function configureFiles(db, stack, keys, inspectSecret) {
   if (!keys || !JSON.parse(keys)?.keys?.length) throw Error('The document service needs the Edge key set')
   const dir = ensurePrivateDir(stack)
   const url = path.join(dir, 'db-url')
@@ -152,11 +161,22 @@ export async function configureFiles(db, stack, keys) {
     renameSync(pending, url)
   }
   privateFile(path.join(dir, 'jwks'), keys, 0o400)
+  if (inspectSecret) privateFile(path.join(dir, 'inspect-secret'), inspectSecret, 0o400)
 }
 
 // Clients open the document service once public.capabilities() names it.
 export const offerFiles = db => db.query("INSERT INTO gugu_install.capabilities(name) VALUES ('collab_files') ON CONFLICT DO NOTHING")
 
-/** With an extension the list is what it declares, whatever an earlier version of it left. */
-export const declareCapabilities = (db, names) => db.query(`WITH gone AS (DELETE FROM gugu_install.capabilities WHERE name <> ALL ($1::text[]))
-  INSERT INTO gugu_install.capabilities(name) SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS declared(name, n) ORDER BY n ON CONFLICT DO NOTHING`, [names])
+// Switches an operator declares by hand (README): no extension's list takes them back.
+const operatorCapabilities = ['ai_content_label', 'mobile_push']
+
+/** With an extension the list is what it declares, whatever an earlier version of it left, beside the operator's switches. */
+export const declareCapabilities = (db, names) => db.query(`WITH gone AS (DELETE FROM gugu_install.capabilities WHERE name <> ALL ($1::text[] || $2::text[]))
+  INSERT INTO gugu_install.capabilities(name) SELECT name FROM unnest($1::text[]) WITH ORDINALITY AS declared(name, n) ORDER BY n ON CONFLICT DO NOTHING`, [names, operatorCapabilities])
+
+// The newest client a server from a package supports (scripts/package-linux.mjs). Any other installation names none,
+// and one it named before is taken back.
+export const declareClientVersion = (db, version) => version
+  ? db.query(`INSERT INTO gugu_install.client_version (version) VALUES ($1)
+      ON CONFLICT (singleton) DO UPDATE SET version = excluded.version`, [version])
+  : db.query('DELETE FROM gugu_install.client_version')

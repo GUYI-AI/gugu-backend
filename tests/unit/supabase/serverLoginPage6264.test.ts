@@ -8,6 +8,7 @@ import {
   normalizeUserCode,
   otpStep,
   requestState,
+  signInAddress,
   type LoginView,
 } from '../../../supabase/functions/server-login/page'
 import { en, pageCopy, zh } from '../../../supabase/functions/server-login/copy'
@@ -73,6 +74,8 @@ describe('server-login 确认页', () => {
   it('结局页:允许 / 拒绝 / 过期各说清下一步', () => {
     expect(finalPage(zh, 'approved', 'gpu-01')).toContain('gpu-01 会在几秒内完成登录')
     expect(finalPage(zh, 'approved', 'gpu-01')).toContain('aria-current="step"><span>3</span>完成')
+    expect(finalPage(zh, 'approved', 'gpu-01')).toContain('<span>2</span>邮箱验证')
+    expect(finalPage(zh, 'approved', 'gpu-01', null, zh.phone.textStep)).toContain('<span>2</span>短信验证')
     expect(finalPage(zh, 'denied')).toContain('那台机器不会登上你的账号')
     expect(finalPage(zh, 'expired')).toContain('回到服务器终端，按里面的提示重新登录')
   })
@@ -157,6 +160,32 @@ describe('server-login page language', () => {
       const shown = finalPage(en, kind, 'box')
       expect(shown).toContain('<h1 class="warn">')
       expect(shown).not.toMatch(/(^|[}\s,])\.warn\{/m)
+    }
+  })
+})
+
+describe('server-login where phone sign-in is offered', () => {
+  it('reads what was typed as an email or a mainland number', () => {
+    expect(signInAddress(' Me@X.y ', true)).toBe('me@x.y')
+    for (const typed of ['138 0013-8000', '+86 13800138000', '8613800138000']) expect(signInAddress(typed, true)).toBe('+8613800138000')
+    for (const typed of ['', 'alice', '12345', '+85261234567', '+86 abc']) expect(signInAddress(typed, true)).toBe('')
+  })
+
+  it('takes email only where it is not offered, as before', () => {
+    expect(signInAddress(' 13800138000 ', false)).toBe('13800138000')
+    expect(emailStep(zh, view, 'ABCD-EFGH')).toContain('type="email"')
+    expect(emailStep(zh, view, 'ABCD-EFGH')).not.toContain('手机号')
+  })
+
+  it('asks for either, and speaks of the text message once a number was used', () => {
+    for (const copy of [zh, en]) {
+      const first = emailStep(copy, view, 'ABCD-EFGH', undefined, true)
+      expect(first).toContain(copy.phone.field)
+      expect(first).toContain('type="text"')
+      expect(first).toContain(`aria-current="step"><span>1</span>${copy.steps.check}`)
+      const second = otpStep(copy, view, 'ABCD-EFGH', '+8613800138000', { resent: true })
+      expect(second).toContain(`aria-current="step"><span>2</span>${copy.phone.textStep}`)
+      for (const said of [copy.phone.heading, copy.phone.resent, copy.phone.change]) expect(second).toContain(said)
     }
   })
 })

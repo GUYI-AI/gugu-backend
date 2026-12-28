@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import pg from 'pg'
-import { authAuditIndexPresent, foundationDigest, installFoundation, installReleases, releases } from '../../scripts/foundation.mjs'
+import { authAuditIndexPresent, foundationDigest, installFoundation, installReleases, releases, verifyInstalled } from '../../scripts/foundation.mjs'
 import { assertAllocatedProjectPublisher, assertNoChatFileHost } from './project-publisher-contract.mjs'
 import { assertConnectionAuthorityReader } from './platform-connection-authority-fixture.mjs'
 import { assertConnectionManagementGate } from './platform-connection-upgrade-fixture.mjs'
@@ -73,6 +73,16 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
         await db.query('CREATE INDEX audit_log_entries_created_at_id_idx ON pg_temp.audit_log_entries(created_at,id)')
         assert.equal(await check(), true)
       } finally { await db.query('ROLLBACK') }
+    })
+    await t.test('account erasure can find both kinds of message references in one GIN index', async () => {
+      assert.deepEqual(await query(`SELECT pg_get_indexdef(i.indexrelid, 1, true) AS recipients, pg_get_indexdef(i.indexrelid, 2, true) AS hidden,
+          first_key.opcname AS recipients_ops, second_key.opcname AS hidden_ops
+        FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam
+        JOIN pg_opclass first_key ON first_key.oid=i.indclass[0]
+        JOIN pg_opclass second_key ON second_key.oid=i.indclass[1]
+        WHERE i.indexrelid=to_regclass('chat.messages_erasure_refs_idx') AND i.indrelid='chat.messages'::regclass
+          AND am.amname='gin' AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indnkeyatts=2`),
+      [{ recipients: 'to_user_ids', hidden: 'deleted_for_user_ids', recipients_ops: 'array_ops', hidden_ops: 'jsonb_ops' }])
     })
     await t.test('every cascade from a message finds its rows by index', async () => {
       // Without one, each deleted message reads the whole referencing table, and erasing an account outlasts its request.
@@ -214,7 +224,12 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
         await db.query("UPDATE gugu_install.releases SET digest='first-foundation' WHERE version='foundation-v1'")
         await db.query("INSERT INTO gugu_install.releases(version,digest) VALUES('20261021100000_forum','x')")
         const unfinished = await ledger()
-        await assert.rejects(installFoundation(query), /stopped before it completed the first public release \(1 of 528 releases\)/)
+        await assert.rejects(installFoundation(query), /does not recognise the starting point of this database \(it has 1 of the 528 releases/)
+        await assert.rejects(verifyInstalled(query), /does not recognise the starting point/)
+        // The same with a server from a later foundation, which has none of them.
+        await db.query("DELETE FROM gugu_install.releases WHERE version='20261021100000_forum'")
+        await assert.rejects(verifyInstalled(query), error => /starting point/.test(error.message) && !/reset|empty/.test(error.message))
+        await db.query("INSERT INTO gugu_install.releases(version,digest) VALUES('20261021100000_forum','x')")
         assert.deepEqual(await ledger(), unfinished)
       } finally { await db.query('ROLLBACK') }
       assert.deepEqual(await ledger(), complete)

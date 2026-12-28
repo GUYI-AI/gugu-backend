@@ -8,7 +8,7 @@
 
 ## 在自己的 Linux 服务器上安装
 
-首次安装先按 [Linux 指南](docs/self-hosting-linux.md) 准备独立的 Supabase Docker 模板目录。安装和升级都运行 `pnpm run setup:linux --stack-dir /path/to/stack`。如果同一台机器上还有客户端源码，可加 `--client-dir /path/to/gugu` 写入客户端连接配置。升级请使用原目录，保留原有配置和数据。
+首次安装先按 [Linux 指南](docs/self-hosting-linux.md) 准备独立的 Supabase Docker 模板目录。安装和升级都运行 `pnpm run setup:linux --stack-dir /path/to/stack`。如果同一台机器上还有客户端源码，可加 `--client-dir /path/to/gugu` 写入客户端连接配置。装好后在官方客户端的登录页点**连接到你自己部署的咕咕**，填服务器地址。升级请使用原目录，保留原有配置和数据。
 
 国内拉取 Docker Hub 镜像慢时，可在 `/etc/docker/daemon.json` 的 `registry-mirrors` 列表中加入可信的 HTTPS 镜像源地址，按 [Docker 指南](https://docs.docker.com/docker-hub/image-library/mirror/#configure-the-docker-daemon) 重载配置。此设置仅适用于 Docker Hub，仍需能访问 `ghcr.io` 和 `public.ecr.aws`。
 
@@ -21,10 +21,10 @@
 ```sh
 pnpm install --frozen-lockfile
 # 在本机设置 SUPABASE_PROJECT_REF 和 SUPABASE_ACCESS_TOKEN；不要发到聊天或提交 Git。
-pnpm run setup --client-dir /path/to/gugu
+pnpm run setup
 ```
 
-工具会检查项目为空，在一个事务里安装基线，再按顺序安装后续 release；然后配置 API schema、部署 `server-login`、`attachments`、`group-webhook`、`bot-api`、`account-deletion` 和 `face`、设置附件回收任务，最后写入客户端 `.envs/local.env`。客户端获得公共 URL 和 anon key，保留原有网站、中转和下载站设置；`public.capabilities()` 不提供官方托管和官方模型，客户端就不显示它们。模型在客户端配置你自己的 Claude 账号或 API。
+工具会检查项目为空，在一个事务里安装基线，再按顺序安装后续 release；然后配置 API schema、部署 `server-login`、`attachments`、`group-webhook`、`bot-api`、`account-deletion`、`face` 和 `server-info`、设置附件回收任务，最后打印服务器地址。在官方客户端的登录页点**连接到你自己部署的咕咕**，填这个地址就能用。自己从源码构建客户端时，加 `--client-dir /path/to/gugu`，它会一并写好客户端的 `.envs/local.env`，保留里面原有的网站、中转和下载站设置。`public.capabilities()` 不提供官方托管和官方模型，客户端就不显示它们。模型在客户端配置你自己的 Claude 账号或 API。
 
 重复运行只接受版本和摘要一致的安装；遇到不认识的 schema 或摘要不同的安装会拒绝，不删除数据，也不改写安装账本。SMTP 与项目管理由安装者负责；客户端靠邮件验证码登录，因此需要配置自己的 SMTP。
 
@@ -34,6 +34,11 @@ pnpm run setup --client-dir /path/to/gugu
 - 之后的每个 `supabase/migrations/<版本>_<名字>.sql` 是一个 release，按顺序安装并记入 `gugu_install.releases`。除 `scripts/foundation.mjs` 里登记了新旧摘要的审核改写外，已发布的文件不再修改，改动一律发新文件。
 - 新建的 API 函数默认禁止客户端执行，由 release 显式授权。
 - 替换函数（`CREATE OR REPLACE`，也包括执行改过的 `pg_get_functiondef` 的补丁）会触发事件触发器 `gg_revoke_public_execute_on_functions`，收回 `PUBLIC`、`anon`、`authenticated` 的 EXECUTE。release 或回滚替换的函数如果要给这些角色调用，必须先记下授权（`aclexplode(proacl)`），替换完再还回去，做法见 `20261219130000_attachment_reply_inherits_recipients.sql`。`service_role` 的授权不受影响。
+- 回滚脚本（`ops/rollback-*.sql`）不能让登录和注册排队。在 Supabase 上，`DROP TRIGGER` 和任何改策略的语句，不管目标是哪张表，都会把 Supautils 名单上的 `auth`、`storage`、`realtime` 表全部锁到事务结束，还可能和正在进行的注册互相锁死。`tests/unit/scripts/rollbackSignInLocks.test.ts` 会拦住不照下面写的新脚本：
+  - 不写 `DROP TRIGGER`。函数也要删的，写 `DROP FUNCTION … CASCADE`，之前先查 `pg_depend`，确认不会带走别的；函数还有别的触发器在用的，用 `CREATE OR REPLACE TRIGGER` 原地换。
+  - `DROP FUNCTION … CASCADE` 也会带走调用这个函数的策略，只锁策略所在的那张表。
+  - 躲不开的策略语句放在最后，第一句写在轮询里：短等，拿不到就放手重试。轮询的写法见 `ops/rollback-account-session-check.sql`。
+  - 新加指向 `auth.users` 的外键会挡住注册：在脚本开头用同样的轮询，把 `auth.users` 和脚本要锁的其它表一次拿齐。
 - 登录前后均可调用 `public.capabilities()` 查看已安装的最新社区迁移时间戳和启用的功能，例如 `{"release":"20261215190000","capabilities":[]}`。功能名只控制入口显示，每个操作仍由数据库鉴权。
 - [挂接点清单](extension-surface.json) 列出私有 `hooks` schema 下的函数。扩展可以替换函数体，保留签名、属性和权限。社区迁移只用 `CREATE FUNCTION` 新增挂接点。若接口不兼容，用 `_v2` 等新名字并保留原函数。
 - `identity.machine_limits_for(uuid)` 调用 `hooks.machine_limits(uuid)`，默认读取安装级配置。设备所有权、群成员、消息与文件权限都由数据库判定。
@@ -44,6 +49,8 @@ pnpm run setup --client-dir /path/to/gugu
 附件上传、提交与签名下载使用你自己的 Supabase Storage。两种安装方式均为新库配置单文件 25 MiB、存储 1 GiB、每月下载 4 GiB 的初始限额。重新安装时保留已有设置，详见[文件传输限额](docs/file-transfer-budgets.md)。
 
 Linux 的 `setup:linux` 已经构建并启动协同编辑服务 `gugu-files`，同一台机器上无需再启动一份。用 Supabase Cloud 时，如需协同编辑，请[另行部署文档服务](docs/files-service.md)。没有该服务时，支持只读模式的客户端仍可打开 Markdown。
+
+《人工智能生成合成内容标识办法》要求的标识默认关闭，部署可以声明 `ai_content_label` 打开，见 [AI 生成内容标识](docs/ai-content-label.md)。
 
 ## 本地验证
 

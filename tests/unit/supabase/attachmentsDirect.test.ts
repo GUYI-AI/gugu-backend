@@ -31,7 +31,7 @@ const png = () => {
 }
 
 type Call = { method: string; key: string; headers: Record<string, string>; query: URLSearchParams }
-function world(opts: { stored?: boolean; busy?: boolean; object?: Uint8Array; size?: number; cleanup?: unknown[]; supabase?: boolean } = {}) {
+function world(opts: { stored?: boolean; busy?: boolean; object?: Uint8Array; size?: number; cleanup?: unknown[]; supabase?: boolean; collecting?: number } = {}) {
   const objects = new Map<string, Uint8Array>()
   if (opts.object) objects.set(OBJECT, opts.object)
   const calls: Call[] = []
@@ -112,6 +112,7 @@ function world(opts: { stored?: boolean; busy?: boolean; object?: Uint8Array; si
       return { data: null, error: null }
     }
     if (fn === 'file_blob_register') return { data: [{ blob_id: 'b1', created: true }], error: null }
+    if (fn === 'file_blob_settle' && rpcs.filter(r => r.fn === fn).length <= (opts.collecting ?? 0)) return { data: null, error: { hint: 'file_blob_deleting', message: 'being collected' } }
     if (fn === 'file_blob_settle') return { data: { status: 'ready', blob_id: 'b1', created: true }, error: null }
     if (fn === 'file_blob_gc_run_begin') return { data: { acquired: true, token: '11111111-1111-4111-8111-111111111111', batch_limit: 50, concurrency: 1 }, error: null }
     if (fn === 'file_blob_gc_run_renew' || fn === 'file_blob_gc_run_end') return { data: true, error: null }
@@ -247,6 +248,12 @@ describe('finish, commit and place on a direct key', () => {
     expect(f.of('file_managed_upload_registered')).toEqual([{ p_key: KEY, p_user: USER, p_document: null }])
     expect(f.of('file_managed_upload_closed')).toEqual([])
     expect(f.calls.map(c => c.method)).toEqual(['GET'])
+  })
+  it('the same content being collected: finish reads the object again before each new try', async () => {
+    const f = world({ object: png(), collecting: 2 })
+    await expect(handleFinish(f.deps, USER, { staging_key: KEY, file_name: 'shot.png', message_id: 'm1' })).resolves.toEqual({ status: 'ready' })
+    expect(f.calls.map(c => c.method)).toEqual(['GET', 'GET', 'GET'])
+    expect(f.of('file_blob_settle')).toHaveLength(3)
   })
   it('no object there: 409 upload_missing, nothing settled', async () => {
     const f = world()

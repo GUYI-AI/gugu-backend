@@ -37,6 +37,7 @@ import {
   normalizeUserCode,
   otpStep,
   requestState,
+  signInAddress,
   type LoginView,
   type MachineInfo,
   type MachineLimitRefusal,
@@ -49,6 +50,13 @@ const supabaseUrl = () => Deno.env.get('SUPABASE_URL')!
 const serviceKey = () => secretKey((name) => Deno.env.get(name))
 const anonKey = () => publishableKey((name) => Deno.env.get(name))
 const admin = () => createClient(supabaseUrl(), serviceKey(), { auth: { persistSession: false } })
+// The page takes a phone number where the installation tells its clients it offers phone sign-in.
+async function offersPhone(): Promise<boolean> {
+  const { data, error } = await createClient(supabaseUrl(), anonKey(), { auth: { persistSession: false } }).rpc('capabilities')
+  const names = (data as { capabilities?: unknown } | null)?.capabilities
+  if (error || !Array.isArray(names)) throw new Error('Could not read the installation capabilities')
+  return names.includes('phone_sign_in')
+}
 
 function randomUserCode(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8))
@@ -181,11 +189,21 @@ async function handlePoll(req: Request): Promise<Response> {
     case 'approved': {
       // 给这个人签一条**一次性**的 magiclink;server 拿它去 GoTrue 换自己的会话链。
       const { data: user, error: userError } = await client.auth.admin.getUserById(row.user_id!)
-      if (userError || !user.user?.email) {
+      let email = user.user?.email
+      // A phone account has no email and generate_link takes nothing else: it gets an address that receives no mail. Here,
+      // because both ways of approving (approveAs and the SSH grant) come through this poll.
+      if (user.user && !email && user.user.phone_confirmed_at) {
+        // Random: an address made from the account id could be registered by someone else first.
+        const aliased = await client.auth.admin.updateUserById(row.user_id!,
+          { email: `u-${crypto.randomUUID()}@machine.gugu.invalid`, email_confirm: true })
+        if (aliased.error) log('alias_error', { user_id: row.user_id, http_status: aliased.error.status })
+        email = aliased.data.user?.email
+      }
+      if (userError || !email) {
         log('poll_user_error', { user_id: row.user_id, http_status: userError?.status })
         return json({ error: 'server_error', error_description: 'approved user has no email' }, 500)
       }
-      const minted = await magiclinkMinter({ url: supabaseUrl(), serviceKey: serviceKey() })({ id: row.user_id!, email: user.user.email })
+      const minted = await magiclinkMinter({ url: supabaseUrl(), serviceKey: serviceKey() })({ id: row.user_id!, email })
       if (!minted.tokenHash) {
         log('poll_link_error', { user_id: row.user_id, http_status: minted.httpStatus })
         return json({ error: 'server_error', error_description: 'could not mint a login link' }, 500)
@@ -310,10 +328,11 @@ async function loadView(userCode: string): Promise<LoginView | null> {
 }
 
 /** 这条请求已经走完 / 过期 / 被拒:直接给结局页,❌ 再让人填邮箱。 */
-function unusableRequest(copy: PageCopy, view: LoginView): Response | null {
+async function unusableRequest(copy: PageCopy, view: LoginView): Promise<Response | null> {
   switch (requestState(view)) {
     case 'approved':
-      return html(finalPage(copy, 'alreadyApproved'))
+      // How it was approved is not on record.
+      return html(finalPage(copy, 'alreadyApproved', undefined, null, (await offersPhone()) ? copy.phone.step : undefined))
     case 'denied':
       return html(finalPage(copy, 'denied'))
     case 'refused':
@@ -355,13 +374,16 @@ async function deny(userCode: string): Promise<void> {
   log('denied')
 }
 
-async function gotrue(path: string, body: unknown, accessToken?: string): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+// `visitor` is the address Auth should count the request against: without it every code the page asks for comes from
+// this function's own address and shares one limit.
+async function gotrue(path: string, body: unknown, accessToken?: string, visitor?: string | null): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const response = await fetch(`${supabaseUrl()}/auth/v1${path}`, {
     method: 'POST',
     headers: {
       apikey: anonKey(),
       'content-type': 'application/json',
       ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+      ...(visitor ? { 'x-forwarded-for': visitor } : {}),
     },
     body: JSON.stringify(body),
   })
@@ -378,14 +400,14 @@ async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
     const userCode = normalizeUserCode(typed)
     const view = await loadView(userCode)
     if (!view) return html(codeEntryStep(copy, typed, copy.codeEntry.notFound))
-    return unusableRequest(copy, view) ?? html(emailStep(copy, view, userCode))
+    return await unusableRequest(copy, view) ?? html(emailStep(copy, view, userCode, undefined, await offersPhone()))
   }
   const form = await req.formData()
   const action = String(form.get('action') ?? '')
   const userCode = normalizeUserCode(String(form.get('code') ?? ''))
   const view = await loadView(userCode)
   if (!view) return html(codeEntryStep(copy, '', copy.codeEntry.gone))
-  const unusable = unusableRequest(copy, view)
+  const unusable = await unusableRequest(copy, view)
   if (unusable) return unusable
 
   if (action === 'deny') {
@@ -393,26 +415,32 @@ async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
     return html(finalPage(copy, 'denied'))
   }
 
-  const email = String(form.get('email') ?? '').trim().toLowerCase()
+  const phone = await offersPhone()
+  // An email or, where phone sign-in is offered, a number; the '@' tells them apart.
+  const email = signInAddress(String(form.get('email') ?? ''), phone)
+  const texted = email !== '' && !email.includes('@')
+  const address = texted ? { phone: email } : { email }
+  const visitor = texted ? clientIp(req) : null
+  const again = (error: string) => emailStep(copy, view, userCode, error, phone)
   if (action === 'send-code') {
-    if (!email) return html(emailStep(copy, view, userCode, copy.signIn.needEmail))
+    if (!email) return html(again(phone ? copy.phone.need : copy.signIn.needEmail))
     // 只给已有的咕咕账号发码:server 登录不是注册入口。
-    const sent = await gotrue('/otp', { email, create_user: false })
+    const sent = await gotrue('/otp', { ...address, create_user: false }, undefined, visitor)
     if (!sent.ok) {
       log('otp_send_error', { http_status: sent.status })
-      const message = sent.status === 429 ? copy.signIn.tooOften : copy.signIn.notSent
-      return html(form.get('resend') ? otpStep(copy, view, userCode, email, { error: message }) : emailStep(copy, view, userCode, message))
+      const message = sent.status === 429 ? copy.signIn.tooOften : texted ? copy.phone.notSent : copy.signIn.notSent
+      return html(form.get('resend') ? otpStep(copy, view, userCode, email, { error: message }) : again(message))
     }
     return html(otpStep(copy, view, userCode, email, { resent: Boolean(form.get('resend')) }))
   }
 
   if (action === 'approve') {
     const otp = String(form.get('otp') ?? '').replace(/\s+/g, '')
-    const verified = await gotrue('/verify', { type: 'email', email, token: otp })
+    const verified = await gotrue('/verify', { type: texted ? 'sms' : 'email', ...address, token: otp }, undefined, visitor)
     const accessToken = verified.data.access_token as string | undefined
     const userId = (verified.data.user as { id?: string } | undefined)?.id
     if (!verified.ok || !accessToken || !userId) {
-      return html(otpStep(copy, view, userCode, email, { error: copy.otp.wrong }))
+      return html(otpStep(copy, view, userCode, email, { error: texted ? copy.phone.wrong : copy.otp.wrong }))
     }
     // 这条网页会话只用来确认「是你本人」,确认完立刻作废,❌ 不在用户账号上留一条闲置会话。
     await gotrue('/logout?scope=local', {}, accessToken).catch(() => undefined)
@@ -420,9 +448,9 @@ async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
     const approval = await approveAs(userCode, userId)
     if (approval.status === 'refused') return html(finalPage(copy, 'machineLimit', view.machine?.hostname, approval.refusal))
     if (approval.status === 'failed') return html(finalPage(copy, 'failed'))
-    return html(finalPage(copy, 'approved', view.machine?.hostname))
+    return html(finalPage(copy, 'approved', view.machine?.hostname, null, texted ? copy.phone.textStep : undefined))
   }
-  return html(emailStep(copy, view, userCode))
+  return html(again(''))
 }
 
 const loginActions = { start: handleStart, poll: handlePoll, grant: handleGrant, view: handleAppView, decide: handleAppDecide }
