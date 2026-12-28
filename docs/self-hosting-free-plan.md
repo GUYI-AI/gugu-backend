@@ -48,7 +48,7 @@ Avoid removing search indexes to save space. Search relies on the partitioned in
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `pnpm setup` → `Unknown option: 'client-dir'` | `setup` is a built-in pnpm command | `pnpm run setup` |
+| `pnpm setup` changes your shell profile, or says `Unknown option: 'client-dir'` | `setup` is a built-in pnpm command | `pnpm run setup` |
 | Setup: `Set SUPABASE_ACCESS_TOKEN locally` | No personal access token in the environment | Create one (guide step 2) and export it |
 | Setup: `Supabase Management API ... HTTP 401/403` | Token expired, or scoped to another project | Create a token scoped to this project with Full access |
 | Setup: `Use a new dedicated project` | The database already has Gugu or other schemas | Use a new, empty project |
@@ -58,7 +58,7 @@ Avoid removing search indexes to save space. Search relies on the partitioned in
 | Sign-in: email address rejected | Supabase rejects some domains, e.g. `example.com` | Use a real address |
 | Email arrives with a link but no code | Templates were not updated | Configure SMTP, re-run setup, or add `{{ .Token }}` to the Magic Link and Confirm Signup templates |
 | The code is 8 digits, the client accepts 6 | Project default OTP length is 8 | Re-run setup (sets 6) or set the email OTP length to 6 in the Email provider settings |
-| `dev-app.sh` fails in `verify-dev-native` with `pty.node: No such file` | Native modules not built for Electron yet | `pnpm rebuild:native` |
+| Client from source: `dev-app.sh` fails in `verify-dev-native` with `pty.node: No such file` | Native modules not built for Electron yet | `pnpm rebuild:native` |
 | Clients stop connecting after a quiet week | Free project paused | Restore it in the dashboard |
 | A local agent does not answer | The agent CLI is not signed in on this machine | Sign in to that CLI (e.g. run `claude` once) or pick another installed CLI |
 

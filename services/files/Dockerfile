@@ -1,7 +1,7 @@
 # 文件服务镜像。构建上下文是仓库根目录(要用根上的锁文件):
 #   docker build -f services/files/Dockerfile -t gugu-files:<sha> .
 # 基础镜像按 index digest 钉死(amd64 / arm64 同一个 digest),取自 Docker Hub。
-ARG NODE_IMAGE=docker.io/library/node:24.14.0-bookworm-slim@sha256:d8e448a56fc63242f70026718378bd4b00f8c82e78d20eefb199224a4d8e33d8
+ARG NODE_IMAGE=docker.io/library/node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /src

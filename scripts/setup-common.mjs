@@ -3,8 +3,20 @@ import path from 'node:path'
 import { parseEnv } from 'node:util'
 
 export const apiSchemas = ['public', 'identity', 'chat', 'moments']
+/** What the Data API gets from its environment instead of a list. The name must not exist as a schema. */
+export const schemaPlaceholder = 'settings_are_in_the_database'
 export const edgeFunctions = ['server-login', 'attachments', 'group-webhook', 'bot-api', 'account-deletion', 'face', 'server-info']
 export const codeLine = '<p>Your Gugu sign-in code: <strong>{{ .Token }}</strong></p>\n'
+// The sign-in mail of a server this repository installs, in English and Chinese. The code stays out of the subject,
+// which lock screens and mail logs show.
+export const signInSubject = 'Your Gugu sign-in code · 咕咕登录验证码'
+export const signInMail = '<!doctype html><html><head><meta charset="utf-8"></head><body>' + [
+  ['en', 'Your Gugu sign-in code', 'Enter this code in Gugu to sign in:',
+    'The code can be used once.', "If you didn't ask for this code, you can ignore this email."],
+  ['zh-CN', '咕咕登录验证码', '请在咕咕中输入以下验证码完成登录：', '验证码仅可使用一次。', '如果不是你本人操作，可以忽略此邮件。'],
+].map(([lang, title, enter, once, ignore]) => `<div lang="${lang}"><h1>${title}</h1><p>${enter}</p>`
+  + '<p style="font-size:28px;letter-spacing:6px"><strong>{{ .Token }}</strong></p>'
+  + `<p>${once}</p><p>${ignore}</p></div>`).join('<hr>') + '</body></html>\n'
 
 export function checkClientDir(clientDir) {
   if (!clientDir) return
@@ -16,6 +28,27 @@ export function checkClientDir(clientDir) {
     throw new Error(hint)
   }
   if (manifest?.name !== 'gugu') throw new Error(hint)
+}
+
+/**
+ * @@@exposed-schemas - the Data API reads its settings from the role `authenticator` first and from its environment second. When it cannot
+ * read the role's while it reconnects, it goes on with the environment alone. So the role has the list, the environment
+ * has a name that cannot be loaded, and it serves nothing until it has read the role's settings again.
+ * Adds to a list that is already there: an extension keeps its own.
+ */
+export async function exposeSchemas(query, schemas, previous = '') {
+  const [row] = await query(`SELECT substr(c, length('pgrst.db_schemas=') + 1) AS list FROM pg_db_role_setting s, unnest(s.setconfig) c
+    WHERE s.setrole = 'authenticator'::regrole AND s.setdatabase = 0 AND c LIKE 'pgrst.db\\_schemas=%'`, true)
+  const present = row ? row.list.split(',').map(s => s.trim()).filter(Boolean) : []
+  if (!row && previous && previous !== schemaPlaceholder) {
+    const names = previous.split(',').map(s => s.trim()).filter(s => s && !schemas.includes(s))
+    const existing = await query('SELECT nspname FROM pg_namespace WHERE nspname = ANY($1::text[])', true, [names])
+    schemas = [...schemas, ...existing.map(r => r.nspname)]
+  }
+  if (schemas.every(schema => present.includes(schema))) return
+  const wanted = [...new Set([...present, ...schemas])]
+  const [{ statement }] = await query("SELECT format('ALTER ROLE authenticator SET pgrst.db_schemas = %L', $1::text) AS statement", true, [wanted.join(',')])
+  await query(statement)
 }
 
 async function vaultSecret(query, name, value) {

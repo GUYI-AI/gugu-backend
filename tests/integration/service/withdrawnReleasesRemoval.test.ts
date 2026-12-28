@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { rewindLaterReleases } from '../../support/opsRollback'
 
 const read = (path: string) => readFileSync(new URL('../../../' + path, import.meta.url), 'utf8')
 const removal = read('supabase/migrations/20261225081000_phone_sign_in_and_terms_consent_removed.sql')
@@ -24,7 +25,12 @@ async function state() {
 describe('removal of the withdrawn phone sign-in and terms consent releases', () => {
   beforeAll(() => db.connect())
   afterAll(() => db.end())
-  beforeEach(() => db.query('BEGIN'))
+  // 20261226179500_sign_in_by_phone puts phone sign-in back under its own name: the removal is tried on a database
+  // without it, as it first ran.
+  beforeEach(async () => {
+    await db.query('BEGIN')
+    await rewindLaterReleases(db, { through: 'rollback-sign-in-by-phone.sql' })
+  })
   afterEach(() => db.query('ROLLBACK'))
 
   it.each([

@@ -38,7 +38,7 @@ The same settings can be applied with the Management API (`PATCH /v1/projects/{r
 ## 3. Re-run setup
 
 ```sh
-pnpm run setup --client-dir ../gugu
+pnpm run setup
 ```
 
 With SMTP present, setup adds the 6-digit code to the **Magic link or OTP** and **Confirm sign up** templates and keeps any other text you wrote. It does not add the code twice. The earlier `WARNING: sign-in emails do not contain the 6-digit code yet` line no longer appears.

@@ -482,3 +482,50 @@ describe('group webhooks: posting rules (#420)', () => {
     })
   })
 })
+
+describe('webhooks bound to group topics', () => {
+  async function openTopic(room: Room) {
+    const result = await user<{ chat_id: string }>(room.owner,
+      "SELECT chat_id FROM chat.create_topic($1,NULL,'Builds',ARRAY[$2,$3])", [room.group, room.passive, room.member])
+    expect(result.error).toBeUndefined()
+    return { ...room, group: result.rows![0].chat_id }
+  }
+
+  it('uses source authority and topic recipients, with one timeline and one wake on replay', async () => {
+    await inRollback(async () => {
+      const source = await seedRoom()
+      const topic = await openTopic(source)
+      const { owner, member, admin, agent, passive } = source
+      const list = 'SELECT id FROM chat.group_webhooks_list($1,$2)'
+      expect((await user(member, list, [topic.group, member])).error?.code).toBe('42501')
+      const invalid = await user(owner, "SELECT id FROM chat.group_webhook_create($1,'Builds',ARRAY[$2],$3)",
+        [topic.group, agent, owner])
+      expect(invalid.error?.message).toContain('group_webhook_target_not_member')
+      const hook = await create(topic, 'Builds', [passive], admin)
+      expect(hook.chat_id).toBe(topic.group)
+      expect((await user(owner, list, [source.group, owner])).rows).toEqual([])
+      expect((await user(owner, list, [topic.group, owner])).rows).toEqual([{ id: hook.id }])
+      expect(await notices(source)).toHaveLength(0)
+      const first = await post(hook.token, 'Build done', 'build-1')
+      expect(first.ok).toBe(true)
+      expect(await post(hook.token, 'Build done', 'build-1')).toEqual(first)
+      expect((await db.query('SELECT chat_id, to_user_ids FROM chat.messages WHERE via_webhook=$1', [hook.id])).rows)
+        .toEqual([{ chat_id: topic.group, to_user_ids: [passive] }])
+      expect(await woken(first.message_id!)).toEqual([passive])
+      await db.query('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [topic.group, passive])
+      expect(await post(hook.token)).toMatchObject({ ok: false, error: 'targets_left_group' })
+    })
+  })
+
+  it('does not reroute new deliveries after a topic closes', async () => {
+    await inRollback(async () => {
+      const room = await seedRoom()
+      const topic = await openTopic(room)
+      const hook = await create(topic)
+      await db.query("UPDATE chat.chats SET status='archived' WHERE id=$1", [topic.group])
+      expect(await post(hook.token)).toMatchObject({ ok: false, error: 'group_unavailable' })
+      expect((await db.query('SELECT id FROM chat.messages WHERE via_webhook=$1', [hook.id])).rows).toEqual([])
+      expect((await user(room.owner, 'SELECT id FROM chat.group_webhooks_list($1,$2)', [topic.group, room.owner])).error?.code).toBe('42501')
+    })
+  })
+})

@@ -42,7 +42,7 @@ export async function checkExtensionSurface(query, releases) {
     assert.deepEqual(await query('SELECT identity.personal_principal_is_eligible(NULL) AS eligible'), [{ eligible: false }])
     for (const role of ['anon', 'authenticated']) {
       await query(`SET LOCAL ROLE ${role}`)
-      assert.deepEqual(await query('SELECT public.capabilities() AS result'), [{ result: { release, capabilities: [] } }])
+      assert.deepEqual(await query('SELECT public.capabilities() AS result'), [{ result: { release, capabilities: [], max_client_version: null } }])
       await query('RESET ROLE')
     }
     await query('UPDATE identity.installation_machine_limits SET max_machines=11, max_tunnel_machines=2 WHERE id')
@@ -69,7 +69,7 @@ export async function checkExtensionSurface(query, releases) {
     const id = '00000000-0000-4000-8000-000000000001'
     assert.deepEqual(await query(`SELECT * FROM identity.machine_limits_for('${id}')`),
       [{ max_machines: 7, max_tunnel_machines: 1, plan_id: id }])
-    assert.deepEqual(await query('SELECT public.capabilities() AS result'), [{ result: { release, capabilities: ['sample'] } }])
+    assert.deepEqual(await query('SELECT public.capabilities() AS result'), [{ result: { release, capabilities: ['sample'], max_client_version: null } }])
   } finally {
     await query('ROLLBACK')
   }

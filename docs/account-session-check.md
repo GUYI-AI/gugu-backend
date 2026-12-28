@@ -17,6 +17,8 @@ Who asks:
   Ending a sign-in, banning or deleting an account notifies the service,
   which rechecks every open document at once; it also rechecks after its listening connection is lost and every minute.
 - **Liveness**: `identity.user_is_live` is false for a banned or deleted account and for its agents.
+  Both presence reads give such an agent as offline (`identity.agent_presence_reach`), so a window already open is
+  told when the computer that ran it goes.
 - **Functions that verify a token with the sign-in server and then use the service key** must ask
   `account_is_enabled` themselves: the sign-in server's `/user` answers for a banned account.
 

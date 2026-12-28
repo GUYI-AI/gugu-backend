@@ -8,7 +8,7 @@ Licensed under the [GNU Affero General Public License v3.0](LICENSE). The client
 
 ## Install on your own Linux server
 
-Follow the [Linux guide](docs/self-hosting-linux.md) to prepare a private copy of the supported Supabase Docker template. Run `pnpm run setup:linux --stack-dir /path/to/stack` to install or upgrade. Add `--client-dir /path/to/gugu` only if you have the client source checkout on this machine.
+Follow the [Linux guide](docs/self-hosting-linux.md) to prepare a private copy of the supported Supabase Docker template. Run `pnpm run setup:linux --stack-dir /path/to/stack` to install or upgrade. Then choose **Connect to your own Gugu** on the sign-in screen of the released app and enter the server address. Add `--client-dir /path/to/gugu` only if you have the client source checkout on this machine.
 
 ## Install on your own Supabase Cloud project
 
@@ -19,10 +19,10 @@ You need Node 24, pnpm 10.28.2, your own Supabase account and a brand-new dedica
 ```sh
 pnpm install --frozen-lockfile
 # Set SUPABASE_PROJECT_REF and SUPABASE_ACCESS_TOKEN locally; never paste them into chat or commit them.
-pnpm run setup --client-dir /path/to/gugu
+pnpm run setup
 ```
 
-The tool checks that the project is empty, installs the foundation in one transaction and then the later releases in order; it configures the API schemas, deploys the `server-login`, `attachments`, `group-webhook`, `bot-api`, `account-deletion` and `face` functions, schedules attachment cleanup, and finally writes the client's `.envs/local.env`. The client receives the public URL and anon key and keeps its existing website, relay and package site settings; the client hides official hosting and models because `public.capabilities()` does not offer them. Models are configured in the client with your own Claude account or API key.
+The tool checks that the project is empty, installs the foundation in one transaction and then the later releases in order; it configures the API schemas, deploys the `server-login`, `attachments`, `group-webhook`, `bot-api`, `account-deletion`, `face` and `server-info` functions, schedules attachment cleanup, and prints the server address. In the released Gugu app choose **Connect to your own Gugu** on the sign-in screen and enter that address. With `--client-dir /path/to/gugu` it also writes `.envs/local.env` for a client you build from source, and keeps that file's website, relay and package site settings. The client hides official hosting and models because `public.capabilities()` does not offer them. Models are configured in the client with your own Claude account or API key.
 
 Re-running only accepts an installation with matching versions and digests; an unknown schema or a different installation digest is refused without deleting data or rewriting the installation ledger. SMTP and project administration are up to the installer; sign-in needs custom SMTP because the client signs in with an emailed code.
 
@@ -32,6 +32,11 @@ Re-running only accepts an installation with matching versions and digests; an u
 - Every later `supabase/migrations/<version>_<name>.sql` is a release, installed in order and recorded in `gugu_install.releases`. Published files are never edited, except the reviewed rewrites listed with their old and new digests in `scripts/foundation.mjs`; other changes ship as new files.
 - New API functions are closed to clients by default and granted explicitly in the release that adds them.
 - Replacing a function (`CREATE OR REPLACE`, including a patch that executes an edited `pg_get_functiondef`) fires the event trigger `gg_revoke_public_execute_on_functions`, which revokes EXECUTE from `PUBLIC`, `anon` and `authenticated`. A release or rollback that replaces a function those roles call must record its grants first (`aclexplode(proacl)`) and give them back after, as `20261219130000_attachment_reply_inherits_recipients.sql` does. Grants to `service_role` are not touched.
+- Rollback scripts (`ops/rollback-*.sql`) must not make sign-ins or sign-ups queue. On Supabase, `DROP TRIGGER` and any policy statement, on any table, lock every `auth`, `storage` and `realtime` table on Supautils' lists until the transaction ends, and can deadlock with a sign-up in progress. `tests/unit/scripts/rollbackSignInLocks.test.ts` refuses a new script that does not follow this:
+  - Do not write `DROP TRIGGER`. When the function goes too, write `DROP FUNCTION … CASCADE`, after checking in `pg_depend` that it takes nothing else with it. When other triggers use the function, replace the trigger in place with `CREATE OR REPLACE TRIGGER`.
+  - `DROP FUNCTION … CASCADE` also takes a policy that calls the function, and locks only the table of that policy.
+  - Put a policy statement that cannot be avoided at the end, the first one inside a loop that waits briefly, lets go and tries again. `ops/rollback-account-session-check.sql` has such a loop.
+  - A new foreign key to `auth.users` stops sign-ups: take `auth.users` and the other tables the script locks at its start, together, in the same kind of loop.
 - Before or after login, call `public.capabilities()` to get the latest installed community migration timestamp and the enabled features, e.g. `{"release":"20261215190000","capabilities":[]}`. The list is what `hooks.capabilities()` names, followed by the rows of `gugu_install.capabilities` it did not name. The hook is only for names you add on your own server. Installers and extensions declare rows and leave it alone. Feature names control visibility only. The database still checks each operation.
 - [Extension hooks](extension-surface.json) live in the private `hooks` schema. Extensions can replace bodies while preserving signatures, attributes and privileges. Community migrations add functions with `CREATE FUNCTION` only. For an incompatible contract, add a new name such as `_v2` and keep the old one.
 - `identity.machine_limits_for(uuid)` calls `hooks.machine_limits(uuid)`, which reads installation-level settings by default. Device ownership, group membership, message and file permissions are all enforced by the database.
@@ -57,6 +62,8 @@ Both setup commands initialize a new installation with a 25 MiB file limit, 1 Gi
 On Linux, `setup:linux` builds and starts `gugu-files` for collaborative editing. Run only that instance. For Supabase Cloud, [deploy the document service separately](docs/files-service.md) if you need editing. Clients with read-only support can open Markdown without this service.
 
 ## Local verification
+
+For China's AI-generated content labelling rules, an installation can declare `ai_content_label`; see [AI content labels](docs/ai-content-label.md) (in Chinese).
 
 Mobile push notifications are not part of this backend: an installation offers them by declaring the
 `mobile_push` capability and running its own delivery service. Clients register a phone only where it is declared.

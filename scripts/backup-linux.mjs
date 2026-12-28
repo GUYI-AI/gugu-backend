@@ -3,7 +3,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { parseArgs, parseEnv } from 'node:util'
 import { offlinePackage } from './offline-package.mjs'
 import { command, interruptible, outliveTerminal, tar, toolImage } from './setup-session.mjs'
 
@@ -63,3 +63,5 @@ const record = path.join(stack, '.gugu-backup.json')
 writeFileSync(record, JSON.stringify({ at: at.toISOString(), file, bytes: statSync(file).size }) + '\n', { mode: 0o600 })
 chmodSync(record, 0o600)
 console.log('Backup: ' + file + '\nIt holds every key and message of this server. Keep it private, and keep a copy on another machine.')
+const { OSS_BUCKET } = parseEnv(readFileSync(path.join(stack, '.env'), 'utf8'))
+if (OSS_BUCKET) console.log('Attached files are NOT in it: they are in the OSS bucket ' + OSS_BUCKET + '. Protect them there.')
