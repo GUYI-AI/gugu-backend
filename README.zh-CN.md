@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-[咕咕](https://github.com/GUYI-AI/gugu) 的社区后端：身份、消息、同步、设备通信、权限和基础文件能力，运行在你自己的 Supabase 项目上。官方云托管、套餐、模型网关和支付由官方另行运营，不在开源范围内，社区安装也不需要它们。
+[咕咕](https://github.com/GUYI-AI/gugu) 的社区后端：身份、消息、同步、设备通信、权限和文件能力，运行在你自己的 Linux 服务器或 Supabase 项目上。官方发布的咕咕应用可以直接连接，没有授权密钥，也不需要激活。客户端同样开源（[GUYI-AI/gugu](https://github.com/GUYI-AI/gugu)，修改版 Apache 2.0）。官方运营的托管服务（官方模型、云电脑、支付、手机推送）和团队组织账号不在本仓，社区安装不依赖它们；对你的服务器意味着什么，见[开源范围与自己部署](https://github.com/GUYI-AI/gugu/blob/dev/README.zh-CN.md#开源范围与自己部署)。
 
 本仓按 [GNU Affero General Public License v3.0](LICENSE) 发布；客户端也会用到的 [`packages/files-core`](packages/files-core) 单独按 [Apache License 2.0](packages/files-core/LICENSE) 发布。署名声明见 [NOTICE](NOTICE)。
 
