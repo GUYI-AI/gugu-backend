@@ -1,4 +1,4 @@
-import { spawnSync, type ChildProcess } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { expect } from 'vitest'
 
 /**
@@ -58,20 +58,6 @@ function closed(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => child.once('close', () => resolve()))
 }
 
-/** 子进程退出、且它的 stdout/stderr 已读尽。 */
-export function awaitExit(
-  step: string,
-  child: ChildProcess,
-): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  return awaitPending(
-    step,
-    new Promise((resolve, reject) => {
-      child.once('error', (error) => reject(new Error(`${step}: ${error.message}`)))
-      void closed(child).then(() => resolve({ code: child.exitCode, signal: child.signalCode }))
-    }),
-  )
-}
-
 /**
  * 反复读 `read()`,直到它给出一个值(非 undefined)。`producer` 是产出这个事实的进程:
  * 它一旦退出而事实还没出现,就立刻 reject —— 不再有任何人能让它出现。
@@ -100,35 +86,4 @@ export function awaitFact<T>(
       }
     })(),
   )
-}
-
-function parentPid(pid: number): number | undefined {
-  const run = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' })
-  const value = Number.parseInt(run.stdout?.trim() ?? '', 10)
-  return Number.isInteger(value) ? value : undefined
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
-/**
- * 等这些 pid 从进程表里消失(被收尸)。「没被收尸」本身不是一个会发生的事件,所以同时等那个**能证明
- * 收尸失败**的事件:进程被 init/launchd 收养(ppid 变成 1)—— 它的父进程已经死了、它自己还活着,
- * 这就是孤儿,当场响亮失败。只有「父进程还活着、就是不杀它」这一种没有事件,会挂到 job 上限、心跳指名。
- */
-export function awaitReaped(step: string, pids: number[]): Promise<void> {
-  if (process.platform === 'win32') throw new Error(`${step}: awaitReaped reads ppid via ps and is POSIX-only`)
-  return awaitFact(step, () => {
-    const alive = pids.filter(isAlive)
-    if (alive.length === 0) return true
-    const orphans = alive.filter((pid) => parentPid(pid) === 1)
-    if (orphans.length > 0) throw new Error(`${step}: pid ${orphans.join(',')} was orphaned (ppid=1) instead of reaped`)
-    return undefined
-  }, { intervalMs: 100 }).then(() => undefined)
 }

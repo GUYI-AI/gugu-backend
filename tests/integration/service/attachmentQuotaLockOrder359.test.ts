@@ -3,11 +3,11 @@ import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 // These transactions must commit so their competitors can see the same receipt.
-// A controller holds the real quota lock, queues registration first, then queues
-// the original writer. Releasing it exposes receipt -> quota / quota -> receipt
-// on the predecessor. No RPC, row lock, quota check or trigger is mocked.
+// A controller holds the uploader's real content lock, queues registration first,
+// then queues the original writer. Releasing it exposes receipt -> lock / lock -> receipt
+// in a writer that reads before it locks. No RPC, row lock, quota check or trigger is mocked.
 const url = process.env.GUGU_INTEGRATION_DATABASE_URL ?? ''
-const quota = "hashtextextended('gugu:file-transfer:quota',0)"
+const contentLock = (owner: string) => `hashtextextended('gugu:file-content:${owner}',0)`
 const clients: pg.Client[] = []
 let monitor: pg.Client
 const settings = {
@@ -121,8 +121,8 @@ const commit = `SELECT id,file_item_id,file_version FROM chat.attachment_commit(
 const stamp = async (item: string) =>
   (await monitor.query<{ at: string }>('SELECT updated_at::text AS at FROM chat.workspace_items WHERE id=$1', [item])).rows[0]!.at
 
-describe('quota admission before attachment receipt and file rows #359', () => {
-  it.each(['new-file', 'new-content', 'settle-replay'] as const)('%s and registration complete in the established quota order', async mode => fixture(async f => {
+describe('content lock before attachment receipt and file rows #359', () => {
+  it.each(['new-file', 'new-content', 'settle-replay'] as const)('%s and registration complete in the established lock order', async mode => fixture(async f => {
     let item: string | null = null
     let read: string | null = null
     if (mode === 'new-content') {
@@ -140,7 +140,7 @@ describe('quota admission before attachment receipt and file rows #359', () => {
     const controller = await connect(), registration = await connect(), writer = await connect(), probe = await connect()
     const [controllerPid, registrationPid, writerPid] = await Promise.all([pid(controller), pid(registration), pid(writer)])
     await controller.query('BEGIN')
-    await controller.query(`SELECT pg_advisory_xact_lock(${quota})`)
+    await controller.query(`SELECT pg_advisory_xact_lock(${contentLock(f.owner)})`)
     const a = transaction(registration, f.owner, 'service_role', register, [next.key, f.owner])
     let b: ReturnType<typeof transaction> | undefined
     let receiptLocked = false
@@ -187,7 +187,7 @@ describe('quota admission before attachment receipt and file rows #359', () => {
       .toBe(mode === 'new-content' ? 18 : 11)
   }))
 
-  it('retention release leaves copy rows unlocked while queued for quota', async () => fixture(async f => {
+  it('retention release leaves copy rows unlocked while queued for the content lock', async () => fixture(async f => {
     const file = await upload(f, 11)
     expect((await transaction(monitor, f.owner, 'service_role', register, [file.key, f.owner])).error).toBeNull()
     const sent = await transaction(monitor, f.owner, 'authenticated', commit, [file.key, randomUUID(), f.chat, f.owner, null, null])
@@ -196,7 +196,7 @@ describe('quota admission before attachment receipt and file rows #359', () => {
     const controller = await connect(), writer = await connect(), probe = await connect()
     const [controllerPid, writerPid] = await Promise.all([pid(controller), pid(writer)])
     await controller.query('BEGIN')
-    await controller.query(`SELECT pg_advisory_xact_lock(${quota})`)
+    await controller.query(`SELECT pg_advisory_xact_lock(${contentLock(f.owner)})`)
     // The predecessor uses pg_try_advisory_xact_lock and can return before
     // quota becomes available. Keep its real transaction open after that call:
     // its copy-row lock must remain observable until the probe has run.
@@ -217,15 +217,15 @@ describe('quota admission before attachment receipt and file rows #359', () => {
           `SELECT $2::int=ANY(pg_blocking_pids($1::int)) AND EXISTS (
             SELECT 1 FROM pg_locks l WHERE l.pid=$1::int AND NOT l.granted
               AND l.locktype='advisory' AND l.mode='ExclusiveLock' AND l.objsubid=1
-              AND l.classid=(((${quota}) >> 32) & 4294967295)::oid
-              AND l.objid=((${quota}) & 4294967295)::oid
+              AND l.classid=(((${contentLock(f.owner)}) >> 32) & 4294967295)::oid
+              AND l.objid=((${contentLock(f.owner)}) & 4294967295)::oid
           ) AS waiting`, [writerPid, controllerPid])
         if (waiting.rows[0]?.waiting) { quotaQueued = true; break }
         if (transactionFinished) {
           expect((await releasing).error).toBeNull()
           throw new Error('RIG-FAIL: retention transaction finished without reaching its commit barrier')
         }
-        if (Date.now() >= end) throw new Error('RIG-FAIL: retention call neither returned nor queued for the exact quota lock')
+        if (Date.now() >= end) throw new Error('RIG-FAIL: retention call neither returned nor queued for the exact content lock')
         await new Promise(resolve => setTimeout(resolve, 10))
       }
       await probe.query('BEGIN')
