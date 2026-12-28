@@ -30,7 +30,8 @@ export async function installCloud({ ref, token, signal, onStep = () => {}, log 
     return result
   }
   async function cli(args) {
-    try { return await exec(path.join(root, 'node_modules/.bin/supabase'), args, { cwd: root, signal, env: { ...process.env, SUPABASE_ACCESS_TOKEN: token }, maxBuffer: 8 * 1024 * 1024 }) }
+    // The package's own script: node_modules/.bin holds shell shims, which Windows cannot start this way.
+    try { return await exec(process.execPath, [path.join(root, 'node_modules/supabase/dist/supabase.js'), ...args], { cwd: root, signal, env: { ...process.env, SUPABASE_ACCESS_TOKEN: token }, maxBuffer: 8 * 1024 * 1024 }) }
     catch (error) {
       // stderr only: on stdout the CLI prints the project keys.
       const reason = String(error.stderr ?? '').replaceAll(token, '[redacted]').replace(/\bsbp?_[\w-]+|\beyJ[\w.-]+/g, '[redacted]').trim().slice(-2000)

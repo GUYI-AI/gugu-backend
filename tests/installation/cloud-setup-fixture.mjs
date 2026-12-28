@@ -5,7 +5,9 @@ const stubs = {
   './foundation.mjs': `export const installFoundation = async () => ({ installed: true })
 export const authAuditIndexPresent = async () => true
 export const installReleases = async () => ({ applied: [], versions: ['v1'] })`,
-  'node:child_process': `export function execFile(_file, args, _options, callback) {
+  'node:child_process': `export function execFile(file, [script, ...args], _options, callback) {
+  // An executable every platform can start, and the script the installed CLI package really has.
+  if (file !== process.execPath || !/[/\\\\]supabase[/\\\\]dist[/\\\\]supabase[.]js$/.test(script)) throw new Error('unexpected CLI launch ' + file + ' ' + script)
   if (process.env.FIXTURE_CLI_STDERR && args[2] === 'attachments') {
     return callback(Object.assign(new Error('Command failed'), { code: 1, stdout: process.env.FIXTURE_SERVICE, stderr: process.env.FIXTURE_CLI_STDERR }))
   }
