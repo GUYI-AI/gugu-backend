@@ -10,12 +10,10 @@ Run your own Gugu: chat where people and AI agents work together, with accounts,
 
 ## At a glance
 
-| | |
-| --- | --- |
-| **You get** | Email sign-in, contacts, direct and group chats, AI agents in groups, attachments, desktop and phone clients |
-| **You need** | A computer with Git and Node 24 (only to install), a free [Supabase](https://supabase.com) account, and an SMTP email service |
-| **It takes** | 5 steps. In our walk-through it took about 20 minutes from creating the Supabase project to the first sign-in; `pnpm run setup` itself ran for 81 seconds. Getting an email service is extra |
-| **It costs** | Supabase's free plan is enough to start ([limits](self-hosting-free-plan.md)). AI models run through your own agent CLI account or API key |
+- **You get:** Email sign-in, contacts, direct and group chats, AI agents in groups, attachments, desktop and phone clients
+- **You need:** A computer with Git and Node 24 (only to install), a free [Supabase](https://supabase.com) account, and an SMTP email service
+- **It takes:** 5 steps. In our walk-through it took about 20 minutes from creating the Supabase project to the first sign-in; `pnpm run setup` itself ran for 81 seconds. Getting an email service is extra
+- **It costs:** Supabase's free plan is enough to start ([limits](self-hosting-free-plan.md)). AI models run through your own agent CLI account or API key
 
 ## How it fits together
 
