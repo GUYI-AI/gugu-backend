@@ -64,7 +64,7 @@ export async function configureAttachments(query, url) {
   const defaults = {
     storage_global_bytes: GiB, storage_account_bytes: GiB, storage_group_bytes: GiB,
     download_global_bytes: 4 * GiB, download_account_bytes: 4 * GiB, download_group_bytes: 4 * GiB,
-    file_max_bytes: 25 * 1024 ** 2, upload_permit_seconds: 7200,
+    storage_warning_percent: 80, file_max_bytes: 25 * 1024 ** 2, upload_permit_seconds: 7200,
     upload_edge_seconds: 400, upload_sign_seconds: 7200, upload_inflight_seconds: 600,
     sign_window_seconds: 60, sign_account_count: 100, sign_group_count: 100,
   }

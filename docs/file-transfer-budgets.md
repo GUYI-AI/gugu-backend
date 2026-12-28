@@ -49,6 +49,7 @@ Downloads do not acquire the installation-wide storage/inventory/GC advisory loc
 | --- | --- |
 | `storage_global_bytes`, `storage_account_bytes`, `storage_group_bytes` | Physical storage and held upload allowance, in bytes |
 | `download_global_bytes`, `download_account_bytes`, `download_group_bytes` | Monthly egress reservations/observations, in bytes |
+| `storage_warning_percent` | 1–100: a group's managers are warned once its storage is this full. Setup writes 80 |
 | `file_max_bytes` | Public upload permit ceiling |
 | `upload_permit_seconds` | Must equal the selected provider's enforceable policy lifetime |
 | `upload_edge_seconds`, `upload_sign_seconds`, `upload_inflight_seconds` | The three bounds that end an upload hold; see [release time](#upload-release-time). Required before issuing and before migration `20261120000000` |
