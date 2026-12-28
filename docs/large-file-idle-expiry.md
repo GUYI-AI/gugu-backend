@@ -2,7 +2,7 @@
 
 Status display uses the read-only `file_resolve_as` entry point (`attachments/file-resolve`). It reuses the original actor, message and file ACL and returns `ready`, `expired` or `gone`. It never signs a URL, reserves a download, changes `last_download_at`, or refreshes retention. Signing belongs to an actual byte request. Project-file resolution extends this same entry point instead of adding another resolver.
 
-This release follows the transfer budget boundary and reuses its storage inventory, reference attribution and atomic quota lock. It does not implement project-local resolution, temporary transfers, public-media migration or client UI. Permanent files are never quota or LRU eviction candidates.
+This release follows the transfer budget boundary and reuses its storage inventory, reference attribution and atomic quota admission. It does not implement project-local resolution, temporary transfers, public-media migration or client UI. Permanent files are never quota or LRU eviction candidates.
 
 ## Deployment policy
 
@@ -12,7 +12,7 @@ Existing references receive a fresh `retention_started_at` at upgrade. Their ori
 
 ## Expiration and collection
 
-Maintenance tries the existing quota lock and skips a busy pass instead of waiting on a writer. The original scheduled tick calls service-only `file_transfer_expire` before checking whether its queue is empty; an idle file therefore creates collection work even when nothing was previously queued. The HTTP collector repeats this bounded, idempotent check for manual invocations and uses the existing blob collector. Only files larger than `large_file_bytes` expire this way; no group is exempt. A live download capability defers expiry. Old unregistered public-media pointers are left to the separately coordinated private-media migration; this release collects registered blobs only.
+Maintenance tries each file owner's content lock and skips that owner's files for this pass instead of waiting on a writer. The original scheduled tick calls service-only `file_transfer_expire` before checking whether its queue is empty; an idle file therefore creates collection work even when nothing was previously queued. The HTTP collector repeats this bounded, idempotent check for manual invocations and uses the existing blob collector. Only files larger than `large_file_bytes` expire this way; no group is exempt. A live download capability defers expiry. Old unregistered public-media pointers are left to the separately coordinated private-media migration; this release collects registered blobs only.
 
 Expiry marks the group reference and returns `status: expired` from the same authorized download entry point, without a URL or a new download reservation. It preserves the message, item, versions, SHA and blob identity. Forwarding an expired source refuses before creating a reference. Clients can render “File expired” and offer the sender the existing upload/send action when a local copy is available. Client presentation is a separate acceptance cell, not proven by backend contracts.
 

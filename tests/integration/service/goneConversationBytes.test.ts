@@ -48,7 +48,7 @@ const jobs = async (blob: string) => (await db.query('SELECT status FROM chat.fi
 /** Time passes until whatever is queued for this blob is due, then the collector claims. */
 async function collected(blob: string) {
   await db.query("UPDATE chat.file_blob_gc SET next_attempt_at=now()-interval '1 second' WHERE blob_id=$1", [blob])
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-transfer:quota', 0))")
+  await db.query('SELECT chat.file_content_lock(p_blobs => ARRAY[$1::uuid])', [blob])
   return (await db.query('SELECT * FROM chat.file_blob_gc_claim(500,600)')).rows.filter((row) => row.blob_id === blob)
 }
 

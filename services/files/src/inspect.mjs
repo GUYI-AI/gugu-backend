@@ -3,7 +3,7 @@
 // 这个常驻进程没有那道限额。这里不持有任何存储凭据 —— 能读哪个对象,由调用方签的那条请求决定。
 
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { Denied, bearerFromAuthorization } from './auth.mjs'
+import { Denied } from './auth.mjs'
 
 /** 等长才比内容;比较时间不随第一个不同的位置变。 */
 export function sameSecret(/** @type {string | null} */ offered, /** @type {string} */ secret) {

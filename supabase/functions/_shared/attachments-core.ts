@@ -23,7 +23,6 @@ import { type Inspector, inspectFileStream } from './file-inspection.ts'
 import { objectHeaders, sniff } from './blob-sniff.ts'
 import { fileRef, handleFileDownload } from './file-transfer-core.ts'
 import {
-  CDN_SIGN_TTL_SECONDS,
   type CdnConfig,
   type FetchLike,
   IMMUTABLE,

@@ -48,7 +48,7 @@ async function race(kind='download',sameId=false,chat:string|null=null,distinctA
   if(kind==='download') {
     await db.query('BEGIN')
     await db.query("SELECT 1 FROM chat.file_transfer_limits WHERE scope='global' AND scope_id='*' FOR UPDATE")
-  } else await db.query("SELECT pg_advisory_lock(hashtextextended('gugu:file-transfer:quota',0))")
+  } else await db.query("SELECT pg_advisory_lock(hashtextextended('gugu:file-quota:global:*',0))")
   const tasks=clients.map(async(c)=>{
     const id=sameId?shared:randomUUID();ids.push(id)
     try { return {row:(await c.query('SELECT * FROM chat.file_transfer_reserve($1,$2,$3,$4,1,$5)',[id,kind,distinctAccounts?randomUUID():owner,chat,'contract'])).rows[0]} }
@@ -68,19 +68,20 @@ async function race(kind='download',sameId=false,chat:string|null=null,distinctA
     expect(waiting).toHaveLength(8)
   } catch(error) { setupFailure=error } finally {
     if(kind==='download') await db.query('COMMIT')
-    else await db.query("SELECT pg_advisory_unlock(hashtextextended('gugu:file-transfer:quota',0))")
+    else await db.query("SELECT pg_advisory_unlock(hashtextextended('gugu:file-quota:global:*',0))")
   }
   try { const results=await Promise.all(tasks); if(setupFailure) throw setupFailure; return results }
   finally { await Promise.all(clients.map(c=>c.end())) }
 }
 describe('real concurrent quota admission',()=>{
-  it('downloads do not queue behind the installation-wide storage and GC lock',async()=>{
+  it('a download of bytes the room holds does not queue behind the owner\'s uploads or admission',async()=>{
     const control=new pg.Client({connectionString:url,application_name:'file-quota-lock-control'})
     const reader=new pg.Client({connectionString:url,application_name:'file-quota-download'})
     await control.connect();await reader.connect()
     await reader.query("SELECT set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:owner,role:'authenticated'})])
-    await db.query("SELECT pg_advisory_lock(hashtextextended('gugu:file-transfer:quota',0))")
-    const waiting=control.query("SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-transfer:quota',0))")
+    const uploadLocks="hashtextextended('gugu:file-content:'||$1,0)),pg_advisory_lock(hashtextextended('gugu:file-quota:global:*',0)"
+    await db.query(`SELECT pg_advisory_lock(${uploadLocks})`,[owner])
+    const waiting=control.query("SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-content:'||$1,0))",[owner])
     let downloading:Promise<pg.QueryResult>|undefined
     let finished=false
     try {
@@ -99,10 +100,10 @@ describe('real concurrent quota admission',()=>{
         if(locks.length) break
         await new Promise(resolve=>setTimeout(resolve,10))
       }
-      expect(finished,'download completed while the confirmed global lock remained held').toBe(true)
+      expect(finished,'download completed while the confirmed upload locks remained held').toBe(true)
       expect((await downloading).rows[0].r.status).toBe('ready')
     } finally {
-      await db.query("SELECT pg_advisory_unlock(hashtextextended('gugu:file-transfer:quota',0))")
+      await db.query('SELECT pg_advisory_unlock_all()')
       await Promise.allSettled([waiting,downloading])
       await control.end();await reader.end()
     }

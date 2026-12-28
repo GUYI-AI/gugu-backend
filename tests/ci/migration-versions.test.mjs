@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {test} from 'node:test'
 import {fileURLToPath, pathToFileURL} from 'node:url'
-import {checkTree, checkPullRequest, githubReader, checkGitHub, localTree} from '../../scripts/ci/migration-versions.mjs'
+import {checkTree, checkPullRequest, checkGitHub, localTree} from '../../scripts/ci/migration-versions.mjs'
 
 const empty = {schema: 1, duplicates: {}}
 const sha = n => n.toString(16).padStart(40, '0')

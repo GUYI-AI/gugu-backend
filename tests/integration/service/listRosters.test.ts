@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
 
 /**
  * chat.list_rosters (20261212200504): many rooms' lean rosters in one read. Its seats are, room by room, the rows
- * chat.list_member_ids returns (who, role, listen mode), plus each member's type; people[] carries each seated person and
+ * chat.list_member_ids returns (who, role, listen mode), plus each member's type, join time, join point and read position; people[] carries each seated person and
  * each seated agent's owner once.
  */
 let db: pg.Client
@@ -45,7 +45,7 @@ async function as<T>(user: string, sql: string, args: unknown[] = []): Promise<T
   await db.query('RESET ROLE')
   return rows
 }
-type Rosters = { rooms: Array<{ chat_id: string; complete: boolean; roster_v: number; seats: Array<[string, string, string, string | null]> }>; people: Array<Record<string, unknown>>; complete: boolean }
+type Rosters = { rooms: Array<{ chat_id: string; complete: boolean; roster_v: number; seats: Array<[string, string, string, string | null, string, number, number]> }>; people: Array<Record<string, unknown>>; complete: boolean }
 const rosters = async (user: string, ids: string[] | null = null) => (await as<{ v: Rosters }>(user, 'SELECT chat.list_rosters($1) v', [ids]))[0]!.v
 
 it('answers every group of my list with the seats list_member_ids shows, and their people once', async () => {
@@ -113,4 +113,41 @@ it('refuses more than 200 ids and a caller who is not live', async () => {
   await db.query('UPDATE identity.users SET removed_at=now() WHERE id=$1', [me])
   await expect(rosters(me!)).rejects.toMatchObject({ code: '42501' })
   await db.query('ROLLBACK TO SAVEPOINT a')
+})
+
+it('uses the same active seats as the public view without adding a public column or granting access to the private view', async () => {
+  const view = 'chat_private.active_seat_positions'
+  const { rows: [definitions] } = await db.query(`
+    SELECT pg_get_viewdef('chat.active_members'::regclass, false) AS visible,
+           pg_get_viewdef($1::regclass, false) AS internal, reloptions
+      FROM pg_class WHERE oid = $1::regclass`, [view])
+  expect(definitions.reloptions).toContain('security_invoker=true')
+  expect(definitions.visible).not.toContain('m.joined_seq')
+  expect(definitions.internal.replace(/,\s+m\.joined_seq(?=\s+FROM)/, '')).toBe(definitions.visible)
+  const { rows } = await db.query(`
+    SELECT rolname FROM pg_roles
+     WHERE rolname IN ('anon', 'authenticated', 'service_role', 'gugu_files')
+       AND has_any_column_privilege(oid, $1::regclass, 'SELECT')`, [view])
+  expect(rows).toEqual([])
+})
+
+it('returns the join point and read position for this room in both reads, even with the same member in another room', async () => {
+  const [me, peer] = await people(2)
+  const groups: string[] = []
+  for (const count of [1, 2]) {
+    const id = await room('group', [[me!, 'owner']])
+    groups.push(id)
+    await db.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type)
+      SELECT gen_random_uuid()::text,$1,$2,'before','text' FROM generate_series(1,$3::int)`, [id, me, count])
+    await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role,listen_mode) VALUES ($1,$2,'member','passive')", [id, peer])
+    await db.query("INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type) VALUES ($1,$2,$3,'after','text')", [randomUUID(), id, me])
+    await db.query('UPDATE chat.chat_members SET last_read_seq=$3 WHERE chat_id=$1 AND user_id=$2', [id, peer, count + 1])
+  }
+  const { rooms } = await rosters(me!, groups)
+  for (const [index, id] of groups.entries()) {
+    const seat = rooms.find(room => room.chat_id === id)!.seats.find(row => row[0] === peer)!
+    expect(seat.slice(5)).toEqual([index + 1, index + 2])
+    const [opened] = await as<{ reads: unknown[] }>(me!, "SELECT chat.open_chat($1)->'reads' AS reads", [id])
+    expect(opened!.reads).toContainEqual({ user_id: peer, joined_seq: index + 1, last_read_seq: index + 2 })
+  }
 })

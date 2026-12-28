@@ -51,7 +51,7 @@ async function control(db, manifest) {
 async function transaction(db, operation) {
   await db.query('BEGIN')
   try {
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-transfer:quota',0))")
+    await db.query('LOCK TABLE chat.file_transfer_storage, chat.file_transfer_storage_refs IN EXCLUSIVE MODE')
     const value = await operation()
     await db.query('COMMIT')
     return value

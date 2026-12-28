@@ -12,8 +12,8 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '120s';
--- The ledger's own lock (file_transfer_track, file_transfer_expire, file_blob_gc_finish take it first).
-SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-transfer:quota', 0));
+-- Every writer of the inventory waits until this run commits, before it takes a row; readers carry on.
+LOCK TABLE chat.file_transfer_storage, chat.file_transfer_storage_refs IN EXCLUSIVE MODE;
 
 DO $guard$
 BEGIN

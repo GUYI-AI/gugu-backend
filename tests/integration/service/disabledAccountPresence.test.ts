@@ -1,5 +1,5 @@
-// 20261226182000_disabled_account_agent_presence: the agent of a disabled account is offline, both to a window already
-// open (the value pushed when its computer goes) and to a fresh read.
+// The agent of a disabled account is offline, both to a window already open (20261226182000: the value pushed when its
+// computer goes; 20261226182500: a value pushed when the account is disabled or enabled) and to a fresh read.
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
@@ -50,11 +50,16 @@ const pushed = async () => (await db.query<{ value: { presence: Presence } }>(
   `SELECT payload->'presences'->$2 AS value FROM realtime.messages
     WHERE event='agent_presence_changed' AND topic=$1 AND payload->'agent_user_ids' ? $2 ORDER BY inserted_at, id`,
   [`gugu:user:${viewer}:events`, agent])).rows.map(row => row.value.presence)
-/** The computer's lease runs out, and the change is fanned out as the device-presence-fanout job does it. */
+const queued = async () => (await db.query('SELECT 1 FROM identity.pending_device_presence WHERE device_id=$1', [device])).rows.length
+/** What the device-presence-fanout job does with a queued computer, waited for. */
+async function fanOut() {
+  await db.query('CALL identity.drain_device_presence(60, 50)')
+  await expect.poll(queued, { timeout: 20_000 }).toBe(0)
+}
+/** The computer's lease runs out. */
 async function computerGoes() {
   await db.query("UPDATE identity.gugu_devices SET status='offline', updated_at=clock_timestamp() WHERE device_id=$1", [device])
-  await db.query('CALL identity.drain_device_presence(60, 50)')
-  await expect.poll(async () => (await db.query('SELECT 1 FROM identity.pending_device_presence WHERE device_id=$1', [device])).rows.length, { timeout: 20_000 }).toBe(0)
+  await fanOut()
 }
 
 it('tells an open window that a disabled account’s agent went offline when its computer did', async () => {
@@ -76,6 +81,76 @@ it('reads offline from the moment the account is disabled, and as the computer s
   expect(await read()).toMatchObject({ device_status: 'offline', runtime_status: 'offline', activity_status: 'idle', agent_status: null, agent_status_detail: null })
   await enable()
   expect(await read()).toMatchObject({ device_status: 'online', runtime_status: 'online', activity_status: 'running', agent_status: 'working' })
+})
+
+it('tells an open window when the account is disabled, and again when it is enabled', async () => {
+  await working()
+  const held = await read()
+  const before = (await pushed()).length
+  await disable()
+  await fanOut()
+  const offline = (await pushed()).slice(before)
+  expect(offline).toEqual([await read()])
+  expect(offline[0]).toMatchObject({ device_status: 'offline', runtime_status: 'offline', activity_status: 'idle', agent_status: null })
+  // Newer than the value the window holds, by the order a client keeps.
+  expect(offline[0]!.presence_revision as number).toBeGreaterThan(held.presence_revision as number)
+  await enable()
+  await fanOut()
+  const online = (await pushed()).slice(before + 1)
+  expect(online).toEqual([await read()])
+  expect(online[0]).toMatchObject({ device_status: 'online', runtime_status: 'online', agent_status: 'working' })
+})
+
+it('tells an open window when the account is deleted', async () => {
+  await working()
+  const before = (await pushed()).length
+  await db.query('UPDATE auth.users SET deleted_at=now() WHERE id=$1', [owner])
+  await fanOut()
+  expect((await pushed()).slice(before)).toEqual([expect.objectContaining({ device_status: 'offline', agent_status: null })])
+})
+
+it('pushes nothing when the account stays as usable as it was', async () => {
+  await working()
+  await disable()
+  await fanOut()
+  const before = (await pushed()).length
+  await db.query("UPDATE auth.users SET banned_until=now() + interval '2 days' WHERE id=$1", [owner])
+  await db.query("UPDATE auth.users SET banned_until=now() + interval '3 days', deleted_at=NULL WHERE id=$1", [owner])
+  expect(await queued()).toBe(0)
+  expect((await pushed()).length).toBe(before)
+})
+
+it('tells an open window when a ban that had already lapsed is cleared', async () => {
+  await working()
+  await db.query("UPDATE auth.users SET banned_until=now() - interval '1 minute' WHERE id=$1", [owner])
+  const before = (await pushed()).length
+  await enable()
+  await fanOut()
+  expect((await pushed()).slice(before)).toEqual([await read()])
+})
+
+// The sign-in server disables the account in one transaction with a deadline: an account may have thousands of agents.
+it('only queues each computer, once, in the transaction that disables the account', async () => {
+  const more = [randomUUID(), randomUUID()]
+  await db.query('BEGIN')
+  await db.query("INSERT INTO identity.users(id,type,display_name,owner_user_id,device_id,desired_status) SELECT id,'agent','Disabled presence',$2,$3,'online' FROM unnest($1::text[]) id", [more, owner, device])
+  await db.query('SET CONSTRAINTS ALL IMMEDIATE')
+  await db.query('SET CONSTRAINTS ALL DEFERRED')
+  const [before, waiting] = [(await pushed()).length, await queued()]
+  await disable()
+  await db.query('SET CONSTRAINTS ALL IMMEDIATE')
+  expect((await pushed()).length).toBe(before)
+  expect(await queued()).toBe(waiting + 1)
+})
+
+it('stops pushing on a disable once rolled back', async () => {
+  const installed = async () => (await db.query<{ trigger: boolean; fn: string | null }>(`SELECT
+    EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND tgname='agents_presence_account_access') AS trigger,
+    to_regprocedure('identity.account_agents_presence_changed()')::text AS fn`)).rows[0]
+  await db.query('BEGIN')
+  expect(await installed()).toEqual({ trigger: true, fn: 'identity.account_agents_presence_changed()' })
+  await rewindLaterReleases(db, { through: 'rollback-disabled-account-presence-push.sql' })
+  expect(await installed()).toEqual({ trigger: false, fn: null })
 })
 
 it('rolls back to the definitions and grants before it', async () => {
