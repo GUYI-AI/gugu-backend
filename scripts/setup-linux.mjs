@@ -181,6 +181,8 @@ async function connect(options) {
 }
 const functionsEnvironment = {
   GUGU_PUBLIC_SUPABASE_URL: '${SUPABASE_PUBLIC_URL}',
+  // The proxies that append to X-Forwarded-For before a function runs: the gateway, plus the HTTPS proxy of a public address.
+  GUGU_EDGE_PROXY_HOPS: `\${GUGU_EDGE_PROXY_HOPS:-${settings.SUPABASE_PUBLIC_URL?.startsWith('https:') ? 2 : 1}}`,
   ...oss && Object.fromEntries([...OSS_ENV, 'ATTACHMENTS_OBJECT_PREFIX'].map(name => [name, `\${${name}:-}`])),
   ...oss && { GUGU_FILES_INSPECT_URL: 'http://gugu-files:18321', GUGU_FILES_INSPECT_SECRET: '${GUGU_FILES_INSPECT_SECRET}' },
   ...documents && { GUGU_FILES_URL: 'http://gugu-files:18320' },

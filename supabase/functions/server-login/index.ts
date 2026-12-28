@@ -74,9 +74,14 @@ async function sha256Hex(value: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+// @@@client-address - every proxy of the deployment appends the address it saw to X-Forwarded-For. GUGU_EDGE_PROXY_HOPS
+// declares how many of the last entries are the deployment's own, and the client is the first of those: the API gateway
+// alone is 1 (the default), one HTTPS proxy in front of it makes 2. A shorter chain, or a value that is not a positive
+// number, gives no address.
 function clientIp(req: Request): string | null {
-  const forwarded = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-  return forwarded || req.headers.get('x-real-ip') || null
+  const hops = Number(Deno.env.get('GUGU_EDGE_PROXY_HOPS') || 1)
+  const chain = req.headers.get('x-forwarded-for')?.split(',').map((entry) => entry.trim()).filter(Boolean) ?? []
+  return chain[chain.length - hops] || null
 }
 
 // 咕咕 App 的页面跑在 WebView 自己的源上,调 view / decide 是跨源的(带 Authorization ⇒ 先发预检)。
@@ -87,12 +92,16 @@ const CORS = {
   'Access-Control-Max-Age': '7200',
 }
 
-function json(body: unknown, status = 200): Response {
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS },
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS, ...headers },
   })
 }
+
+// One fixed sentence for an internal failure; the log keeps the database code.
+const serverError = (description = 'the request could not be completed') =>
+  json({ error: 'server_error', error_description: description }, 500)
 
 type LoginLogFields = { route?: keyof typeof loginActions | 'page'; error_type?: string; user_id?: string | null; hostname?: string; http_status?: number; db_code?: string;
   limit?: 'total' | 'tunnel'; used?: number; max?: number }
@@ -149,12 +158,18 @@ async function handleStart(req: Request): Promise<Response> {
       log('start', logHostname(machine.hostname))
       return json({ device_code: deviceCode, user_code: userCode, expires_in: expiresIn, interval: POLL_INTERVAL_SECONDS })
     }
+    // server_login_start allows one address a number of requests in ten minutes.
+    if (error.code === 'PT429') {
+      log('start_limited')
+      return json({ error: 'rate_limited', error_description: 'Too many sign-in requests from this address. Try again in ten minutes.' },
+        429, { 'retry-after': '600' })
+    }
     if (!/duplicate key/.test(error.message)) {
       log('start_error', logDbCode(error))
-      return json({ error: 'server_error', error_description: error.message }, 500)
+      return serverError()
     }
   }
-  return json({ error: 'server_error', error_description: 'could not allocate a user code' }, 500)
+  return serverError('could not allocate a user code')
 }
 
 async function handlePoll(req: Request): Promise<Response> {
@@ -170,7 +185,7 @@ async function handlePoll(req: Request): Promise<Response> {
   })
   if (error) {
     log('poll_error', logDbCode(error))
-    return json({ error: 'server_error', error_description: error.message }, 500)
+    return serverError()
   }
   const row = (Array.isArray(data) ? data[0] : data) as
     | { result: string; user_id: string | null; detail: MachineLimitRefusal | null }
@@ -262,7 +277,7 @@ async function handleGrant(req: Request): Promise<Response> {
     if (error) {
       if (/duplicate key/.test(error.message)) continue
       log('grant_error', { user_id: userId, ...logDbCode(error) })
-      return json({ error: 'server_error', error_description: error.message }, 500)
+      return serverError()
     }
     log('granted', { user_id: userId, ...logHostname(machine.hostname) })
     const expiresIn = Math.max(0, Math.round((new Date(expiresAt as string).getTime() - Date.now()) / 1000))

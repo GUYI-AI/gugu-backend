@@ -195,6 +195,8 @@ The certificate must come from a public authority such as Let's Encrypt. Certifi
 
 Check and load it with `nginx -t && nginx -s reload`. Any other proxy works if it forwards WebSocket upgrades, does not limit the size of a request and does not close quiet connections early. Keep the other ports private.
 
+The proxy must add the visitor's address to `X-Forwarded-For`, as the line above does. The sign-in page for `gugu-server login` shows that address and limits requests by it. Setup counts one proxy in front of the gateway when the public URL is HTTPS. With more, set `GUGU_EDGE_PROXY_HOPS` in `.env` to the number of addresses added on the way, the gateway's included, and rerun setup.
+
 In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Some providers want an authorization code or app password in `SMTP_PASS` instead of the mailbox password. Setup allows 200 sign-in mails an hour. To follow your provider's limit, set `GOTRUE_RATE_LIMIT_EMAIL_SENT` in `.env` and rerun setup.
 
 The sign-in mail is in English and Chinese. To change its subject, set `GOTRUE_MAILER_SUBJECTS_CONFIRMATION` (a new address) and `GOTRUE_MAILER_SUBJECTS_MAGIC_LINK` (a returning one) in `.env` and rerun setup. To change its body, edit `volumes/gugu-mail/otp.html` and keep the six-digit code `{{ .Token }}`.
