@@ -17,7 +17,8 @@ interface Client {
 }
 const { Client: PgClient } = createRequire(import.meta.url)('pg') as { Client: new (config: { connectionString: string }) => Client }
 const url = (process.env.GUGU_INTEGRATION_DATABASE_URL ?? process.env.GUGU_DATABASE_URL ?? '').trim()
-const QUOTA = "SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-transfer:quota',0))"
+// What a settle takes first: the uploader's content lock.
+const CONTENT = "SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-content:'||$1,0))"
 const settings = {
   inventory_ready: true, storage_global_bytes: 100000, storage_account_bytes: 100000, storage_group_bytes: 100000,
   download_global_bytes: 100000, download_account_bytes: 100000, download_group_bytes: 100000,
@@ -82,13 +83,13 @@ async function race(image: { key: string; digest: string }, change: (client: Cli
   const [settlePid, otherPid] = await Promise.all([pidOf(settle), pidOf(other)])
   try {
     await settle.query('BEGIN')
-    await settle.query(QUOTA)
+    await settle.query(CONTENT, [sender])
     await settle.query('SELECT chat.lock_lines(ARRAY[$1])', [group])
     await other.query('BEGIN')
     let finished: unknown
     const changed = outcome(change(other).then(() => other.query('COMMIT'))).then((result) => (finished = result ?? 'committed', result))
     await blockedBy(otherPid, settlePid, () => finished, 'the other change never queued behind the settling transaction')
-    // Which lock it waits for: an advisory one (the quota admission) holding no file row, not the settle's transaction.
+    // Which lock it waits for: an advisory one (content or line) holding no file row, not the settle's transaction.
     const { rows: [waiting] } = await admin.query<{ locktype: string }>('SELECT locktype FROM pg_locks WHERE pid=$1 AND NOT granted', [otherPid])
     const settled = outcome(settle.query("SELECT chat.file_blob_settle($1,$2,$2,$3,60,'image/png',4,3,NULL)", [sender, image.key, image.digest])
       .then(() => settle.query('COMMIT')))
@@ -128,7 +129,7 @@ afterAll(async () => {
 })
 
 describe('a file settling against another change to its folder item', () => {
-  it('the image\'s own preview offer queues at the quota admission, and both commit', async () => {
+  it('the image\'s own preview offer queues behind the settle, and both commit', async () => {
     const image = await declaredImage()
     const result = await race(image, (c) => c.query('SELECT chat.file_preview_offer($1,$2,$3)', [sender, image.preview, image.digest]))
     expect(result).toEqual({ settled: null, changed: null, waiting: 'advisory' })
@@ -136,13 +137,13 @@ describe('a file settling against another change to its folder item', () => {
     expect(item).toEqual({ preview: true })
   })
 
-  it('a metadata write to the item queues at the quota admission, and both commit', async () => {
+  it('a metadata write to the item queues behind the settle, and both commit', async () => {
     const image = await declaredImage()
     const result = await race(image, (c) => c.query("SELECT chat.workspace_set_metadata($1,'line_probe','{\"seen\":true}')", [image.item]))
     expect(result).toEqual({ settled: null, changed: null, waiting: 'advisory' })
   })
 
-  it('a move through workspace_item_for queues at the quota admission, and both commit', async () => {
+  it('a move through workspace_item_for queues behind the settle, and both commit', async () => {
     const image = await declaredImage()
     const result = await race(image, async (c) => {
       await c.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: sender, role: 'authenticated' })])
@@ -151,7 +152,7 @@ describe('a file settling against another change to its folder item', () => {
     expect(result).toEqual({ settled: null, changed: null, waiting: 'advisory' })
   })
 
-  it('a message about the settling file queues at the quota admission, and both commit', async () => {
+  it('a message about the settling file queues behind the settle, and both commit', async () => {
     const image = await declaredImage()
     const result = await race(image, (c) => c.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content_type,content,file_item_id)
       VALUES($1,$2,$3,'attachment',chat.workspace_item_envelope($4),$4)`, [randomUUID(), group, sender, image.item]))

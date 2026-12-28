@@ -13,9 +13,6 @@ afterAll(async () => { await db?.end() })
 beforeEach(async () => {
   await db.query('BEGIN')
   await db.query("SELECT pg_advisory_xact_lock(hashtextextended('tests:file_blob_gc',0))")
-  // The real collector deliberately yields when another fixture holds quota.
-  // Hold its existing lock here so the five-of-six assertion tests the bound.
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended('gugu:file-transfer:quota',0))")
 })
 afterEach(async () => { await db.query('ROLLBACK') })
 const configure = (enabled: boolean, limit = 5) => scalar('SELECT chat.configure_file_blob_gc($1,$2,$3,$4) AS v',

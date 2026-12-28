@@ -109,7 +109,7 @@ Supply distinct verified source names and a nonsecret audit reference of 1–160
 
 A managed file is stored at `u/<account>/<sha256>` in bucket `oss`, where the account is the uploader and the sha is its claim. Nothing global is found by a client-supplied sha: registration finds and creates a blob by its place (bucket, object), and a different account's identical bytes are its own object. Legacy `<aa>/<sha256>` objects stay readable and are never attached to again; new rows must be owned (`file_blobs_oss_owned`, not validated against existing rows).
 
-An `upload` request that carries `sha256` takes the direct path (`file_managed_upload_direct_as`), under the quota lock:
+An `upload` request that carries `sha256` takes the direct path (`file_managed_upload_direct_as`), under the content locks of the caller and of the accounts that own the bytes:
 - **stored**: the account already keeps these bytes. The answer is a receipt key (`direct/<account>/<request>`) and no reservation or permit; commit, place and finish admit that key for their own target chat and actor (`file_managed_upload_scope`).
 - **in progress**: another open permit of the account writes the same object, or its abandoned object is still being cleaned up. The answer is 409 `upload_in_progress` with `retry_after`.
 - otherwise one reservation of exactly the declared size (1x, there is no staging copy) and a permit for the final object: an OSS form pinned to that size and forbidding overwrite, or multipart on the final object.
