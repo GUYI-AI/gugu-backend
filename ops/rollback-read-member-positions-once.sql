@@ -6,7 +6,7 @@ SELECT pg_advisory_xact_lock(hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
     IF (SELECT max(version) FROM gugu_install.releases WHERE version <> 'foundation-v1')
-        IS DISTINCT FROM '20261226182820_read_member_positions_once' THEN
+        IS DISTINCT FROM '20261226184100_read_member_positions_once' THEN
         RAISE EXCEPTION 'Member position rollback requires its release and no later release';
     END IF;
 END $order$;
@@ -45,5 +45,5 @@ BEGIN
 END $edit$;
 
 DROP VIEW chat_private.active_seat_positions;
-DELETE FROM gugu_install.releases WHERE version = '20261226182820_read_member_positions_once';
+DELETE FROM gugu_install.releases WHERE version = '20261226184100_read_member_positions_once';
 COMMIT;
