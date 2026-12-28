@@ -1,4 +1,4 @@
--- Put back what 20261226184600_drop_uncalled_objects dropped. Stops unless it is the latest release.
+-- Put back what 20261226185000_drop_uncalled_objects dropped. Stops unless it is the latest release.
 -- A layer that added its own policies or grants to these tables has to add them again.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -8,7 +8,7 @@ SELECT pg_advisory_xact_lock(hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
     IF (SELECT max(version) FROM gugu_install.releases WHERE version <> 'foundation-v1')
-        IS DISTINCT FROM '20261226184600_drop_uncalled_objects' THEN
+        IS DISTINCT FROM '20261226185000_drop_uncalled_objects' THEN
         RAISE EXCEPTION 'Dropped object rollback requires its release and no later release';
     END IF;
 END $order$;
@@ -774,6 +774,6 @@ END $lock$;
 CREATE POLICY catch_up_summaries_select_own ON chat.catch_up_summaries FOR SELECT TO authenticated USING ((owner_user_id = ( SELECT (auth.uid())::text AS uid)));
 CREATE POLICY preset_teams_select ON public.preset_teams FOR SELECT TO authenticated, anon USING (true);
 
-DELETE FROM gugu_install.releases WHERE version = '20261226184600_drop_uncalled_objects';
+DELETE FROM gugu_install.releases WHERE version = '20261226185000_drop_uncalled_objects';
 NOTIFY pgrst, 'reload schema';
 COMMIT;
