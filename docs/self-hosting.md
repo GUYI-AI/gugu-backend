@@ -167,7 +167,7 @@ Leave sign-up on and reject everyone else with a [Before User Created hook](http
 
    To list single addresses instead, make the condition `lower(event->'user'->>'email') in ('ann@example.org', 'bo@example.net')`.
 
-2. Open **Authentication → Hooks**, add a **Before User Created hook**, choose **Postgres**, schema `public`, function `hook_allow_signup`, and create it.
+2. Open **Authentication → Auth Hooks**, choose **Add hook → Before User Created hook**, keep **Postgres**, pick schema `public` and function `hook_allow_signup`, then **Create hook**.
 
 Gugu shows your message to anyone who is turned away. The hook runs only when an account is about to be created by signing up: existing accounts keep working, and users you add in the dashboard are not checked.
 

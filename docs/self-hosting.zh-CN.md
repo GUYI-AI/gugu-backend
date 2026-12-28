@@ -167,7 +167,7 @@ Public key, only for building your own client: eyJ…
 
    要按单个邮箱放行，把条件改成 `lower(event->'user'->>'email') in ('ann@example.org', 'bo@example.net')`。
 
-2. 打开 **Authentication → Hooks**，添加一个 **Before User Created hook**，类型选 **Postgres**，schema 选 `public`，函数选 `hook_allow_signup`，创建。
+2. 打开 **Authentication → Auth Hooks**，点 **Add hook → Before User Created hook**，类型保持 **Postgres**，schema 选 `public`，函数选 `hook_allow_signup`，点 **Create hook**。
 
 被拒的人在咕咕里会看到你写的那句话。这个 hook 只在通过注册新建账号时运行：已有账号照常使用，你在控制台里手动加的用户也不检查。
 
