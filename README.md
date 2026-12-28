@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-The community backend of [Gugu](https://github.com/GUYI-AI/gugu): identity, messaging, sync, device communication, permissions and basic file services, running on your own Supabase project. Official cloud hosting, plans, the model gateway and payments are operated separately, are not part of the open-source release, and are not needed for a community installation.
+The community backend of [Gugu](https://github.com/GUYI-AI/gugu): identity, messaging, sync, device communication, permissions and file services, running on your own Linux server or Supabase project. The released Gugu apps connect to it, and no license key or activation is involved. The client is open source too ([GUYI-AI/gugu](https://github.com/GUYI-AI/gugu), modified Apache 2.0). The maintainers' hosted services (official models, cloud computers, payments, mobile push) and team organization accounts are not in this repository and a community installation runs without them; see [what that means for your server](https://github.com/GUYI-AI/gugu#open-source-and-self-hosting).
 
 Licensed under the [GNU Affero General Public License v3.0](LICENSE). The client library in [`packages/files-core`](packages/files-core) is licensed separately under the [Apache License 2.0](packages/files-core/LICENSE). Attribution notices are in [NOTICE](NOTICE).
 
@@ -22,7 +22,7 @@ pnpm install --frozen-lockfile
 pnpm run setup
 ```
 
-The tool checks that the project is empty, installs the foundation in one transaction and then the later releases in order; it configures the API schemas, deploys the `server-login`, `attachments`, `group-webhook`, `bot-api`, `account-deletion`, `face` and `server-info` functions, schedules attachment cleanup, and prints the server address. In the released Gugu app choose **Connect to your own Gugu** on the sign-in screen and enter that address. With `--client-dir /path/to/gugu` it also writes `.envs/local.env` for a client you build from source, and keeps that file's website, relay and package site settings. The client hides official hosting and models because `public.capabilities()` does not offer them. Models are configured in the client with your own Claude account or API key.
+The tool checks that the project is empty, installs the foundation in one transaction and then the later releases in order; it configures the API schemas, deploys the `server-login`, `attachments`, `group-webhook`, `bot-api`, `account-deletion`, `face` and `server-info` functions, schedules attachment cleanup, and prints the server address. In the released Gugu app choose **Connect to your own Gugu** on the sign-in screen and enter that address. With `--client-dir /path/to/gugu` it also writes `.envs/local.env` for a client you build from source, and keeps that file's website, relay and package site settings. The client asks your server what it offers (`public.capabilities()`) and shows that, so no button leads to a service your server does not run. Models are configured in the client with your own Claude account or API key.
 
 Re-running only accepts an installation with matching versions and digests; an unknown schema or a different installation digest is refused without deleting data or rewriting the installation ledger. SMTP and project administration are up to the installer; sign-in needs custom SMTP because the client signs in with an emailed code.
 
@@ -38,7 +38,7 @@ Re-running only accepts an installation with matching versions and digests; an u
   - Put a policy statement that cannot be avoided at the end, the first one inside a loop that waits briefly, lets go and tries again. `ops/rollback-account-session-check.sql` has such a loop.
   - A new foreign key to `auth.users` stops sign-ups: take `auth.users` and the other tables the script locks at its start, together, in the same kind of loop.
 - Before or after login, call `public.capabilities()` to get the latest installed community migration timestamp and the enabled features, e.g. `{"release":"20261215190000","capabilities":[]}`. The list is what `hooks.capabilities()` names, followed by the rows of `gugu_install.capabilities` it did not name. The hook is only for names you add on your own server. Installers and extensions declare rows and leave it alone. Feature names control visibility only. The database still checks each operation.
-- [Extension hooks](extension-surface.json) live in the private `hooks` schema. Extensions can replace bodies while preserving signatures, attributes and privileges. Community migrations add functions with `CREATE FUNCTION` only. For an incompatible contract, add a new name such as `_v2` and keep the old one.
+- An installation can add its own rules without editing community releases, through [extension hooks](extension-surface.json) in the private `hooks` schema. The defaults apply the community rules; none depends on a plan or payment. Extensions can replace bodies while preserving signatures, attributes and privileges. Community migrations add functions with `CREATE FUNCTION` only. For an incompatible contract, add a new name such as `_v2` and keep the old one.
 - `identity.machine_limits_for(uuid)` calls `hooks.machine_limits(uuid)`, which reads installation-level settings by default. Device ownership, group membership, message and file permissions are all enforced by the database.
 - `hooks.storage_object_is_referenced(text, text)` protects retained objects during account erasure and byte collection. Its default returns false, so nothing is retained beyond the community rules. Internal call and read-position views are unavailable to API roles.
 
@@ -65,8 +65,9 @@ On Linux, `setup:linux` builds and starts `gugu-files` for collaborative editing
 
 For China's AI-generated content labelling rules, an installation can declare `ai_content_label`; see [AI content labels](docs/ai-content-label.md) (in Chinese).
 
-Mobile push notifications are not part of this backend: an installation offers them by declaring the
-`mobile_push` capability and running its own delivery service. Clients register a phone only where it is declared.
+Mobile push notifications are not part of this backend: push is sent with the Apple and Google credentials of
+whoever published the app, so your server cannot push to the released apps. An installation with its own app
+build offers push by declaring the `mobile_push` capability and running its own delivery service. Clients register a phone only where it is declared.
 
 For a self-managed Kong gateway, the versioned [gateway policies](deploy/kong/README.md)
 define REST preflight caching, Storage range-response header exposure, and the
