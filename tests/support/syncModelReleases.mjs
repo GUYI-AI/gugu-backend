@@ -68,7 +68,8 @@ export const later = [
   '20261226183700_server_login_start_limit',
   '20261226184100_read_member_positions_once',
   '20261226185000_drop_uncalled_objects',
-  '20261226185400_invite_policy_exposed']
+  '20261226185400_invite_policy_exposed',
+  '20261226185500_drop_retired_tables']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
