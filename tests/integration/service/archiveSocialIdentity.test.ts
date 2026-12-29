@@ -175,3 +175,51 @@ describe('archive terminates identity without touching its seats or history', ()
     expect((await db.query("SELECT has_function_privilege('anon','identity.archive_user(text,boolean)','EXECUTE') AS anon,has_function_privilege('authenticated','identity.archive_user(text,boolean)','EXECUTE') AS user")).rows[0]).toEqual({ anon: false, user: true })
   })
 })
+describe('detached archive retains the identity, never the former access', () => {
+  const sql = 'SELECT identity.archive_agent_detached($1,$2,$3,$4,$5,$6) AS receipt'
+  function args() {
+    const at = new Date().toISOString()
+    return [agent, device, randomUUID(), 1, at, JSON.stringify([{ id: randomUUID(), archived_at: at, restored_at: null, db_time: 'archived_at' }])]
+  }
+
+  it('replays safely, restores the same id and avatar and keeps only the owner DM', async () => {
+    const request = args()
+    const avatar = 'https://example.invalid/fixture.png'
+    await db.query('UPDATE identity.users SET avatar=$2 WHERE id=$1', [agent, avatar])
+    await user()
+    await admin()
+    await db.query("UPDATE chat.chat_members SET role='admin' WHERE chat_id=$1 AND user_id=$2", [rooms[0],agent])
+    await user()
+    const hook = (await db.query("SELECT id, token FROM chat.group_webhook_create($1,'fixture','{}',$2)", [rooms[0],agent])).rows[0]
+    const first = (await db.query(sql, request)).rows[0].receipt
+    expect(first).toMatchObject({ agent_user_id: agent, revision: 1, operation_id: request[2] })
+    expect((await db.query(sql, request)).rows[0].receipt).toEqual(first)
+    await admin()
+    const disabled = (await db.query('SELECT token, disabled_at FROM chat.group_webhooks WHERE id=$1', [hook.id])).rows[0]
+    expect(disabled.disabled_at).not.toBeNull()
+    expect(disabled.token).not.toBe(hook.token)
+    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toEqual([{ chat_id: dm }])
+    expect((await db.query('SELECT * FROM identity.friendships WHERE user_a_id=$1 OR user_b_id=$1', [agent])).rows).toEqual([])
+    const interval = JSON.parse(String(request[5]))[0]
+    await user()
+    await db.query('SELECT identity.set_agent_session_archival($1,$2,$3,2,NULL,$4)', [agent, device, randomUUID(),
+      JSON.stringify([{ id: interval.id, archived_at: first.archived_at, restored_at: new Date().toISOString(), db_time: 'restored_at' }])])
+    await admin()
+    expect((await db.query('SELECT id, avatar, session_archived_at, removed_at FROM identity.users WHERE id=$1', [agent])).rows)
+      .toEqual([{ id: agent, avatar, session_archived_at: null, removed_at: null }])
+    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toEqual([{ chat_id: dm }])
+    expect((await db.query('SELECT content FROM chat.messages WHERE chat_id=$1', [dm])).rows).toEqual([{ content: 'Retained history' }])
+    expect((await denied(sql, request)).code).toBe('PT409')
+  })
+
+  it('rejects strangers, wrong devices, malformed operations and historical tombstones', async () => {
+    const request = args()
+    expect((await denied(sql, request, outsider)).code).toBe('42501')
+    expect((await denied(sql, [agent, randomUUID(), ...request.slice(2)])).code).toBe('42501')
+    expect((await denied(sql, [...request.slice(0, 5), '[]'])).code).toBe('22023')
+    expect((await denied(sql, [...request.slice(0, 5), JSON.stringify([{ ...JSON.parse(String(request[5]))[0], id: null }])])).code).toBe('22023')
+    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toHaveLength(4)
+    await archive()
+    expect((await denied(sql, request)).code).toBe('42501')
+  })
+})
