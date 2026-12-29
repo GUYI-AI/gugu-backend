@@ -71,7 +71,8 @@ export const later = [
   '20261226185400_invite_policy_exposed',
   '20261226185500_drop_retired_tables',
   '20261226186800_archive_agent_detached',
-  '20261226187400_read_progress_before_line_lock']
+  '20261226187400_read_progress_before_line_lock',
+  '20261226187500_select_wake_seats_first']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
