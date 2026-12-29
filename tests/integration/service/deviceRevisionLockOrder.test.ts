@@ -105,7 +105,7 @@ async function heads(users: string[]): Promise<void> {
 const revision = async (user: string) =>
   Number((await db.query<{ revision: string }>('SELECT revision FROM chat.account_revision_heads WHERE user_id=$1', [user])).rows[0]?.revision ?? 0)
 
-/** The client's registration write, verbatim in shape: PostgREST on_conflict=device_id sets every column, device_id included. */
+/** The legacy registration upsert: PostgREST on_conflict=device_id sets every column, device_id included. */
 const REGISTER = `INSERT INTO identity.gugu_devices(device_id,user_id,label,hostname,platform,status,capabilities,machine_id,last_seen_at,updated_at)
   VALUES ($1,$2,'lock order','isolated','linux','online',$3::jsonb,'machine-'||$1,now(),now())
   ON CONFLICT (device_id) DO UPDATE SET device_id=EXCLUDED.device_id,user_id=EXCLUDED.user_id,label=EXCLUDED.label,
@@ -113,6 +113,50 @@ const REGISTER = `INSERT INTO identity.gugu_devices(device_id,user_id,label,host
     machine_id=EXCLUDED.machine_id,last_seen_at=EXCLUDED.last_seen_at,updated_at=EXCLUDED.updated_at`
 
 describe('device and account-revision lock order', () => {
+  for (const first of ['register', 'send'] as const) for (const reserve of [false, true]) {
+    it(`registers an existing device alongside a send (${first} first, reserve=${reserve})`, async () => fixture(async f => {
+      const owner = await human(f), other = await human(f)
+      const host = randomUUID()
+      f.devices.push(host)
+      const input = {
+        device_id: host, machine_id: randomUUID(), tier: 'beta', platform: 'linux',
+        label: 'Registration', hostname: 'fixture', capabilities: { host_kind: 'desktop', terminals: [], runtimes: [] },
+      }
+      const register = (c: Client, reserveOnly: boolean) =>
+        c.query<{ device: string }>("SELECT identity.register_gugu_device($1::jsonb)->>'device_id' AS device",
+          [JSON.stringify({ ...input, reserve_only: reserveOnly })])
+      await as(db, owner, () => register(db, false))
+      const hosted = await agent(f, owner, host), chat = await group(f, [owner, other, hosted])
+      const sender = await connect(), writer = await connect(), id = randomUUID()
+      const send = () => sender.query(
+        "INSERT INTO chat.messages(id,chat_id,sender_user_id,to_user_ids,content) VALUES ($1,$2,$3,$4,'registered')",
+        [id, chat, other, [hosted]])
+      try {
+        for (const c of [sender, writer]) await c.query("BEGIN; SET LOCAL lock_timeout='2s'")
+        await writer.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: owner, role: 'authenticated' })])
+        await writer.query('SET LOCAL ROLE authenticated')
+        if (first === 'send') await send()
+        expect((await register(writer, reserve)).rows).toEqual([{ device: host }])
+        if (first === 'register') {
+          // Registration must still exclude another writer or deletion, including for a reservation.
+          await expect(db.query('SELECT 1 FROM identity.gugu_devices WHERE device_id=$1 FOR UPDATE NOWAIT', [host]))
+            .rejects.toMatchObject({ code: '55P03' })
+          await send()
+          await sender.query('COMMIT')
+          await writer.query('COMMIT')
+        } else {
+          await writer.query('COMMIT')
+          await sender.query('COMMIT')
+        }
+        expect((await db.query("SELECT device_id FROM identity.gugu_device_commands WHERE payload->>'message_id'=$1", [id])).rows)
+          .toEqual([{ device_id: host }])
+      } finally {
+        await sender.query('ROLLBACK')
+        await writer.query('ROLLBACK')
+      }
+    }))
+  }
+
   it('commits a registration upsert and a message that wakes an agent on that device', async () => fixture(async f => {
     const owner = await human(f), other = await human(f), host = await device(f, owner)
     const hosted = await agent(f, owner, host), chat = await group(f, [owner, other, hosted])
