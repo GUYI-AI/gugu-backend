@@ -638,13 +638,6 @@ describe('within one transaction', () => {
       expect(renamed[0]!.filename).toBe('c.md')
       expect(await names(group)).toEqual(['A.md', 'c.md'])
     })
-
-    it('留痕表只有服务端读得到', async () => {
-      await asUser(owner)
-      expect(await fails('SELECT * FROM chat.workspace_name_migrations')).toMatch(/permission denied/)
-      await asService()
-      await database.query('SELECT count(*) FROM chat.workspace_name_migrations')
-    })
   })
 
   describe('「附件」系统文件夹', () => {

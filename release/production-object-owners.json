@@ -29,10 +29,6 @@
   },
   {
     "owner": "postgres",
-    "object": "relation/chat.catch_up_summaries"
-  },
-  {
-    "owner": "postgres",
     "object": "relation/chat.channel_connections"
   },
   {
@@ -62,10 +58,6 @@
   {
     "owner": "postgres",
     "object": "relation/chat.file_blobs"
-  },
-  {
-    "owner": "postgres",
-    "object": "relation/chat.file_device_revisions_retired"
   },
   {
     "owner": "postgres",
@@ -133,10 +125,6 @@
   },
   {
     "owner": "postgres",
-    "object": "relation/chat.legacy_attachment_adoptions"
-  },
-  {
-    "owner": "postgres",
     "object": "relation/chat.live_identity_members"
   },
   {
@@ -198,10 +186,6 @@
   {
     "owner": "postgres",
     "object": "relation/chat.workspace_items"
-  },
-  {
-    "owner": "postgres",
-    "object": "relation/chat.workspace_name_migrations"
   },
   {
     "owner": "postgres",
@@ -346,10 +330,6 @@
   {
     "owner": "postgres",
     "object": "relation/identity.connection_items"
-  },
-  {
-    "owner": "postgres",
-    "object": "relation/identity.connection_legacy_functions"
   },
   {
     "owner": "postgres",
