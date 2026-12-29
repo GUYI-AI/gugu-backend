@@ -95,7 +95,76 @@ describe('account events that stay are still written, to people only', () => {
       [w.owner, w.peer].sort().map(user_id => ({ user_id, event: 'message_file_changed', chat: w.g })))
   })
 
-  // A read and the first call naming the reader, concurrently. Both take the conversation's line (an advisory lock), so
+  // Only people can receive a personal call. Keep their first-call race below
+  // as a counterexample, even when the read alone publishes no revision.
+  for (const where of ['group', 'topic'] as const) for (const first of ['read', 'send'] as const) {
+    it(`an agent advances independently of a ${where} send (${first} first), including commit`, async () => {
+      const w = await world()
+      const chat = where === 'group' ? w.g : w.topic
+      if (where === 'topic') {
+        await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES ($1,$2,'member')", [chat, w.agent])
+      }
+      const send = (c: pg.Client) => c.query(
+        "INSERT INTO chat.messages(id,chat_id,sender_user_id,content,to_user_ids) VALUES ($1,$2,$3,'call',$4) RETURNING seq::int",
+        [randomUUID(), chat, w.owner, [w.agent]])
+      const { rows: [prior] } = await send(db)
+      await db.query('COMMIT')
+      const reader = new pg.Client({ connectionString: process.env.GUGU_INTEGRATION_DATABASE_URL })
+      await reader.connect()
+      try {
+        const beginRead = async () => {
+          await reader.query("BEGIN; SET LOCAL lock_timeout = '2s'")
+          await reader.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: w.owner, role: 'authenticated' })])
+          await reader.query('SET LOCAL ROLE authenticated')
+        }
+        await db.query("BEGIN; SET LOCAL lock_timeout = '2s'")
+        await beginRead()
+        const advance = (seq = prior.seq) => reader.query(
+          "SELECT * FROM chat.mark_stream_read($1, 'main:' || $1, $2, NULL, $3)", [chat, seq, w.agent])
+        if (first === 'send') {
+          await send(db)
+          await advance()
+          await reader.query('COMMIT')
+          await db.query('COMMIT')
+        } else {
+          await advance()
+          await send(db)
+          await db.query('COMMIT')
+          await reader.query('COMMIT')
+        }
+        const { rows: [seat] } = await db.query(
+          'SELECT last_read_seq::int AS pos FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [chat, w.agent])
+        expect(seat.pos).toBe(prior.seq)
+        const { rows: [read] } = await db.query(
+          "SELECT count(*)::int AS n FROM realtime.messages WHERE topic=$1 AND event='read' AND payload->>'user_id'=$2 AND payload->>'last_read_seq'=$3",
+          [`chat:${chat}`, w.agent, String(prior.seq)])
+        expect(read.n).toBe(1)
+        const { rows } = await db.query('SELECT user_id FROM chat_private.personal_list_calls WHERE chat_id=$1 AND user_id=$2', [chat, w.agent])
+        expect(rows).toEqual([])
+
+        // An equal mark or clearing a manual unread flag still takes the source line.
+        if (first === 'send') {
+          await beginRead()
+          await reader.query('SELECT * FROM chat.mark_unread($1,$2)', [chat, w.agent])
+          await reader.query('COMMIT')
+        }
+        await beginRead()
+        await advance(first === 'read' ? prior.seq : prior.seq + 1)
+        const result = await db.query("SELECT pg_try_advisory_xact_lock(hashtextextended('chat:line:' || $1, 0)) AS free", [w.g])
+        expect(result.rows[0].free).toBe(false)
+        await reader.query('ROLLBACK')
+      } finally {
+        await reader.end()
+        await db.query('ROLLBACK')
+        await db.query('DELETE FROM chat.chats WHERE id = ANY($1::text[])', [[w.topic, w.g]])
+        await db.query('DELETE FROM identity.users WHERE id=$1', [w.agent])
+        await db.query('DELETE FROM identity.gugu_devices WHERE user_id=$1::uuid', [w.owner])
+        await db.query('DELETE FROM auth.users WHERE id = ANY($1::uuid[])', [[w.owner, w.peer]])
+      }
+    })
+  }
+
+  // A human read and the first call naming the reader, concurrently. Both take the conversation's line (an advisory lock), so
   // whichever comes second waits for the first to commit, and the reader's call ledger (chat_private.personal_list_calls)
   // ends at the reader's read position either way. A read that skipped the line left the ledger at 0 under a seat at 1,
   // and list_attention then refused (personal_list_calls_drift).
