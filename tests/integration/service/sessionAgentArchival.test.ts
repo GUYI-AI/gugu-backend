@@ -348,6 +348,38 @@ describe('reversible agent session archival', () => {
     expect((await db.query('SELECT display_name FROM identity.users WHERE id=$1', [agent])).rows[0].display_name).toBe('Claude 1')
   })
 
+  it('keeps unrelated retained seats out of the wake check', async () => {
+    await db.query(`WITH hidden AS (
+      INSERT INTO identity.users(id,type,display_name,owner_user_id,device_id,session_archived_at)
+      SELECT gen_random_uuid()::text,'agent','Retained ' || i,$1,$2,now()
+        FROM generate_series(1,24) AS i RETURNING id
+    )
+    INSERT INTO chat.chat_members(chat_id,user_id,role,listen_mode)
+    SELECT $3,id,'member','passive' FROM hidden`, [owner, device, group])
+    await db.query("SET LOCAL track_functions = 'all'")
+    const calls = async () => Number((await db.query(
+      "SELECT calls FROM pg_stat_xact_user_functions WHERE schemaname='chat' AND funcname='message_wakes_agent'",
+    )).rows[0]?.calls ?? 0)
+    const before = await calls()
+    const id = await send([peer])
+    const cost = await calls() - before
+    // Four visible seats, plus device dispatch. The planner can drop humans before or after the wake check.
+    expect(cost).toBeGreaterThan(0)
+    expect(cost).toBeLessThanOrEqual(8)
+    expect(await facts(id, peer)).toMatchObject({ wake: true, command: true, blocked: false })
+    expect((await db.query('SELECT count(*)::int AS n FROM chat.message_agent_delivery_blocks WHERE message_id=$1', [id])).rows[0].n).toBe(0)
+  })
+
+  it('keeps an archived reply target alongside the named visible recipient', async () => {
+    const previous = await send([owner], { sender: agent, at: new Date(Date.parse(archivedAt) - 1000).toISOString() })
+    await archive()
+    const id = randomUUID()
+    await db.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content,to_user_ids,reply_to_message_id)
+      VALUES ($1,$2,$3,'reply',$4,$5)`, [id, group, owner, [peer], previous])
+    expect(await facts(id)).toMatchObject({ wake: false, blocked: true, command: false })
+    expect(await facts(id, peer)).toMatchObject({ wake: true, blocked: false, command: true })
+  })
+
   it('refuses a group mention during archival without waking and delivers to an active peer', async () => {
     await archive()
     await asUser()
