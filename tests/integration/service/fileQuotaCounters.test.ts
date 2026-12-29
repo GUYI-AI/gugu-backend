@@ -356,11 +356,6 @@ describe('mixed file work by several accounts at once', () => {
         if (!target?.item) return
         await call(c, me, 'authenticated', 'SELECT * FROM chat.workspace_move_as($1,$2,NULL,$3)', [target.item, me, randomUUID() + '.bin'])
       },
-      async metadata(c, me) {
-        const target = pick(sent)
-        if (!target?.item) return
-        await call(c, me, 'superuser', "SELECT chat.workspace_set_metadata($1,'probe','{\"seen\":true}')", [target.item])
-      },
       // An image's preview: uploaded like any file, then offered to every item holding those bytes.
       async preview(c, me) {
         const chat = pick(rooms), digest = pick(digests.get(me)!)

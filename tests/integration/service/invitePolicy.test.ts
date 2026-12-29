@@ -1,4 +1,5 @@
-// The sandbox rule (20261225110000_invite_policy, 20261225135000_invite_policy_present_members): who is asked before an addition, through every door that adds someone.
+// The sandbox rule (20261225110000_invite_policy, 20261225135000_invite_policy_present_members,
+// 20261226185400_invite_policy_exposed): who is asked before an addition, through every door that adds someone.
 // Authenticated role and real JWT claims; every case rolls back, except the concurrent one, which cleans up after itself.
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -80,7 +81,7 @@ const CHECK = 'chat.check_invite_policy_as($1,$2,$3)'
 const PROVISION = `(SELECT to_jsonb(p) FROM identity.provision_agent_in_chat($1,'maker','explicit','claude-code',$2,NULL,$3,false) p)`
 const TASKPAGE = `(SELECT to_jsonb(p) FROM identity.provision_taskpage_agent($1,'maker','explicit','claude-code',$2,NULL,$3,NULL,'project',NULL) p)`
 const NEEDS_CONFIRMATION = /invite_confirmation_required/
-const REFUSED = /invite_refused_agent_to_agent/
+const OWNER_HAS_TO = /Your owner has to add them.*invite_confirmation_required/
 
 beforeAll(async () => {
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname)) throw new Error('invitePolicy.test requires a disposable loopback database')
@@ -117,29 +118,39 @@ describe('adding an agent', () => {
     // Already seated: a repeat asks nothing.
     expect(await call(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatchObject({ status: 'already_member' })
   })
-  it('is let through when every agent is sandboxed, and not when one stopped being', async () => {
+  it('is let through sandboxed, whoever is there, and asked about once it stopped being', async () => {
     await seat(ids.ben, ids.b1)
+    expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
     await report(ids.ann, ids.a1, true)
-    expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
-    await report(ids.ben, ids.b1, true)
     expect(await call(ids.ann, CHECK, [ids.group, [ids.a1], ids.ann])).toEqual({ answer: 'allow' })
-    await report(ids.ben, ids.b1, false)
+    await report(ids.ann, ids.a1, false)
     expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
-    await report(ids.ben, ids.b1, true)
+    await report(ids.ann, ids.a1, true)
     expect(await call(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatchObject({ status: 'joined' })
   })
   it("follows the initiator's rule, not another member's", async () => {
     await seat(ids.ben)
     expect(await call(ids.ben, ADD_OLD, [ids.group, ids.b1, ids.ben])).toMatchObject({ status: 'joined' })
   })
-  it('is refused when an agent adds another agent, confirmed or not, even among its own', async () => {
+  it('judges an agent adding as anybody: let in among its own, and sent to its owner before somebody else', async () => {
     await seat(ids.a1)
-    for (const confirmed of [false, true]) {
-      expect(await refusal(ids.ann, ADD, [ids.group, ids.a2, ids.a1, confirmed])).toMatch(REFUSED)
-    }
-    expect(await refusal(ids.ann, INVITE_OLD, [ids.group, ids.a2, ids.a1])).toMatch(REFUSED)
-    await setRule('{}')
     expect(await call(ids.ann, ADD_OLD, [ids.group, ids.a2, ids.a1])).toMatchObject({ status: 'joined' })
+    await asServer(() => database.query('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [ids.group, ids.a2]))
+    await seat(ids.ben)
+    for (const confirmed of [false, true]) {
+      expect(await refusal(ids.ann, ADD, [ids.group, ids.a2, ids.a1, confirmed])).toMatch(OWNER_HAS_TO)
+    }
+    expect(await refusal(ids.ann, INVITE_OLD, [ids.group, ids.a2, ids.a1])).toMatch(OWNER_HAS_TO)
+    expect(await seated(ids.a2)).toBe(false)
+    await report(ids.ann, ids.a2, true)
+    expect(await call(ids.ann, ADD_OLD, [ids.group, ids.a2, ids.a1])).toMatchObject({ status: 'joined' })
+  })
+  it('lets a sandboxed agent into a group where others and an unsandboxed agent already are, and no other one', async () => {
+    await seat(ids.ben, ids.a1)
+    await report(ids.ann, ids.a2, true)
+    expect(await call(ids.ann, CHECK, [ids.group, [ids.a2], ids.ann])).toEqual({ answer: 'allow' })
+    expect(await call(ids.ann, ADD_OLD, [ids.group, ids.a2, ids.a1])).toMatchObject({ status: 'joined' })
+    expect(await call(ids.ann, CHECK, [ids.group, ['agent'], ids.a1])).toMatchObject({ answer: 'confirm' })
   })
   it('is judged before it waits for approval, and an agent awaiting approval does not count', async () => {
     await asServer(() => database.query('UPDATE chat.chats SET agent_join_approval = true, allow_member_invite = true, creator_user_id = $2 WHERE id = $1', [ids.group, ids.ben]))
@@ -293,7 +304,7 @@ describe('a rule an extension requires (20261225134000_sandbox_rule_required)', 
       expect(await call(ids.ann, REQUIRED, [])).toBe(true)
       expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
       // The agent is judged by its owner's account.
-      expect(await refusal(ids.ann, ADD, [ids.group, ids.a1, ids.a2, true])).toMatch(REFUSED)
+      expect(await refusal(ids.ann, ADD, [ids.group, ids.a1, ids.a2, true])).toMatch(OWNER_HAS_TO)
     }
     await asServer(() => database.query('DELETE FROM identity.user_settings WHERE user_id = $1', [ids.ann]))
     expect(await refusal(ids.ann, ADD_OLD, [ids.group, ids.a1, ids.ann])).toMatch(NEEDS_CONFIRMATION)
@@ -342,10 +353,10 @@ describe('closed doors', () => {
       'sandbox_rule_required:authenticated'])
   })
   it('stops an addition when an extension answers something else', async () => {
-    for (const answer of ['NULL::text', "'maybe'"]) {
+    for (const answer of ['NULL::text', "'maybe'", "'refuse'"]) {
       await asServer(() => database.query(`CREATE OR REPLACE FUNCTION hooks.invite_policy(p_chat_id text, p_actor text, p_invitees text[]) RETURNS text
         LANGUAGE sql STABLE SET search_path TO 'pg_catalog' AS $$ SELECT ${answer} $$`))
-      expect(await refusal(ids.ann, ADD, [ids.group, ids.a1, ids.ann, true])).toMatch(/must answer allow, confirm or refuse/)
+      expect(await refusal(ids.ann, ADD, [ids.group, ids.a1, ids.ann, true])).toMatch(/must answer allow or confirm/)
     }
   })
 })

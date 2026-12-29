@@ -98,7 +98,7 @@ describe('consistent account snapshot', () => {
     const owner = randomUUID()
     try {
       await db.query("INSERT INTO identity.users(id,type,display_name) VALUES ($1,'human','snapshot concurrent')", [owner])
-      await db.query("SELECT chat.append_user_revision($1,'agent_changed','{}',false)", [owner])
+      await db.query("SELECT chat.stage_user_revision($1,'agent_changed','{}',false,'none')", [owner])
       await writer.query('BEGIN')
       await writer.query("UPDATE identity.users SET display_name='committed later' WHERE id=$1", [owner])
       const barrier = 173812403

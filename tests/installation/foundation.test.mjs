@@ -198,14 +198,11 @@ test('fresh foundation, repeat installation, authorization and refusal guards', 
       // A later release that replaces file resolution must keep it read-only (STABLE), or the planner calls it per row.
       assert.equal((await query("SELECT provolatile FROM pg_proc WHERE oid='chat.file_resolve_as(jsonb,text)'::regprocedure"))[0].provolatile, 's')
     })
-    await t.test('workspace metadata is an object and its atomic helper has no API grants', async () => {
+    await t.test('workspace metadata is an object', async () => {
       const column = (await db.query("SELECT is_nullable,column_default,data_type FROM information_schema.columns WHERE table_schema='chat' AND table_name='workspace_items' AND column_name='metadata'")).rows[0]
       assert.equal(column.is_nullable, 'NO')
       assert.equal(column.data_type, 'jsonb')
       assert.equal(column.column_default, "'{}'::jsonb")
-      for (const role of ['anon','authenticated','service_role','gugu_files']) {
-        assert.equal((await db.query("SELECT has_function_privilege($1,'chat.workspace_set_metadata(uuid,text,jsonb)','EXECUTE') AS allowed", [role])).rows[0].allowed, false)
-      }
     })
     await db.query('BEGIN')
     try {

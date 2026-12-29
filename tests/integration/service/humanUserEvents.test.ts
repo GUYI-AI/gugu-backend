@@ -160,7 +160,6 @@ describe('retained community user-event producers', () => {
 
   it('the community catalog has one journal INSERT and one direct user-events transport', async () => {
     const signatures = [
-      'chat.append_user_revision(text,text,jsonb,boolean)',
       ...sources.map(({ name }) => `${name}${name === 'chat.publish_user_revision' ? '(text,text,jsonb,boolean)'
         : name === 'chat.broadcast_to_chat_member_user_events' ? '(text,text,jsonb)'
           : name === 'identity.fan_agent_presence_to_viewers' ? '(text,jsonb)' : '()'}`),
@@ -206,7 +205,7 @@ describe('retained community user-event producers', () => {
       const { rows: headBefore } = await db.query<{ revision: string }>('SELECT revision FROM chat.account_revision_heads WHERE user_id=$1', [human])
       const head = async () => BigInt((await db.query<{ revision: string }>('SELECT revision FROM chat.account_revision_heads WHERE user_id=$1', [human])).rows[0]!.revision)
       const before = (await events(human, 'im_revision_advanced')).length
-      await db.query("SELECT chat.append_user_revision($1,$3,'{}',false),chat.append_user_revision($2,$3,'{}',false)", [human, agent, event])
+      await db.query("SELECT chat.stage_user_revision($1,$3,'{}',false,'none'),chat.stage_user_revision($2,$3,'{}',false,'none')", [human, agent, event])
       expect(await head()).toBe(BigInt(headBefore[0]!.revision) + 1n)
       expect(await events(human, 'im_revision_advanced')).toHaveLength(before)
       await db.query("SELECT chat.publish_user_revision($1,$3,'{}',false),chat.publish_user_revision($2,$3,'{}',false)", [human, agent, event])
