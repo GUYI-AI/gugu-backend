@@ -81,6 +81,21 @@ async function attention(as: string, c: string): Promise<Attention | undefined> 
 }
 
 describe('who a message calls', () => {
+  it('skips opening the device command table for writes when only a person is called', async () => {
+    const [sender, recipient] = await people(2)
+    const g = await chat('group', [sender!, recipient!])
+    await db.query('BEGIN')
+    try {
+      const message = await send(g, sender!, { to: [recipient!] })
+      expect(await calls(message)).toEqual([{ user_id: recipient, reason: 'named' }])
+      // Even an INSERT ... SELECT that produces zero rows takes this lock until transaction end.
+      const { rows } = await db.query(`SELECT 1 FROM pg_locks
+        WHERE pid = pg_backend_pid() AND relation = 'identity.gugu_device_commands'::regclass
+          AND mode = 'RowExclusiveLock' AND granted`)
+      expect(rows).toHaveLength(0)
+    } finally { await db.query('ROLLBACK') }
+  })
+
   it('exposes one ordered call and live recipient state without expanding a whisper to other members', async () => {
     const [a, b, c] = await people(3)
     const g = await chat('group', [a!, b!, c!])
