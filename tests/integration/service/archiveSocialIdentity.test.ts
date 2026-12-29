@@ -185,6 +185,9 @@ describe('detached archive retains the identity, never the former access', () =>
   it('replays safely, restores the same id and avatar and keeps only the owner DM', async () => {
     const request = args()
     const avatar = 'https://example.invalid/fixture.png'
+    const other = randomUUID()
+    await db.query("INSERT INTO chat.chats(id,kind,name,creator_user_id) VALUES($1,'dm','other fixture',$2)", [other,peer])
+    await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member')", [other,peer,agent])
     await db.query('UPDATE identity.users SET avatar=$2 WHERE id=$1', [agent, avatar])
     await user()
     await admin()
@@ -195,10 +198,16 @@ describe('detached archive retains the identity, never the former access', () =>
     expect(first).toMatchObject({ agent_user_id: agent, revision: 1, operation_id: request[2] })
     expect((await db.query(sql, request)).rows[0].receipt).toEqual(first)
     await admin()
+    const replay = JSON.parse(String(request[5]))
+    delete replay[0].db_time
+    await user()
+    expect((await db.query(sql, [...request.slice(0, 5), JSON.stringify(replay)])).rows[0].receipt).toEqual(first)
+    await admin()
     const disabled = (await db.query('SELECT token, disabled_at FROM chat.group_webhooks WHERE id=$1', [hook.id])).rows[0]
     expect(disabled.disabled_at).not.toBeNull()
     expect(disabled.token).not.toBe(hook.token)
-    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toEqual([{ chat_id: dm }])
+    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1 AND chat_id <> $2', [agent, other])).rows).toEqual([{ chat_id: dm }])
+    expect((await db.query('SELECT conversation_deleted_at FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [other, peer])).rows[0].conversation_deleted_at).not.toBeNull()
     expect((await db.query('SELECT * FROM identity.friendships WHERE user_a_id=$1 OR user_b_id=$1', [agent])).rows).toEqual([])
     const interval = JSON.parse(String(request[5]))[0]
     await user()
@@ -207,9 +216,21 @@ describe('detached archive retains the identity, never the former access', () =>
     await admin()
     expect((await db.query('SELECT id, avatar, session_archived_at, removed_at FROM identity.users WHERE id=$1', [agent])).rows)
       .toEqual([{ id: agent, avatar, session_archived_at: null, removed_at: null }])
-    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toEqual([{ chat_id: dm }])
+    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1 AND chat_id <> $2', [agent, other])).rows).toEqual([{ chat_id: dm }])
+    expect((await db.query('SELECT conversation_deleted_at FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [other, peer])).rows[0].conversation_deleted_at).not.toBeNull()
     expect((await db.query('SELECT content FROM chat.messages WHERE chat_id=$1', [dm])).rows).toEqual([{ content: 'Retained history' }])
     expect((await denied(sql, request)).code).toBe('PT409')
+  })
+
+  it('requires restore before changing the choice on an already archived task', async () => {
+    const request = args()
+    await user()
+    await db.query('SELECT identity.set_agent_session_archival($1,$2,$3,$4,$5,$6)', request)
+    await admin()
+    const next = args()
+    next[3] = 2
+    expect((await denied(sql, next)).code).toBe('55000')
+    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toHaveLength(4)
   })
 
   it('rejects strangers, wrong devices, malformed operations and historical tombstones', async () => {

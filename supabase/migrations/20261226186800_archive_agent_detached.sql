@@ -14,13 +14,6 @@ BEGIN
     SELECT 1 FROM identity.users u WHERE u.id = p_agent_user_id AND u.type = 'agent'
       AND u.owner_user_id = caller AND u.device_id = p_device_id AND u.removed_at IS NULL
   ) THEN RAISE EXCEPTION 'Active owned agent required' USING ERRCODE = '42501'; END IF;
-  IF p_archived_at IS NULL OR NOT isfinite(p_archived_at) OR p_operation_id IS NULL OR
-     p_revision IS NULL OR jsonb_typeof(p_intervals) IS DISTINCT FROM 'array' OR
-     jsonb_array_length(p_intervals) <> 1 OR p_intervals->0->>'restored_at' IS NOT NULL OR
-     (p_intervals->0->>'archived_at')::timestamptz IS DISTINCT FROM p_archived_at OR
-     (p_intervals->0->>'db_time') IS DISTINCT FROM 'archived_at' THEN
-    RAISE EXCEPTION 'Expected one live archival interval' USING ERRCODE = '22023';
-  END IF;
   PERFORM 1 FROM identity.gugu_devices d WHERE d.device_id = p_device_id AND d.user_id = auth.uid() FOR KEY SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Unregistered device' USING ERRCODE = '42501'; END IF;
   PERFORM 1 FROM chat.group_webhooks w WHERE w.created_by = p_agent_user_id AND w.deleted_at IS NULL ORDER BY w.id FOR UPDATE;
@@ -36,8 +29,18 @@ BEGIN
     -- The existing function checks the payload hash. Never repeat membership events or rotate a token twice.
     RETURN identity.set_agent_session_archival(p_agent_user_id,p_device_id,p_operation_id,p_revision,p_archived_at,p_intervals);
   END IF;
-  IF agent.session_archived_at IS NOT NULL OR p_revision <> agent.session_lifecycle_revision + 1 THEN
+  IF p_archived_at IS NULL OR NOT isfinite(p_archived_at) OR p_operation_id IS NULL OR
+     p_revision IS NULL OR jsonb_typeof(p_intervals) IS DISTINCT FROM 'array' OR
+     jsonb_array_length(p_intervals) <> 1 OR p_intervals->0->>'restored_at' IS NOT NULL OR
+     (p_intervals->0->>'archived_at')::timestamptz IS DISTINCT FROM p_archived_at OR
+     (p_intervals->0->>'db_time') IS DISTINCT FROM 'archived_at' THEN
+    RAISE EXCEPTION 'Expected one live archival interval' USING ERRCODE = '22023';
+  END IF;
+  IF p_revision <> agent.session_lifecycle_revision + 1 THEN
     RAISE EXCEPTION 'Stale session archival revision' USING ERRCODE = 'PT409';
+  END IF;
+  IF agent.session_archived_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Already archived: restore before changing group membership' USING ERRCODE = '55000';
   END IF;
   -- Remove while still active. Parent removal also handles descendant topics and group_agent_states.
   FOR room IN SELECT m.chat_id FROM chat.live_identity_members m JOIN chat.chats c ON c.id = m.chat_id
