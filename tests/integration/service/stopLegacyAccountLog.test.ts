@@ -95,6 +95,15 @@ describe('account events that stay are still written, to people only', () => {
       [w.owner, w.peer].sort().map(user_id => ({ user_id, event: 'message_file_changed', chat: w.g })))
   })
 
+  async function cleanCommitted(reader: pg.Client, w: Awaited<ReturnType<typeof world>>) {
+    await reader.end()
+    await db.query('ROLLBACK')
+    await db.query('DELETE FROM chat.chats WHERE id = ANY($1::text[])', [[w.topic, w.g]])
+    await db.query('DELETE FROM identity.users WHERE id=$1', [w.agent])
+    await db.query('DELETE FROM identity.gugu_devices WHERE user_id=$1::uuid', [w.owner])
+    await db.query('DELETE FROM auth.users WHERE id = ANY($1::uuid[])', [[w.owner, w.peer]])
+  }
+
   // Only people can receive a personal call. Keep their first-call race below
   // as a counterexample, even when the read alone publishes no revision.
   for (const where of ['group', 'topic'] as const) for (const first of ['read', 'send'] as const) {
@@ -154,15 +163,52 @@ describe('account events that stay are still written, to people only', () => {
         expect(result.rows[0].free).toBe(false)
         await reader.query('ROLLBACK')
       } finally {
-        await reader.end()
-        await db.query('ROLLBACK')
-        await db.query('DELETE FROM chat.chats WHERE id = ANY($1::text[])', [[w.topic, w.g]])
-        await db.query('DELETE FROM identity.users WHERE id=$1', [w.agent])
-        await db.query('DELETE FROM identity.gugu_devices WHERE user_id=$1::uuid', [w.owner])
-        await db.query('DELETE FROM auth.users WHERE id = ANY($1::uuid[])', [[w.owner, w.peer]])
+        await cleanCommitted(reader, w)
       }
     })
   }
+
+  it('keeps a pending agent wait and its read atomic while the event head is held', async () => {
+    const w = await world()
+    const id = randomUUID()
+    const { rows: [prior] } = await db.query(
+      "INSERT INTO chat.messages(id,chat_id,sender_user_id,content,to_user_ids) VALUES ($1,$2,$3,'waiting',$4) RETURNING seq::int",
+      [id, w.g, w.owner, [w.agent]])
+    await db.query('SELECT chat_private.record_agent_wait($1,$2,$3)', [id, w.agent, w.owner])
+    await db.query('COMMIT')
+    const reader = new pg.Client({ connectionString: process.env.GUGU_INTEGRATION_DATABASE_URL })
+    await reader.connect()
+    const state = async () => (await db.query(`
+      SELECT last_read_seq::int AS pos, e.ev,
+             EXISTS (SELECT FROM chat.message_agent_waits WHERE agent_user_id=$1 AND message_id=$2) AS waiting
+        FROM chat.chat_members m JOIN chat.message_events e USING (chat_id)
+       WHERE m.user_id=$1 AND e.message_id=$2`, [w.agent, id])).rows[0]
+    const advance = async () => {
+      await reader.query('BEGIN')
+      await reader.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: w.owner, role: 'authenticated' })])
+      await reader.query("SET LOCAL ROLE authenticated; SET LOCAL lock_timeout = '500ms'")
+      await reader.query("SELECT * FROM chat.mark_stream_read($1,'main:' || $1,$2,NULL,$3)", [w.g, prior.seq, w.agent])
+    }
+    try {
+      const before = await state()
+      expect(before.waiting).toBe(true)
+      await db.query('BEGIN')
+      await db.query('SELECT chat.lock_lines(ARRAY[$1])', [w.g])
+      await db.query('SELECT 1 FROM chat.chat_event_heads WHERE chat_id=$1 FOR UPDATE', [w.g])
+      await advance()
+      // The seat update completes, but deleting a wait emits a message event at commit.
+      await expect(reader.query('COMMIT')).rejects.toMatchObject({ code: '55P03' })
+      await db.query('ROLLBACK')
+      expect(await state()).toEqual(before)
+      await advance()
+      await reader.query('COMMIT')
+      const after = await state()
+      expect(after).toMatchObject({ pos: prior.seq, waiting: false })
+      expect(BigInt(after.ev)).toBeGreaterThan(BigInt(before.ev))
+    } finally {
+      await cleanCommitted(reader, w)
+    }
+  })
 
   // A human read and the first call naming the reader, concurrently. Both take the conversation's line (an advisory lock), so
   // whichever comes second waits for the first to commit, and the reader's call ledger (chat_private.personal_list_calls)
