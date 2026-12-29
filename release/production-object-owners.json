@@ -29,10 +29,6 @@
   },
   {
     "owner": "postgres",
-    "object": "relation/chat.catch_up_summaries"
-  },
-  {
-    "owner": "postgres",
     "object": "relation/chat.channel_connections"
   },
   {
@@ -62,10 +58,6 @@
   {
     "owner": "postgres",
     "object": "relation/chat.file_blobs"
-  },
-  {
-    "owner": "postgres",
-    "object": "relation/chat.file_device_revisions_retired"
   },
   {
     "owner": "postgres",
@@ -133,10 +125,6 @@
   },
   {
     "owner": "postgres",
-    "object": "relation/chat.legacy_attachment_adoptions"
-  },
-  {
-    "owner": "postgres",
     "object": "relation/chat.live_identity_members"
   },
   {
@@ -173,10 +161,6 @@
   },
   {
     "owner": "postgres",
-    "object": "relation/chat.presence_wake_throttles"
-  },
-  {
-    "owner": "postgres",
     "object": "relation/chat.project_groups"
   },
   {
@@ -202,10 +186,6 @@
   {
     "owner": "postgres",
     "object": "relation/chat.workspace_items"
-  },
-  {
-    "owner": "postgres",
-    "object": "relation/chat.workspace_name_migrations"
   },
   {
     "owner": "postgres",
@@ -350,10 +330,6 @@
   {
     "owner": "postgres",
     "object": "relation/identity.connection_items"
-  },
-  {
-    "owner": "postgres",
-    "object": "relation/identity.connection_legacy_functions"
   },
   {
     "owner": "postgres",
@@ -549,10 +525,6 @@
   },
   {
     "owner": "postgres",
-    "object": "relation/public.preset_teams"
-  },
-  {
-    "owner": "postgres",
     "object": "relation/public.usage_daily"
   },
   {
@@ -617,10 +589,6 @@
   },
   {
     "owner": "postgres",
-    "object": "routine:f/chat.agent_channel_name(pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
     "object": "routine:f/chat.agent_flood_threshold_effective(chat.chats)"
   },
   {
@@ -630,10 +598,6 @@
   {
     "owner": "postgres",
     "object": "routine:f/chat.announce_group_management(pg_catalog.text,pg_catalog.text,pg_catalog.text,pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/chat.append_user_revision(pg_catalog.text,pg_catalog.text,pg_catalog.jsonb,pg_catalog.bool)"
   },
   {
     "owner": "postgres",
@@ -821,10 +785,6 @@
   },
   {
     "owner": "postgres",
-    "object": "routine:f/chat.claim_presence_wake(pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
     "object": "routine:f/chat.cleanup_removed_group_agent(pg_catalog.text,pg_catalog.text)"
   },
   {
@@ -850,10 +810,6 @@
   {
     "owner": "postgres",
     "object": "routine:f/chat.create_topic(pg_catalog.text,pg_catalog.text,pg_catalog.text,pg_catalog._text,pg_catalog.text,pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/chat.current_user_group_role(pg_catalog.text)"
   },
   {
     "owner": "postgres",
@@ -1205,10 +1161,6 @@
   },
   {
     "owner": "postgres",
-    "object": "routine:f/chat.gugu_can_send_as(pg_catalog.text,pg_catalog.text,pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
     "object": "routine:f/chat.gugu_decision_events_auto_settle()"
   },
   {
@@ -1218,10 +1170,6 @@
   {
     "owner": "postgres",
     "object": "routine:f/chat.gugu_decision_events_vote_scope_chk()"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/chat.gugu_mark_message_delivered(pg_catalog.text,pg_catalog.text,pg_catalog.text)"
   },
   {
     "owner": "postgres",
@@ -1258,10 +1206,6 @@
   {
     "owner": "postgres",
     "object": "routine:f/chat.is_chat_member(pg_catalog.text,pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/chat.is_group_creator(pg_catalog.text)"
   },
   {
     "owner": "postgres",
@@ -1430,10 +1374,6 @@
   {
     "owner": "postgres",
     "object": "routine:f/chat.message_preview_unsubscribe(pg_catalog.text,pg_catalog.text,pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/chat.message_reply_preview(pg_catalog.text)"
   },
   {
     "owner": "postgres",
@@ -1705,23 +1645,11 @@
   },
   {
     "owner": "postgres",
-    "object": "routine:f/chat.skip_listen_state_for_member_join_notice()"
-  },
-  {
-    "owner": "postgres",
     "object": "routine:f/chat.sync_since(pg_catalog.int8,pg_catalog.int4)"
   },
   {
     "owner": "postgres",
     "object": "routine:f/chat.sync_snapshot()"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/chat.thread_handoff_deliver(pg_catalog.text,pg_catalog.text,pg_catalog.text,pg_catalog.text,pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/chat.thread_summaries(pg_catalog.text)"
   },
   {
     "owner": "postgres",
@@ -1905,10 +1833,6 @@
   },
   {
     "owner": "postgres",
-    "object": "routine:f/chat.workspace_set_metadata(pg_catalog.uuid,pg_catalog.text,pg_catalog.jsonb)"
-  },
-  {
-    "owner": "postgres",
     "object": "routine:f/chat.workspace_split_name(pg_catalog.text)"
   },
   {
@@ -1966,10 +1890,6 @@
   {
     "owner": "postgres",
     "object": "routine:f/identity.accept_friend_request_by_id(pg_catalog.text)"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/identity.agent_presence_viewer_ids(pg_catalog.text)"
   },
   {
     "owner": "postgres",
@@ -2386,10 +2306,6 @@
   {
     "owner": "postgres",
     "object": "routine:f/identity.eject_agent_group_member_after_friendship_delete()"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/identity.ensure_cloud_device()"
   },
   {
     "owner": "postgres",
@@ -2858,10 +2774,6 @@
   {
     "owner": "postgres",
     "object": "routine:f/identity.sync_member_liveness()"
-  },
-  {
-    "owner": "postgres",
-    "object": "routine:f/identity.upsert_agent_session(pg_catalog.text,pg_catalog.text,pg_catalog.text)"
   },
   {
     "owner": "postgres",
