@@ -20,5 +20,5 @@ USER node
 # 18320:/files 与 WebSocket(nginx 的 /files/ 转到这里);18321:/healthz、/stats,❌ 经 nginx 暴露。
 EXPOSE 18320 18321
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.FILES_ADMIN_PORT || 18321) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${FILES_ADMIN_PORT:-18321} && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && read -r status <&3 && [[ $status == *' 200 '* ]]"]
 CMD ["node", "src/main.mjs"]
