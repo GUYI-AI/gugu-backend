@@ -39,12 +39,26 @@ BEGIN
     EXECUTE replace(second,admitted||omit,admitted);
 END $managed$;
 
-DROP TRIGGER managed_queue_wake ON chat.message_agent_wakes;
-DROP TRIGGER managed_admit_wake ON chat.message_agent_wakes;
-DROP TRIGGER managed_group_seat ON chat.chat_members;
+-- Only this release's triggers may be removed with their functions.
+DO $dependencies$
+BEGIN
+  IF EXISTS (
+    WITH expected(fn,rel,name) AS (VALUES
+      ('managed_runtime.queue_wake()'::regprocedure,'chat.message_agent_wakes'::regclass,'managed_queue_wake'),
+      ('managed_runtime.admit_wake()'::regprocedure,'chat.message_agent_wakes'::regclass,'managed_admit_wake'),
+      ('managed_runtime.guard_group_seat()'::regprocedure,'chat.chat_members'::regclass,'managed_group_seat')
+    )
+    SELECT FROM pg_depend d
+    LEFT JOIN pg_trigger t ON d.classid='pg_trigger'::regclass AND t.oid=d.objid
+    WHERE d.refclassid='pg_proc'::regclass AND d.refobjid IN (SELECT fn FROM expected)
+      AND NOT EXISTS (SELECT FROM expected e WHERE e.fn=d.refobjid AND e.rel=t.tgrelid AND e.name=t.tgname)
+  ) THEN RAISE EXCEPTION 'Unexpected managed group trigger dependency'; END IF;
+END $dependencies$;
+DROP FUNCTION managed_runtime.queue_wake(),
+    managed_runtime.admit_wake(),
+    managed_runtime.guard_group_seat() CASCADE;
 DROP FUNCTION managed_runtime.reply(text,text,text,text,uuid),
-    managed_runtime.queue_wake(),managed_runtime.admit_wake(),
-    managed_runtime.set_group_agent(text,text,text,boolean),managed_runtime.guard_group_seat(),
+    managed_runtime.set_group_agent(text,text,text,boolean),
     managed_runtime.handover_group(text,text,text,boolean);
 CREATE OR REPLACE FUNCTION managed_runtime.can_deliver(p_agent text,p_chat text,p_message text,p_actor uuid)
 RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$SELECT false$$;
