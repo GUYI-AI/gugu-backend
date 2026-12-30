@@ -88,6 +88,17 @@ it('explains how to keep using existing friends and devices after a downgrade', 
   })
 })
 
+it('preserves established contacts and returns the same over-limit notice to a reader and a new invite', async () => {
+  const [sender, recipient] = [a,c].sort()
+  await as(sender)
+  await sql('INSERT INTO identity.friendships(user_a_id,user_b_id) VALUES (least($1::text,$2::text),greatest($1::text,$2::text))',[sender,b])
+  await policy({ friends: 0 })
+  const message = '好友 1 个，上限 0 个。已有的照常联系。先删除不常联系的再添加。'
+  expect(await meter('friends')).toMatchObject({ used: 1, limit: 0, message })
+  await denied('INSERT INTO identity.friend_requests(sender_id,receiver_id) VALUES ($1,$2)',[sender,recipient],new RegExp(message))
+  expect(await meter('friends')).toMatchObject({ used: 1, message })
+})
+
 it('enforces both endpoints when asking and accepting, including reversed requests', async () => {
   const add = 'INSERT INTO identity.friendships(user_a_id,user_b_id) VALUES (least($1::text,$2::text),greatest($1::text,$2::text))'
   const request = 'INSERT INTO identity.friend_requests(sender_id,receiver_id) VALUES ($1,$2)'
