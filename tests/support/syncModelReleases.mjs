@@ -76,7 +76,8 @@ export const later = [
   '20261226187600_register_device_nonkey_lock',
   '20261226187800_enqueue_admitted_agents',
   '20261226188100_route_wake_candidates',
-  '20261226188200_probe_visible_caller_seats']
+  '20261226188200_probe_visible_caller_seats',
+  '20261226188500_agent_start_phase']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
