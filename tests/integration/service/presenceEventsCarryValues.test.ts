@@ -40,7 +40,7 @@ async function world(agents = 1) {
 const topic = (user: string) => `gugu:user:${user}:events`
 /** Every agent fans out its presence, as a state change does, in one transaction that then commits (flush now). */
 async function change(agents: string[]) {
-  await db.query('SELECT identity.fan_agent_presence_to_viewers(a, identity.build_agent_presence_payload(a)) FROM unnest($1::text[]) a', [agents])
+  await db.query('SELECT identity.fan_agent_presence_to_viewers(a) FROM unnest($1::text[]) a', [agents])
   // Flush as a commit does, then defer again: left immediate, every later staged row would flush on its own.
   await db.query('SET CONSTRAINTS ALL IMMEDIATE')
   await db.query('SET CONSTRAINTS ALL DEFERRED')
@@ -78,9 +78,49 @@ describe('agent_presence_changed carries the values', () => {
     expect(await events(w.outsider)).toEqual([])
   })
 
+  it('stages runtime and desired-state edges without building a value before the flush', async () => {
+    const w = await world()
+    const agent = w.agents[0]!
+    await db.query("SET LOCAL track_functions = 'pl'")
+    const builds = async () => Number((await db.query(`
+      SELECT calls FROM pg_stat_xact_user_functions
+      WHERE funcid = 'identity.build_agent_presence_payload(text)'::regprocedure`)).rows[0]?.calls ?? 0)
+    const start = await builds()
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: w.owner, role: 'authenticated' })])
+    await db.query('SET LOCAL ROLE authenticated')
+    await db.query("SELECT identity.set_agent_runtime_state(p_agent_user_id=>$1,p_runtime_status=>'online',p_activity_status=>'running')", [agent])
+    await db.query("SELECT identity.set_agent_desired_status($1, 'offline')", [agent])
+    await db.query('RESET ROLE')
+    expect(await builds()).toBe(start)
+    expect(await events(w.owner)).toHaveLength(0)
+    await db.query('SET CONSTRAINTS ALL IMMEDIATE')
+    expect(await builds()).toBeGreaterThan(start)
+    const published = await events(w.owner)
+    expect(published).toHaveLength(1)
+    expect(published[0]!.payload.presences).toEqual(await batchAs(w.owner, [agent]))
+    expect(published[0]!.payload.presences[agent]!.presence!.desired_status).toBe('offline')
+  })
+
+  it('ignores missing and human subjects, but still notifies the viewers of a tombstone', async () => {
+    const w = await world()
+    const removed = randomUUID()
+    await db.query(`INSERT INTO identity.agent_lifecycle_tombstones
+      (agent_user_id, owner_user_id, display_name, agent_created_at, presence_viewer_user_ids, contact_viewer_user_ids)
+      VALUES ($1, $2, 'former agent', now(), ARRAY[$2,$3]::text[], ARRAY[$2]::text[])`, [removed, w.owner, w.peer])
+    await change([randomUUID(), w.owner, w.peer, removed])
+    for (const user of [w.owner, w.peer]) {
+      const published = await events(user)
+      expect(published).toHaveLength(1)
+      expect(published[0]!.payload.agent_user_ids).toEqual([removed])
+      expect(published[0]!.payload.presences).toEqual(await batchAs(user, [removed]))
+      expect(published[0]!.payload.presences[removed]!.presence!.account_status).toBe('removed')
+    }
+    expect(await events(w.outsider)).toHaveLength(0)
+  })
+
   it('a value is what the agent is at commit, not at the change that fanned it out', async () => {
     const w = await world()
-    await db.query('SELECT identity.fan_agent_presence_to_viewers($1, identity.build_agent_presence_payload($1))', [w.agents[0]])
+    await db.query('SELECT identity.fan_agent_presence_to_viewers($1)', [w.agents[0]])
     await db.query("UPDATE identity.users SET desired_status='offline' WHERE id=$1", [w.agents[0]])
     await db.query('SET CONSTRAINTS ALL IMMEDIATE')
     const owner = (await events(w.owner)).map(e => e.payload.presences[w.agents[0]!]!.presence!.desired_status)
@@ -92,7 +132,7 @@ describe('agent_presence_changed carries the values', () => {
   it('an agent gone by commit is named with not_found', async () => {
     const w = await world()
     const [agent] = w.agents
-    await db.query('SELECT identity.fan_agent_presence_to_viewers($1, identity.build_agent_presence_payload($1))', [agent])
+    await db.query('SELECT identity.fan_agent_presence_to_viewers($1)', [agent])
     await db.query('DELETE FROM chat.chat_members WHERE user_id=$1', [agent])
     await db.query('DELETE FROM identity.users WHERE id=$1', [agent])
     await db.query('SET CONSTRAINTS ALL IMMEDIATE')
@@ -126,7 +166,7 @@ describe('agent_presence_changed carries the values', () => {
 
   it('a viewer’s pending row names the agent only: the value is no longer copied per viewer', async () => {
     const w = await world()
-    await db.query('SELECT identity.fan_agent_presence_to_viewers($1, identity.build_agent_presence_payload($1))', [w.agents[0]])
+    await db.query('SELECT identity.fan_agent_presence_to_viewers($1)', [w.agents[0]])
     const { rows } = await db.query("SELECT user_id, resource_key FROM chat.pending_user_revisions WHERE transaction_id=pg_current_xact_id() AND event='presence_changed' ORDER BY user_id", [])
     expect(rows).toEqual([w.owner, w.peer].sort().map(user_id => ({ user_id, resource_key: { agent_user_id: w.agents[0] } })))
   })

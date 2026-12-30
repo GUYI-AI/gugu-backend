@@ -79,7 +79,7 @@ const sources: { name: string; event: string; run: () => Promise<void> }[] = [
   {
     name: 'identity.fan_agent_presence_to_viewers', event: 'agent_presence_changed',
     run: async () => {
-      await db.query("SELECT identity.fan_agent_presence_to_viewers($1,'{}'::jsonb)", [sourceAgent])
+      await db.query("SELECT identity.fan_agent_presence_to_viewers($1)", [sourceAgent])
     },
   },
   {
@@ -162,7 +162,7 @@ describe('retained community user-event producers', () => {
     const signatures = [
       ...sources.map(({ name }) => `${name}${name === 'chat.publish_user_revision' ? '(text,text,jsonb,boolean)'
         : name === 'chat.broadcast_to_chat_member_user_events' ? '(text,text,jsonb)'
-          : name === 'identity.fan_agent_presence_to_viewers' ? '(text,jsonb)' : '()'}`),
+          : name === 'identity.fan_agent_presence_to_viewers' ? '(text)' : '()'}`),
       'chat.send_user_event(jsonb,text,text,boolean)',
       'chat.flush_user_revisions()',
       'chat.flush_pending_user_revisions()',
