@@ -38,7 +38,7 @@ async function denied(action: () => Promise<unknown>) {
   throw new Error('Expected archival operation to fail')
 }
 
-async function send(to = [agent], options: { at?: string; whisper?: boolean; chat?: string; sender?: string } = {}) {
+async function send(to: string[] | null = [agent], options: { at?: string; whisper?: boolean; chat?: string; sender?: string } = {}) {
   const id = randomUUID()
   await db.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content,to_user_ids,created_at,is_whisper)
     VALUES($1,$2,$3,'Archive fixture message',$4,$5,$6)`,
@@ -379,7 +379,46 @@ describe('reversible agent session archival', () => {
     expect(await facts(id, peer)).toMatchObject({ wake: true, command: true })
   })
 
-  it('keeps unrelated retained seats out of the wake check', async () => {
+  it('preserves the exact wakes and refusal reasons across directed and open sends', async () => {
+    const parent = await send([], { sender: agent })
+    await asUser()
+    const { rows: [{ agent_user_id: bot }] } = await db.query(
+      "SELECT agent_user_id FROM identity.create_group_bot($1,'Routing bot')", [group])
+    await db.query('RESET ROLE')
+    await db.query("UPDATE chat.chat_members SET listen_mode='active' WHERE chat_id=$1 AND user_id=$2", [group, peer])
+    const own = await send(null)
+    await archive()
+
+    // Check complete sets, including unexpected wakes of the active listener.
+    const cases: [string, string[] | null, string | null, boolean, string[], string[]][] = [
+      ['open', null, null, false, [peer], []],
+      ['explicit silence', [], null, false, [], []],
+      ['self reply', null, own, false, [peer], []],
+      ['named bot', [bot], null, false, [bot], []],
+      ['named person', [outsider], null, false, [], []],
+      ['retained seat', [agent], null, false, [], [agent]],
+      ['reply only', null, parent, false, [], [agent]],
+      ['reply and names', [peer, agent, bot], parent, false, [peer, bot], [agent]],
+      ['private reply', [peer], parent, true, [peer], []],
+      ['everyone', ['*'], null, false, [peer, bot], []],
+      ['everyone and reply', ['*'], parent, false, [peer, bot], [agent]],
+    ]
+    for (const [label, to, reply, whisper, wakes, blocked] of cases) {
+      const id = randomUUID()
+      await db.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content,to_user_ids,reply_to_message_id,is_whisper)
+        VALUES($1,$2,$3,'Routing fixture',$4,$5,$6)`, [id, group, owner, to, reply, whisper])
+      const actual = await db.query(`
+        SELECT agent_user_id, 'wake' AS reason FROM chat.message_agent_wakes WHERE message_id=$1
+        UNION ALL
+        SELECT agent_user_id, reason FROM chat.message_agent_delivery_blocks WHERE message_id=$1
+        ORDER BY agent_user_id`, [id])
+      expect(actual.rows, label).toEqual([...wakes, ...blocked].sort().map(agent_user_id => ({
+        agent_user_id, reason: blocked.includes(agent_user_id) ? 'agent_archived' : 'wake',
+      })))
+    }
+  })
+
+  it('checks only the named seat at admission and dispatch', async () => {
     await db.query(`WITH hidden AS (
       INSERT INTO identity.users(id,type,display_name,owner_user_id,device_id,session_archived_at)
       SELECT gen_random_uuid()::text,'agent','Retained ' || i,$1,$2,now()
@@ -394,9 +433,9 @@ describe('reversible agent session archival', () => {
     const before = await calls()
     const id = await send([peer])
     const cost = await calls() - before
-    // Admission can check all four visible seats. Only the one admitted recipient may be rechecked at dispatch.
+    // One admission check and at most one dispatch check for the same peer.
     expect(cost).toBeGreaterThan(0)
-    expect(cost).toBeLessThanOrEqual(5)
+    expect(cost).toBeLessThanOrEqual(2)
     expect(await facts(id, peer)).toMatchObject({ wake: true, command: true, blocked: false })
     expect((await db.query('SELECT count(*)::int AS n FROM chat.message_agent_delivery_blocks WHERE message_id=$1', [id])).rows[0].n).toBe(0)
   })
