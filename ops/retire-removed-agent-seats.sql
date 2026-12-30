@@ -8,14 +8,25 @@ SET LOCAL idle_in_transaction_session_timeout = '1s';
 DO $batch$
 DECLARE target record;
 BEGIN
-    -- Pick without taking row locks. Retire topics before their source: deleting
-    -- the source first would cascade to every topic seat on that line.
-    SELECT m.user_id, m.chat_id INTO target
-      FROM chat.chat_members m
-      JOIN identity.users u ON u.id=m.user_id
-      JOIN chat.chats c ON c.id=m.chat_id
-     WHERE u.type='agent' AND u.removed_at IS NOT NULL AND c.kind IN ('group','topic')
-     ORDER BY m.user_id, (c.kind='topic') DESC, m.chat_id
+    -- The first remaining seat can be deep in the membership index. Probe one
+    -- removed identity at a time, varying both the identity and the eligible
+    -- room so a recurring timeout need not pin the rest of the queue.
+    SELECT a.id AS user_id, pick.chat_id INTO target
+      FROM (
+          SELECT u.id FROM identity.users u
+           WHERE u.type='agent' AND u.removed_at IS NOT NULL
+           ORDER BY random()
+      ) a
+      CROSS JOIN LATERAL (
+          SELECT m.chat_id FROM chat.chat_members m
+            JOIN chat.chats c ON c.id=m.chat_id
+           WHERE m.user_id=a.id AND c.kind IN ('group','topic')
+             AND NOT EXISTS (
+                 SELECT FROM chat.chat_members child JOIN chat.chats t ON t.id=child.chat_id
+                  WHERE child.user_id=a.id AND t.kind='topic' AND t.source_chat_id=m.chat_id)
+           ORDER BY random()
+           LIMIT 1
+      ) pick
      LIMIT 1;
     IF NOT FOUND THEN
         RAISE NOTICE 'Retired 0 seats';
