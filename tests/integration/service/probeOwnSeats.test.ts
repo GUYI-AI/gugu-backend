@@ -114,6 +114,66 @@ describe('chat.caller_may_probe_chat', () => {
     }
   })
 
+  it.each(['removed', 'archived'] as const)('keeps a %s agent out of probes and delegated sends', async state => {
+    await database.query(BEGIN_READING_REVISIONS)
+    try {
+      const topic = await seed()
+      const delegated = async () => {
+        await database.query('SET LOCAL ROLE authenticated')
+        try {
+          await database.query("SELECT set_config('request.jwt.claims',$1,true)",
+            [JSON.stringify({ sub: keeper, role: 'authenticated' })])
+          const { rows } = await database.query<{ probe: boolean; address: boolean; send: boolean }>(
+            `SELECT chat.caller_may_probe_chat($1) AS probe, chat.is_addressable_in($1,$2) AS address,
+                    chat.message_insert_allowed($1,$3,ARRAY[$2]::text[]) AS send`, [group, member, keptAgent])
+          return rows[0]
+        } finally {
+          await database.query('RESET ROLE')
+        }
+      }
+      const writeAsAgent = async () => {
+        await database.query('SAVEPOINT acting')
+        try {
+          await database.query('SET LOCAL ROLE authenticated')
+          await database.query("SELECT set_config('request.jwt.claims',$1,true)",
+            [JSON.stringify({ sub: keeper, role: 'authenticated' })])
+          await database.query(`INSERT INTO chat.messages (id, chat_id, sender_user_id, content, to_user_ids)
+            VALUES ($1,$2,$3,'delegated send',ARRAY[$4]::text[])`, [id(41), group, keptAgent, member])
+          return 'inserted'
+        } catch (error) {
+          return (error as { code?: string }).code
+        } finally {
+          await database.query('ROLLBACK TO SAVEPOINT acting')
+        }
+      }
+      expect(await delegated()).toEqual({ probe: true, address: true, send: true })
+      expect(await writeAsAgent()).toBe('inserted')
+      expect(await mayProbe(keeper, topic)).toBe(true)
+      await database.query(state === 'removed'
+        ? 'UPDATE identity.users SET removed_at=now() WHERE id=$1'
+        : 'UPDATE identity.users SET session_archived_at=now() WHERE id=$1', [keptAgent])
+      expect(await delegated()).toEqual({ probe: false, address: false, send: false })
+      expect(await writeAsAgent()).toBe('42501')
+      expect(await mayProbe(keeper, topic)).toBe(false)
+      expect(await mayProbe(outsider, group)).toBe(false)
+      expect(await mayProbe(owner, group)).toBe(true)
+      // A personal seat restores the ability to ask about members, never the right to send as the inactive agent.
+      await database.query('SAVEPOINT personal')
+      await database.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES ($1,$2,'member')", [group, keeper])
+      expect(await delegated()).toEqual({ probe: true, address: true, send: false })
+      expect(await writeAsAgent()).toBe('42501')
+      await database.query('ROLLBACK TO SAVEPOINT personal')
+      if (state === 'archived') {
+        await database.query('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1', [keptAgent])
+        expect(await delegated()).toEqual({ probe: true, address: true, send: true })
+        expect(await writeAsAgent()).toBe('inserted')
+        expect(await mayProbe(keeper, topic)).toBe(true)
+      }
+    } finally {
+      await database.query('ROLLBACK')
+    }
+  })
+
   it('stays callable by signed-in users and not by anonymous ones', async () => {
     const { rows } = await database.query<{ authenticated: boolean; service: boolean; anon: boolean }>(
       `SELECT has_function_privilege('authenticated','chat.caller_may_probe_chat(text)','EXECUTE') AS authenticated,
