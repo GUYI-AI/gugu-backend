@@ -350,7 +350,17 @@ describe('rollback', () => {
     + (await database.query<{ qual: string }>(`SELECT qual FROM pg_policies WHERE policyname = 'messages_select_member'`)).rows[0]!.qual
 
   it('restores the earlier rules, and the release installs again', async () => {
+    // Retiring a removed agent's seats edits the same join trigger. Preserve both
+    // the contact refusal and its join-request exception before and after its rollback.
+    const joinCheck = async () => (await database.query<{ body: string }>(
+      "SELECT pg_get_functiondef('chat.lock_joiner_liveness()'::regprocedure) AS body")).rows[0]!.body
+    const before = await joinCheck()
+    expect(before).toContain('contact_blocked')
+    expect(before).toContain('chat.group_join_requests')
     await rewindLaterReleases(database, RELEASE)
+    const restored = await joinCheck()
+    expect(restored).toContain('contact_blocked')
+    expect(restored).toContain('chat.group_join_requests')
     const installed = await shape()
     await rewindLaterReleases(database, { through: 'rollback-report-block-ip-region.sql' })
     const predecessor = await shape()

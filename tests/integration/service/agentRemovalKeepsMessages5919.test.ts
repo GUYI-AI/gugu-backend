@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-/** Archive keeps every historical row, including exclusive DMs and sender identity.
+/** Archive keeps messages, exclusive DMs and sender identity.
  * The legacy owned-agent entry delegates to archive; no per-message cleanup remains.
  * Transactional loopback fixture; authenticated RPC with privileged read-back only.
  */
@@ -143,7 +143,9 @@ describe('#5919 archive preserves the complete conversation', () => {
       await removeAgentAsOwner()
       const after = []
       for (let i=0;i<statements.length;i++) after.push((await database.query(statements[i], i<2 ? [[GROUP, DM]] : [])).rows)
-      // Removal closes the DM for the owner (personal list state only); every seat is otherwise unchanged.
+      // Only the agent leaves the group. Its DM seat remains, and the owner's DM closes.
+      expect(before[1].some(row => row.chat_id === GROUP && row.user_id === AGENT)).toBe(true)
+      before[1] = before[1].filter(row => row.chat_id !== GROUP || row.user_id !== AGENT)
       expect(after[1].filter(row => row.conversation_deleted_at).map(row => [row.chat_id, row.user_id])).toEqual([[DM, OWNER]])
       after[1] = after[1].map(row => row.chat_id === DM && row.user_id === OWNER ? { ...row, conversation_deleted_at: null } : row)
       for (let i=0;i<statements.length;i++) expect(after[i]).toEqual(before[i])

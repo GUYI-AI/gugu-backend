@@ -89,7 +89,7 @@ it.runIf(Boolean(clientParserModule)).each(['runtime', 'device'] as const)(
       // A device edge fans out after commit (identity.drain_device_presence); inside this rolled-back case, fan out
       // the agent the way the drain does.
       await db.query("UPDATE identity.gugu_devices SET status='offline' WHERE device_id=(SELECT device_id FROM identity.users WHERE id=$1)", [agent])
-      await db.query('SELECT identity.fan_agent_presence_to_viewers($1, identity.build_agent_presence_payload($1))', [agent])
+      await db.query('SELECT identity.fan_agent_presence_to_viewers($1)', [agent])
     }
     const changed = (await edges()).filter(edge => !before.has(edge.id))
     expect(changed.map(edge => edge.viewer).sort()).toEqual([owner, viewer].sort())
