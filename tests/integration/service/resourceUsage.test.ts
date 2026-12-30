@@ -69,6 +69,23 @@ it('counts only active agents across a pool, rechecks restoration and de-duplica
   await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/团队数字员工已到上限/)
   expect(await meter('agent_total')).toMatchObject({ used:1,warning:true })
 })
+it('filters reports without hiding action refusals or consuming another view’s notice', async () => {
+  await policy({ agent_total: 1, devices: 7 }, { accounts:[a,b],pool:room,shared:true,report_keys:['storage_bytes','download_bytes'] })
+  const read = async (scope: string, keys: string[] | null) => (await sql(
+    'SELECT chat.resource_usage(NULL,true,$1,$2)->\'items\' AS rows', [scope,keys])).rows[0].rows
+  await denied("SELECT chat.resource_usage(NULL,true,'shared',NULL)",[],/无法查看/)
+  await denied("SELECT chat.resource_usage(NULL,true,'shared',ARRAY['storage_bytes','agent_total'])",[],/无法查看/)
+  expect(await read('shared',['storage_bytes'])).toMatchObject([{ key:'storage_bytes' }])
+  expect(await read('all',['agent_total'])).toEqual([])
+  expect(await read('all',['devices','tunnels'])).toEqual([])
+  await sql(createAgent,[randomUUID(),a])
+  expect(await meter('agent_total')).toBeUndefined()
+  expect(await read('all',['agent_total','groups_per_user'])).toMatchObject([{ key:'groups_per_user' }])
+  expect(await read('all',['agent_total'])).toMatchObject([{ key:'agent_total',warning:true,used:1,limit:1 }])
+  expect(await read('all',['agent_total'])).toMatchObject([{ key:'agent_total',warning:false,used:1,limit:1 }])
+  expect(await meter('group_members',room)).toMatchObject({ used:1 })
+})
+
 it('reads and claims only the meters on the requesting surface', async () => {
   await policy({ groups_per_user: 1, agent_total: 1 })
   await sql(createAgent, [randomUUID(), a])

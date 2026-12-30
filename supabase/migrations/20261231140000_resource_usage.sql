@@ -542,10 +542,16 @@ ALTER TABLE chat_private.resource_warnings ENABLE ROW LEVEL SECURITY;
 CREATE FUNCTION chat_private.resource_row(p jsonb,subject_id text,k text,used bigint,held bigint,claim boolean)
 RETURNS jsonb LANGUAGE plpgsql SET search_path='' AS $$
 DECLARE cap bigint:=(p->'limits'->>k)::bigint; total bigint:=used+held; reset_at timestamptz;
+  hidden boolean:=subject_id LIKE 'pool:%' AND p ? 'report_keys' AND NOT (p->'report_keys' ? k);
   warning boolean:=false; tracked boolean:=coalesce((p->'observe') ? k,false); token text;
 BEGIN
   IF k='download_bytes' THEN
     reset_at:=(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC';
+  END IF;
+  -- A pooled limit can be enforced without exposing its report. Never consume a
+  -- warning for a hidden meter. A single action gets only its own warning or refusal.
+  IF hidden AND (p->>'notice_only' IS DISTINCT FROM 'true' OR tracked OR cap IS NULL) THEN
+    RETURN '[]'::jsonb;
   END IF;
   IF claim AND cap IS NOT NULL AND k<>'file_bytes' THEN
     token:=cap::text||':'||coalesce(extract(epoch FROM reset_at)::text,'');
@@ -558,6 +564,7 @@ BEGIN
       DELETE FROM chat_private.resource_warnings WHERE subject=subject_id AND metric=k;
     END IF;
   END IF;
+  IF hidden AND NOT warning AND total<cap THEN RETURN '[]'::jsonb; END IF;
   RETURN jsonb_build_object('key',k,'label',chat_private.resource_label(k),
     'unit',CASE WHEN right(k,6)='_bytes' THEN 'bytes' ELSE 'count' END,
     'used',used,'reserved',held,'limit',cap,'resets_at',reset_at,'shared',subject_id LIKE 'pool:%',
@@ -590,6 +597,21 @@ BEGIN
     p:=chat_private.resources(a);
     pool:=CASE WHEN p->>'shared'='true' THEN 'pool:'||(p->>'pool') ELSE mine END;
     include_pool:=p_scope='all' OR ((pool=mine)=(p_scope='personal'));
+    IF include_pool AND p ? 'report_keys' AND pool<>mine THEN
+      IF jsonb_typeof(p->'report_keys') IS DISTINCT FROM 'array'
+        OR (p_scope='shared' AND (p_keys IS NULL OR NOT (p->'report_keys' ?& p_keys))) THEN
+        RAISE EXCEPTION '无法查看此范围的用量。' USING ERRCODE='42501';
+      END IF;
+      p:=p||jsonb_build_object('notice_only',p_scope='all' AND
+        (p_keys=ARRAY['agent_total'] OR (cardinality(p_keys)>0 AND p_keys <@ ARRAY['devices','tunnels'])));
+      IF p->>'notice_only' IS DISTINCT FROM 'true' THEN
+        -- Preserve personal counters alongside any pooled metrics this viewer may read.
+        p_keys:=ARRAY(SELECT key FROM unnest(ARRAY['friends','groups_per_user','file_bytes','cloud_computers',
+          'agent_total','devices','tunnels','storage_bytes','download_bytes']) key
+          WHERE (p_keys IS NULL OR key=ANY(p_keys))
+            AND (key IN ('friends','groups_per_user','file_bytes','cloud_computers') OR p->'report_keys' ? key));
+      END IF;
+    END IF;
     IF NOT p ? 'deployment' AND (p_keys IS NULL OR p_keys && ARRAY['devices','tunnels']) THEN
       SELECT jsonb_set(p,'{limits}',p->'limits'||jsonb_build_object('devices',l.max_machines,'tunnels',l.max_tunnel_machines))
         INTO p FROM identity.machine_limits_for(a::uuid) l;
