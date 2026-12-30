@@ -232,7 +232,7 @@ describe('device and account-revision lock order', () => {
     const candidates = [owner, friend, member, stranger]
     await heads(candidates)
     const before = await Promise.all(candidates.map(revision))
-    await db.query('SELECT identity.fan_agent_presence_to_viewers($1, identity.build_agent_presence_payload($1))', [watched])
+    await db.query('SELECT identity.fan_agent_presence_to_viewers($1)', [watched])
     expect(await Promise.all(candidates.map(revision))).toEqual(before)
     const told = (await db.query<{ user_id: string }>(`SELECT DISTINCT split_part(topic, ':', 3) AS user_id FROM realtime.messages
       WHERE event = 'agent_presence_changed' AND payload->'agent_user_ids' ? $1`, [watched])).rows.map(r => r.user_id).sort()
