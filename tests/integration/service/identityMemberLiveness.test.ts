@@ -75,7 +75,7 @@ it('keeps cache reads within visible member rows, denies writes and does not exp
   }
 })
 
-it('maintains one identity fact synchronously, with no member writes, and follows transaction rollback', async () => {
+it('retires a removed agent seat in the liveness transaction and rolls both changes back', async () => {
   const before = (await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [agent])).rows
   // The view spells out its columns (later chat_members columns are not exposed), so it is compared with itself.
   const activeBefore = (await db.query('SELECT * FROM chat.active_members WHERE user_id=$1 ORDER BY chat_id', [agent])).rows
@@ -88,9 +88,12 @@ it('maintains one identity fact synchronously, with no member writes, and follow
   await as('authenticated', owner, 'SELECT identity.archive_user($1,true)', [agent])
   expect((await db.query('SELECT is_live FROM identity.member_liveness WHERE user_id=$1', [agent])).rows).toEqual([{ is_live: false }])
   expect((await db.query('SELECT * FROM chat.active_members WHERE user_id=$1', [agent])).rows).toEqual([])
-  expect((await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [agent])).rows).toEqual(before)
-  expect((await db.query('SELECT * FROM member_liveness_writes')).rows).toEqual([])
+  expect((await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toEqual([])
+  expect((await db.query('SELECT chat_id FROM chat_private.removed_agent_rooms WHERE user_id=$1', [agent])).rows).toEqual([{ chat_id: room }])
+  expect((await db.query('SELECT * FROM member_liveness_writes')).rows).toEqual([{ kind: 'chat_members' }])
   await db.query('ROLLBACK TO SAVEPOINT before_remove')
+  expect((await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [agent])).rows).toEqual(before)
+  expect((await db.query('SELECT 1 FROM chat_private.removed_agent_rooms WHERE user_id=$1', [agent])).rows).toEqual([])
   expect((await db.query('SELECT is_live FROM identity.member_liveness WHERE user_id=$1', [agent])).rows).toEqual([{ is_live: true }])
   expect((await db.query('SELECT * FROM chat.active_members WHERE user_id=$1 ORDER BY chat_id', [agent])).rows).toEqual(activeBefore)
   await db.query('DELETE FROM identity.users WHERE id=$1', [outsider])
@@ -122,13 +125,16 @@ it.each(['remove-first', 'seat-first'])('commits %s admission/removal with no ca
     // A new seat waits for its member's liveness change and the other way round (chat_members_lock_joiner_liveness):
     // the second one parks until the first commits, and neither deadlocks.
     if (order === 'remove-first') {
-      await remove(); const seated = seat()
-      await removing.query('COMMIT'); await seated; await seating.query('COMMIT')
+      await remove()
+      const denied = expect(seat()).rejects.toMatchObject({ code: '55000' })
+      await removing.query('COMMIT'); await denied; await seating.query('ROLLBACK')
     } else {
       await seat(); const removed = remove()
       await seating.query('COMMIT'); await removed; await removing.query('COMMIT')
     }
-    expect((await db.query('SELECT count(*)::int AS n FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [secondRoom, agent])).rows[0].n).toBe(1)
+    expect((await db.query('SELECT 1 FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toEqual([])
+    expect((await db.query('SELECT 1 FROM chat_private.removed_agent_rooms WHERE chat_id=$1 AND user_id=$2', [secondRoom, agent])).rows)
+      .toHaveLength(order === 'seat-first' ? 1 : 0)
     expect((await db.query('SELECT * FROM chat.active_members WHERE user_id=$1', [agent])).rows).toEqual([])
     expect((await db.query('SELECT is_live FROM identity.member_liveness WHERE user_id=$1', [agent])).rows).toEqual([{ is_live: false }])
   } finally {
