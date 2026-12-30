@@ -25,8 +25,9 @@ const DATABASE_URL = (
 // Pre-#1615 trigger, plus call recording (20261201142000), the marker argument
 // passed to the failure wake guard (20261202232000) and the one "wakes no one" question (chat_private.message_never_wakes,
 // 20261220120000). No pair-budget path is added; the bot-to-bot exclusion of 20261218130000_group_bots is gone again
-// (20261220190000_bots_as_agents). Seat selection now precedes the wake check (20261226187500).
-const NO_PAIR_LIMIT_WITH_FAILURE_GUARD_MD5 = '8631323a5ca2b44293029599141e52f5'
+// (20261220190000_bots_as_agents). Seat selection precedes the wake check (20261226187500) and now selects
+// by recipient, including the implicit private peer and retained reply targets (20261226188100).
+const NO_PAIR_LIMIT_WITH_FAILURE_GUARD_MD5 = '1e1f1cab46a96db3e4352d2743f3dc22'
 
 let database: DatabaseClient
 
