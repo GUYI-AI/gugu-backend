@@ -174,6 +174,46 @@ describe('chat.caller_may_probe_chat', () => {
     }
   })
 
+  it('checks ownership before acting on a large room with a generic plan', async () => {
+    await database.query(BEGIN_READING_REVISIONS)
+    try {
+      const topic = await seed()
+      // outsider already owns one agent elsewhere. Their only eligible seat will be inserted last.
+      await database.query(`INSERT INTO identity.users(id,type,display_name,owner_user_id,device_id)
+        SELECT gen_random_uuid()::text,'agent','Unseated ' || n,$1,'dev-probe-other'
+          FROM generate_series(1,4011) n`, [outsider])
+      // Populate existing seats without publishing thousands of unrelated join events.
+      await database.query(`INSERT INTO identity.users(id,type,display_name)
+        SELECT '11111111-aaaa-4000-8000-' || lpad(n::text,12,'0'),'human','Bystander ' || n
+          FROM generate_series(1,3218) n`)
+      await database.query('SET LOCAL session_replication_role=replica')
+      await database.query(`INSERT INTO chat.chat_members(chat_id,user_id,role,joined_ingest_seq,joined_seq)
+        SELECT $1,'11111111-aaaa-4000-8000-' || lpad(n::text,12,'0'),'member',0,0
+          FROM generate_series(1,3218) n`, [group])
+      await database.query('SET LOCAL session_replication_role=origin')
+      await database.query("SET LOCAL plan_cache_mode='force_generic_plan'")
+      await database.query("SET LOCAL track_functions='all'")
+      const calls = async () => Number((await database.query<{ calls: string }>(
+        "SELECT calls FROM pg_stat_xact_user_functions WHERE schemaname='chat' AND funcname='is_acting_as'",
+      )).rows[0]?.calls ?? 0)
+      const check = async (room: string, expected: boolean) => {
+        const before = await calls()
+        expect(await mayProbe(outsider, room)).toBe(expected)
+        expect(await calls() - before).toBe(expected ? 1 : 0)
+      }
+      await check(group, false)
+      // Append the historical last seat with the same fixture-only join suppression.
+      await database.query('SET LOCAL session_replication_role=replica')
+      await database.query(`INSERT INTO chat.chat_members(chat_id,user_id,role,joined_ingest_seq,joined_seq)
+        VALUES ($1,$2,'member',0,0)`, [group, otherAgent])
+      await database.query('SET LOCAL session_replication_role=origin')
+      await check(group, true)
+      await check(topic, true)
+    } finally {
+      await database.query('ROLLBACK')
+    }
+  })
+
   it('stays callable by signed-in users and not by anonymous ones', async () => {
     const { rows } = await database.query<{ authenticated: boolean; service: boolean; anon: boolean }>(
       `SELECT has_function_privilege('authenticated','chat.caller_may_probe_chat(text)','EXECUTE') AS authenticated,
