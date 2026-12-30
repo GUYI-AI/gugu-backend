@@ -260,7 +260,11 @@ async function seenBy(viewer: string, group: string, topic: string) {
   const preview = await database.query<{ preview: string | null }>(
     "SELECT preview->>'preview' AS preview FROM chat_private.list_previews_of($1, ARRAY[$2])", [viewer, topic])
   const unread = await database.query('SELECT unread_count, addressed_count FROM chat.list_unread_locators($1)', [topic])
-  return { listed: listed.rows[0], line: line.rows[0], preview: preview.rows[0]?.preview, unread: unread.rows }
+  // 客户端直接调的预览读:以 authenticated 身份跑,顺带验它执行得了那个判定函数。
+  await database.query('SET LOCAL ROLE authenticated')
+  const hydrated = await database.query<{ preview: string }>('SELECT preview FROM chat.list_chat_previews(ARRAY[$1])', [topic])
+  await database.query('RESET ROLE')
+  return { listed: listed.rows[0], line: line.rows[0], preview: preview.rows[0]?.preview, unread: unread.rows, hydrated: hydrated.rows[0]?.preview }
 }
 
 /** 这条话题往来源群的会话列表频道发过几次「有新消息」。 */
@@ -303,6 +307,14 @@ describe('拉进话题也有这一行,且只是时间线上的一行', () => {
     expect(after.listed).toEqual(before.listed)
     expect(after.line).toEqual(before.line)
     expect(after.preview).toBe(before.preview)
+    expect(before.hydrated).toBe('话题里的第一句')
+    expect(after.hydrated).toBe(before.hydrated)
+    // agent 的会话列表另算最后一条(跳过回合失败那类),同样不认这一行。
+    await database.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: room.agent, role: 'authenticated' })])
+    const mine = await database.query<{ preview: string }>(
+      'SELECT last_message_preview AS preview FROM chat.list_my_chats_as($1) WHERE chat_id = $2',
+      [room.agent, room.topic])
+    expect(mine.rows).toEqual([{ preview: '话题里的第一句' }])
     expect(after.unread).toEqual([])
     expect(await heads(room.group, room.topic)).toBe(headsBefore)
     const { rows } = await database.query<{ wakes: boolean }>(
@@ -347,7 +359,8 @@ describe('拉进话题也有这一行,且只是时间线上的一行', () => {
          FROM unnest(ARRAY['anon','authenticated','service_role']) role`)
     expect(rows).toEqual([
       { role: 'anon', helper: false, add: false },
-      { role: 'authenticated', helper: false, add: true },
+      // list_chat_previews 以调用者身份读,authenticated 要能执行这个判定。
+      { role: 'authenticated', helper: true, add: true },
       { role: 'service_role', helper: false, add: false },
     ])
   })
