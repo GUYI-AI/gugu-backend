@@ -33,6 +33,8 @@ RETURNS text[] LANGUAGE sql STABLE SET search_path = '' AS $$
        UNION ALL
        SELECT m.sender_user_id FROM chat.messages m
         WHERE m.id = f.item_id::text AND m.chat_id IN (room.id, room.source_chat_id) AND NOT m.is_whisper
+          -- Deleted, or before the sender's history begins: not theirs to comment on, and its author not theirs to learn.
+          AND chat.can_read_message(m.id, p_sender)
      ) e
      WHERE e.user_id <> p_sender AND chat.is_addressable_in(room.id, e.user_id)
   ), listening AS (

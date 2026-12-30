@@ -207,6 +207,9 @@ describe('a comment on a file that names no one', () => {
       expect(shown.directed).toBe(true)
       expect(sorted(shown.recipientIds)).toEqual(sorted([author!, active]))
     } finally { await db.query('ROLLBACK') }
+    // A message the sender can no longer read names nobody, and its author is not told to the preview either.
+    await db.query('UPDATE chat.messages SET deleted_at=now() WHERE id=$1', [theirs])
+    expect(await recipients(await write(theirs))).toBeNull()
     // A comment on one's own message calls nobody.
     expect(await recipients(await write(mine))).toBeNull()
   })
