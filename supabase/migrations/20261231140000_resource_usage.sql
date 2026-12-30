@@ -533,6 +533,8 @@ BEGIN
     'message',CASE WHEN total>=cap OR warning THEN chat_private.resource_message(p,k,total,cap,total<cap) END);
 END $$;
 
+-- Narrow readers (for example, the create control) should neither scan file
+-- history nor consume the one warning for a metric they do not render.
 CREATE FUNCTION chat.resource_usage(p_group text DEFAULT NULL,p_claim boolean DEFAULT false,p_scope text DEFAULT 'all',p_keys text[] DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE a text:=auth.uid()::text; g chat.chats; p jsonb; k text; pool text; counts jsonb;
@@ -540,6 +542,7 @@ DECLARE a text:=auth.uid()::text; g chat.chats; p jsonb; k text; pool text; coun
 BEGIN
   IF a IS NULL OR NOT coalesce(identity.user_is_live(a),false) OR NOT coalesce(hooks.principal_session_valid(),false)
     THEN RAISE EXCEPTION '需要有效登录。' USING ERRCODE='42501'; END IF;
+  p_keys:=array_remove(p_keys,NULL);
   IF p_scope IS NULL OR p_scope NOT IN ('personal','shared','all') THEN RAISE EXCEPTION 'Invalid scope'; END IF;
   IF p_group IS NOT NULL THEN
     SELECT * INTO g FROM chat.chats WHERE id=p_group AND kind='group' AND chat.is_chat_member(p_group,a);
@@ -547,39 +550,50 @@ BEGIN
     p:=chat_private.group_policy(g);
     counts:=chat_private.group_counts(g.id);
     FOREACH k IN ARRAY ARRAY['group_members','group_agents','group_bots'] LOOP
-      items:=items||chat_private.resource_row(p,'room:'||g.id,k,(counts->>k)::bigint,0,p_claim AND (p_keys IS NULL OR k=ANY(p_keys)));
+      CONTINUE WHEN p_keys IS NOT NULL AND NOT k=ANY(p_keys);
+      items:=items||chat_private.resource_row(p,'room:'||g.id,k,(counts->>k)::bigint,0,p_claim);
     END LOOP;
   ELSE
     p:=chat_private.resources(a);
     pool:=CASE WHEN p->>'shared'='true' THEN 'pool:'||(p->>'pool') ELSE mine END;
     include_pool:=p_scope='all' OR ((pool=mine)=(p_scope='personal'));
-    IF NOT p ? 'deployment' THEN
+    IF NOT p ? 'deployment' AND (p_keys IS NULL OR p_keys && ARRAY['devices','tunnels']) THEN
       SELECT jsonb_set(p,'{limits}',p->'limits'||jsonb_build_object('devices',l.max_machines,'tunnels',l.max_tunnel_machines))
         INTO p FROM identity.machine_limits_for(a::uuid) l;
     END IF;
     FOREACH k IN ARRAY ARRAY['agent_total','groups_per_user','friends'] LOOP
+      CONTINUE WHEN p_keys IS NOT NULL AND NOT k=ANY(p_keys);
       IF (k='agent_total' AND NOT include_pool) OR (k<>'agent_total' AND p_scope='shared') THEN CONTINUE; END IF;
       items:=items||chat_private.resource_row(p,CASE WHEN k='agent_total' THEN pool ELSE mine END,
-        k,chat_private.account_count(k,a,p),0,p_claim AND (p_keys IS NULL OR k=ANY(p_keys)));
+        k,chat_private.account_count(k,a,p),0,p_claim);
     END LOOP;
     IF p_scope<>'shared' THEN
-      IF p ? 'cloud_computers' THEN
+      IF p ? 'cloud_computers' AND (p_keys IS NULL OR 'cloud_computers'=ANY(p_keys)) THEN
         items:=items||jsonb_build_object('key','cloud_computers','label','云电脑','unit','count',
           'reserved',0,'used',p->'cloud_computers'->'used','limit',p->'cloud_computers'->'limit',
           'shared',false,'warning',false,'message',null,'resets_at',null,'action',null,'observe_only',false,'overage',0);
       END IF;
-      SELECT coalesce(max(s.size_bytes),0) INTO max_file FROM chat.file_transfer_storage s
-        WHERE s.owner_account=a AND s.state<>'gone';
-      items:=items||chat_private.resource_row(p,mine,'file_bytes',max_file,0,false);
+      IF p_keys IS NULL OR 'file_bytes'=ANY(p_keys) THEN
+        SELECT coalesce(max(s.size_bytes),0) INTO max_file FROM chat.file_transfer_storage s
+          WHERE s.owner_account=a AND s.state<>'gone';
+        items:=items||chat_private.resource_row(p,mine,'file_bytes',max_file,0,false);
+      END IF;
     END IF;
     IF include_pool THEN
-      SELECT count(*) AS devices,count(*) FILTER(WHERE tunnel) AS tunnels INTO m
-        FROM chat_private.resource_machines(p,a::uuid);
-      items:=items||chat_private.resource_row(p,pool,'devices',m.devices,0,p_claim AND (p_keys IS NULL OR 'devices'=ANY(p_keys)))
-                  ||chat_private.resource_row(p,pool,'tunnels',m.tunnels,0,p_claim AND (p_keys IS NULL OR 'tunnels'=ANY(p_keys)));
+      IF p_keys IS NULL OR p_keys && ARRAY['devices','tunnels'] THEN
+        SELECT count(*) AS devices,count(*) FILTER(WHERE tunnel) AS tunnels INTO m
+          FROM chat_private.resource_machines(p,a::uuid);
+        IF p_keys IS NULL OR 'devices'=ANY(p_keys) THEN
+          items:=items||chat_private.resource_row(p,pool,'devices',m.devices,0,p_claim);
+        END IF;
+        IF p_keys IS NULL OR 'tunnels'=ANY(p_keys) THEN
+          items:=items||chat_private.resource_row(p,pool,'tunnels',m.tunnels,0,p_claim);
+        END IF;
+      END IF;
       FOREACH k IN ARRAY ARRAY['storage_bytes','download_bytes'] LOOP
+        CONTINUE WHEN p_keys IS NOT NULL AND NOT k=ANY(p_keys);
         SELECT * INTO m FROM chat_private.file_meter(p,k);
-        items:=items||chat_private.resource_row(p,pool,k,m.used,m.held,p_claim AND (p_keys IS NULL OR k=ANY(p_keys)));
+        items:=items||chat_private.resource_row(p,pool,k,m.used,m.held,p_claim);
       END LOOP;
     END IF;
   END IF;

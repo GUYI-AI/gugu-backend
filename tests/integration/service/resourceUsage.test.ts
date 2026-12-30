@@ -69,6 +69,17 @@ it('counts only active agents across a pool, rechecks restoration and de-duplica
   await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/团队智能体已到上限/)
   expect(await meter('agent_total')).toMatchObject({ used:1,warning:true })
 })
+it('reads and claims only the meters on the requesting surface', async () => {
+  await policy({ groups_per_user: 1, agent_total: 1 })
+  await sql(createAgent, [randomUUID(), a])
+  const read = async (keys: string[]) => (await sql("SELECT chat.resource_usage(NULL,true,'all',$1)->'items' AS rows", [keys])).rows[0].rows
+  expect(await read(['agent_total'])).toMatchObject([{ key: 'agent_total', warning: true }])
+  expect(await read(['groups_per_user'])).toMatchObject([{ key: 'groups_per_user', warning: true }])
+  expect(await read(['agent_total'])).toMatchObject([{ key: 'agent_total', warning: false }])
+  expect(await read([])).toEqual([])
+  expect(await read(['tunnels', 'storage_bytes'])).toMatchObject([{ key: 'tunnels' }, { key: 'storage_bytes' }])
+})
+
 it('enforces both endpoints when asking and accepting, including reversed requests', async () => {
   const add = 'INSERT INTO identity.friendships(user_a_id,user_b_id) VALUES (least($1::text,$2::text),greatest($1::text,$2::text))'
   const request = 'INSERT INTO identity.friend_requests(sender_id,receiver_id) VALUES ($1,$2)'
