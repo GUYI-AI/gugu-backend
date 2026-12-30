@@ -348,6 +348,37 @@ describe('reversible agent session archival', () => {
     expect((await db.query('SELECT display_name FROM identity.users WHERE id=$1', [agent])).rows[0].display_name).toBe('Claude 1')
   })
 
+  it.each(['named', 'everyone', 'reply', 'named reply', 'archived'] as const)(
+    'enqueues exactly the admitted visible devices once for a %s send', async mode => {
+      if (mode === 'archived') await archive()
+      const reply = mode.includes('reply') ? await send([owner], { sender: agent }) : null
+      const to = mode === 'everyone' ? ['*'] : mode === 'reply' ? null : mode === 'archived' ? [agent, peer] : [agent]
+      const expected = mode === 'everyone' ? [agent, peer].sort() : mode === 'archived' ? [peer] : [agent]
+      const id = randomUUID()
+      await asUser()
+      await db.query("SELECT chat.send_message_with_overlays($1,$2,$3,$4,'routing','text',$5,NULL,false,false)",
+        [id, group, owner, to, reply])
+      await db.query('RESET ROLE')
+      const wakes = await db.query('SELECT agent_user_id FROM chat.message_agent_wakes WHERE message_id=$1 ORDER BY agent_user_id', [id])
+      const commands = await db.query(`SELECT payload->>'agent_user_id' AS target, user_id, device_id, payload->>'listen_mode' AS mode
+        FROM identity.gugu_device_commands WHERE type='agent.deliver' AND payload->>'message_id'=$1 ORDER BY target`, [id])
+      expect(wakes.rows.map(r => r.agent_user_id)).toEqual(expected)
+      expect(commands.rows).toEqual(expected.map(target => ({ target, user_id: owner, device_id: device, mode: 'passive' })))
+      expect((await facts(id, agent)).blocked).toBe(mode === 'archived')
+    },
+  )
+
+  it('keeps the wake when the device is missing or belongs to another owner, without sending a command to it', async () => {
+    const unbound = randomUUID(), mismatched = randomUUID()
+    await db.query(`INSERT INTO identity.users(id,type,display_name,owner_user_id,device_id)
+      VALUES($1,'agent','No host',$3,NULL),($2,'agent','Different owner',$4,$5)`, [unbound, mismatched, owner, outsider, device])
+    await db.query(`INSERT INTO chat.chat_members(chat_id,user_id,role,listen_mode)
+      VALUES($1,$2,'member','passive'),($1,$3,'member','passive')`, [group, unbound, mismatched])
+    const id = await send([unbound, mismatched, peer])
+    for (const target of [unbound, mismatched]) expect(await facts(id, target)).toMatchObject({ wake: true, command: false })
+    expect(await facts(id, peer)).toMatchObject({ wake: true, command: true })
+  })
+
   it('keeps unrelated retained seats out of the wake check', async () => {
     await db.query(`WITH hidden AS (
       INSERT INTO identity.users(id,type,display_name,owner_user_id,device_id,session_archived_at)
@@ -363,9 +394,9 @@ describe('reversible agent session archival', () => {
     const before = await calls()
     const id = await send([peer])
     const cost = await calls() - before
-    // Four visible seats, plus device dispatch. The planner can drop humans before or after the wake check.
+    // Admission can check all four visible seats. Only the one admitted recipient may be rechecked at dispatch.
     expect(cost).toBeGreaterThan(0)
-    expect(cost).toBeLessThanOrEqual(8)
+    expect(cost).toBeLessThanOrEqual(5)
     expect(await facts(id, peer)).toMatchObject({ wake: true, command: true, blocked: false })
     expect((await db.query('SELECT count(*)::int AS n FROM chat.message_agent_delivery_blocks WHERE message_id=$1', [id])).rows[0].n).toBe(0)
   })
