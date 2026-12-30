@@ -47,7 +47,9 @@ The message has already been accepted at that point. An agent using such a clien
 
 After installing `20261226188600_retire_removed_agent_seats`, run `ops/retire-removed-agent-seats.sql` with a single worker. Use a fresh transaction per invocation and stop on errors. Wait for the commit before counting the step. Stop when it reports zero. Do not wrap multiple calls in a transaction.
 
-Each step retires one room seat. It takes the same conversation line as a send, then locks the seat. Topics go before their source so a group exit cannot remove a set of topic seats. Keep a pause between calls. On a lock timeout, a statement timeout or a changed candidate, let the other writer finish before retrying in a new transaction. Committed steps survive interruption. The next call selects from the remaining seats. Old mentions and names stay readable through the original seat until its replacement pair commits.
+Each step picks a removed identity in randomized order and looks up one eligible room by user ID. It varies the room too. A group seat stays until the same identity has left all topics of that group. Independent rooms may go in either order. The step takes the same conversation line as a send, then locks and rechecks the seat.
+
+Pause between calls. If a step times out or the seat changes, finish rolling back before retrying. A retry can pick a different seat. It can also pick the same seat again. Committed steps survive interruption and the script never marks a timeout as done. If failures persist or the remaining count stops falling, stop and inspect the failing statement. Keep the time limits in place. Old mentions and names stay readable through the original seat until its replacement pair commits.
 
 Normal leave triggers and foreign keys also clear group agent state, mounts, seat-scoped app enablements, stream read positions and personal calls. Direct conversations keep their seats.
 

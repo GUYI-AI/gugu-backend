@@ -112,7 +112,7 @@ describe('mentions of a removed former member (#2383)', () => {
     await expect(db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'member')", [group, agent]))
       .rejects.toMatchObject({ code: '55000' })
   })
-  it('backfills one seat at a time, topics first, and resumes from the committed pairs', async () => {
+  it('backfills one eligible seat at a time, defers a topic source and resumes from committed pairs', async () => {
     const step = readFileSync(new URL('../../../ops/retire-removed-agent-seats.sql', import.meta.url), 'utf8')
       .replace(/^BEGIN;|^COMMIT;/gm, '') // Keep the disposable fixture's outer rollback.
     await removeIdentity(agent)
@@ -122,18 +122,22 @@ describe('mentions of a removed former member (#2383)', () => {
     await db.query(`INSERT INTO chat.chat_members(chat_id,user_id,role,joined_ingest_seq,joined_seq)
       SELECT room,$1,'member',0,0 FROM unnest($2::text[]) AS room`, [agent, [group, topic, other]])
     await db.query('SET LOCAL session_replication_role = origin')
-    const state = async () => (await db.query(`SELECT
-      (SELECT count(*)::int FROM chat.chat_members WHERE user_id=$1) AS seats,
-      (SELECT count(*)::int FROM chat_private.removed_agent_rooms WHERE user_id=$1) AS pairs,
-      EXISTS(SELECT FROM chat.chat_members WHERE chat_id=$2 AND user_id=$1) AS topic`, [agent, topic])).rows[0]
+    const check = async (pairs: number) => {
+      const seats = (await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1', [agent])).rows.map(row => row.chat_id)
+      const history = (await db.query('SELECT chat_id FROM chat_private.removed_agent_rooms WHERE user_id=$1', [agent])).rows.map(row => row.chat_id)
+      expect(history).toHaveLength(pairs)
+      expect([...seats, ...history].sort()).toEqual([group, topic, other].sort())
+      // The unrelated group may go at any point. The topic's own source must stay until the topic seat is gone.
+      if (seats.includes(topic)) expect(seats).toContain(group)
+    }
     await db.query('SAVEPOINT interrupted')
     await db.query(step)
-    expect(await state()).toEqual({ seats: 2, pairs: 1, topic: false })
+    await check(1)
     await db.query('ROLLBACK TO SAVEPOINT interrupted')
-    expect(await state()).toEqual({ seats: 3, pairs: 0, topic: true })
+    await check(0)
     for (const pairs of [1, 2, 3, 3]) {
       await db.query(step)
-      expect(await state()).toEqual({ seats: 3 - pairs, pairs, topic: false })
+      await check(pairs)
     }
     expect(await outcome(await send(topic, [agent]), agent)).toEqual({ blocks: ['identity_removed'], woken: false, delivered: false })
   })
