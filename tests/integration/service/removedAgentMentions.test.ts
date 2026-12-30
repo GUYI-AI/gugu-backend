@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { Client } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
@@ -111,6 +112,32 @@ describe('mentions of a removed former member (#2383)', () => {
     await expect(db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'member')", [group, agent]))
       .rejects.toMatchObject({ code: '55000' })
   })
+  it('backfills one seat at a time, topics first, and resumes from the committed pairs', async () => {
+    const step = readFileSync(new URL('../../../ops/retire-removed-agent-seats.sql', import.meta.url), 'utf8')
+      .replace(/^BEGIN;|^COMMIT;/gm, '') // Keep the disposable fixture's outer rollback.
+    await removeIdentity(agent)
+    // Reproduce seats that were already invisible before permanent removal started retiring them.
+    await db.query('DELETE FROM chat_private.removed_agent_rooms WHERE user_id=$1', [agent])
+    await db.query('SET LOCAL session_replication_role = replica')
+    await db.query(`INSERT INTO chat.chat_members(chat_id,user_id,role,joined_ingest_seq,joined_seq)
+      SELECT room,$1,'member',0,0 FROM unnest($2::text[]) AS room`, [agent, [group, topic, other]])
+    await db.query('SET LOCAL session_replication_role = origin')
+    const state = async () => (await db.query(`SELECT
+      (SELECT count(*)::int FROM chat.chat_members WHERE user_id=$1) AS seats,
+      (SELECT count(*)::int FROM chat_private.removed_agent_rooms WHERE user_id=$1) AS pairs,
+      EXISTS(SELECT FROM chat.chat_members WHERE chat_id=$2 AND user_id=$1) AS topic`, [agent, topic])).rows[0]
+    await db.query('SAVEPOINT interrupted')
+    await db.query(step)
+    expect(await state()).toEqual({ seats: 2, pairs: 1, topic: false })
+    await db.query('ROLLBACK TO SAVEPOINT interrupted')
+    expect(await state()).toEqual({ seats: 3, pairs: 0, topic: true })
+    for (const pairs of [1, 2, 3, 3]) {
+      await db.query(step)
+      expect(await state()).toEqual({ seats: 3 - pairs, pairs, topic: false })
+    }
+    expect(await outcome(await send(topic, [agent]), agent)).toEqual({ blocks: ['identity_removed'], woken: false, delivered: false })
+  })
+
   it('ids that never sat in this chat are still rejected, live or removed, with a nameable error', async () => {
     const notMember = (ids: string[]) => ({ code: 'P0001', message: 'recipient_not_member', hint: 'recipient_not_member', detail: ids.join(',') })
     expect(await refused(group, [stranger])).toMatchObject(notMember([stranger]))
