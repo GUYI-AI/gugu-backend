@@ -185,16 +185,18 @@ describe('one actor authority for people and Agents', () => {
     expect((await db.query('SELECT desired_status,removed_at FROM identity.users WHERE id=$1', [memberAgent])).rows)
       .toEqual([{ desired_status: 'offline', removed_at: null }])
   })
-  it('a removed Agent cannot use its retained physical seat to keep changing itself', async () => {
+  it('a removed Agent cannot use its historical room link to change itself or get a seat back', async () => {
     await rpc('set_agent_listen_mode_as', { p_chat_id: room, p_agent_user_id: memberAgent, p_mode: 'passive' }, owner, memberAgent)
     await service()
-    const before = (await db.query('SELECT role,listen_mode,last_read_seq FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [room, memberAgent])).rows
+    const seats = async () => (await db.query('SELECT listen_mode FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [room, memberAgent])).rows
+    expect(await seats()).toEqual([{ listen_mode: 'passive' }])
     await db.query('UPDATE identity.users SET removed_at=now() WHERE id=$1', [memberAgent])
     expect((await db.query('SELECT 1 FROM chat.active_members WHERE chat_id=$1 AND user_id=$2', [room, memberAgent])).rows).toHaveLength(0)
     expect(await rejected(() => rpc('set_agent_listen_mode_as', { p_chat_id: room, p_agent_user_id: memberAgent, p_mode: 'active' }, owner, memberAgent)))
       .toContain('group_actor_not_authorized')
     await service()
-    expect((await db.query('SELECT role,listen_mode,last_read_seq FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [room, memberAgent])).rows).toEqual(before)
+    expect(await seats()).toEqual([])
+    expect((await db.query('SELECT 1 FROM chat_private.removed_agent_rooms WHERE chat_id=$1 AND user_id=$2', [room, memberAgent])).rows).toHaveLength(1)
   })
   it('revokes the old table mutations even for a group owner, but keeps personal preferences', async () => {
     await asUser(owner)

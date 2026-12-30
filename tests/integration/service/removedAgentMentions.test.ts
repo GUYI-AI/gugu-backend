@@ -88,7 +88,7 @@ describe('mentions of a removed former member (#2383)', () => {
     expect((await db.query('SELECT agent_user_id,reason FROM chat.message_agent_delivery_blocks WHERE message_id=$1', [message])).rows)
       .toEqual([{ agent_user_id: agent, reason: 'identity_removed' }])
     await admin()
-    // Its old seat is untouched and it is still not a member.
+    expect((await db.query('SELECT 1 FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [group, agent])).rows).toEqual([])
     expect((await db.query('SELECT chat.is_chat_member($1,$2) AS live', [group, agent])).rows[0].live).toBe(false)
   })
 
@@ -99,6 +99,18 @@ describe('mentions of a removed former member (#2383)', () => {
     expect((await db.query('SELECT 1 FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [topic, agent])).rows).toEqual([])
   })
 
+  it('retires a topic seat with its source, keeping only a private record of the two rooms', async () => {
+    await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'member')", [topic, agent])
+    await removeIdentity(agent)
+    expect((await db.query('SELECT chat_id FROM chat.chat_members WHERE user_id=$1', [agent])).rows).toEqual([])
+    const historical = await db.query('SELECT chat_id FROM chat_private.removed_agent_rooms WHERE user_id=$1', [agent])
+    expect(historical.rows.map(row => row.chat_id).sort()).toEqual([group, topic].sort())
+    expect((await db.query(`SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role','gugu_files')
+      AND (has_table_privilege(rolname,'chat_private.removed_agent_rooms','SELECT, INSERT, UPDATE, DELETE')
+        OR has_function_privilege(rolname,'chat_private.retire_removed_agent_seats(text[])','EXECUTE'))`)).rows).toEqual([])
+    await expect(db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'member')", [group, agent]))
+      .rejects.toMatchObject({ code: '55000' })
+  })
   it('ids that never sat in this chat are still rejected, live or removed, with a nameable error', async () => {
     const notMember = (ids: string[]) => ({ code: 'P0001', message: 'recipient_not_member', hint: 'recipient_not_member', detail: ids.join(',') })
     expect(await refused(group, [stranger])).toMatchObject(notMember([stranger]))
