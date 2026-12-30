@@ -12,6 +12,7 @@ CREATE TABLE chat_private.resource_predecessors AS
     FROM pg_proc p WHERE p.oid IN (
       'chat.enforce_group_member_limit()'::regprocedure,
       'chat.group_add_denial(text,text,text,boolean,boolean)'::regprocedure,
+      'chat.request_group_invitation_as_v2(text,text,text,text,boolean)'::regprocedure,
       'chat.decide_group_invitation_as(text,boolean,text)'::regprocedure,
       'chat.join_public_group(integer,text)'::regprocedure,
       'chat.request_group_join(integer,text,text)'::regprocedure,
@@ -48,8 +49,8 @@ $$;
 
 CREATE FUNCTION chat_private.resource_label(k text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path='' AS $$
-  SELECT CASE k WHEN 'agent_total' THEN '智能体' WHEN 'groups_per_user' THEN '自己建的群'
-    WHEN 'friends' THEN '好友' WHEN 'group_members' THEN '群成员' WHEN 'group_agents' THEN '群内智能体'
+  SELECT CASE k WHEN 'agent_total' THEN '数字员工' WHEN 'groups_per_user' THEN '自己建的群'
+    WHEN 'friends' THEN '好友' WHEN 'group_members' THEN '群成员' WHEN 'group_agents' THEN '群内数字员工'
     WHEN 'group_bots' THEN '群机器人' WHEN 'devices' THEN '接入设备' WHEN 'tunnels' THEN '远程隧道接入'
     WHEN 'storage_bytes' THEN '文件存储' WHEN 'download_bytes' THEN '本月下载' WHEN 'file_bytes' THEN '单个文件' END
 $$;
@@ -61,24 +62,39 @@ LANGUAGE sql IMMUTABLE SET search_path='' AS $$
     ELSE n::text||' B' END
 $$;
 CREATE FUNCTION chat_private.resource_message(p jsonb,k text,used bigint,cap bigint,warning boolean DEFAULT false)
-RETURNS text LANGUAGE sql IMMUTABLE SET search_path='' AS $$
-  SELECT CASE WHEN p->>'shared'='true' AND k IN ('agent_total','storage_bytes','download_bytes','devices','tunnels')
+RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
+  SELECT CASE
+    WHEN k='group_members' AND NOT warning THEN '群已满（'||used||'/'||cap||'）。'||
+      CASE WHEN NOT coalesce((p->>'can_manage')::boolean,false) THEN '请联系群管理员。'
+        WHEN coalesce((p->>'lower_max')::boolean,false) THEN '移除成员，或调高成员上限。'
+        ELSE '移除成员后再添加。' END
+    WHEN k='download_bytes' AND NOT warning AND NOT coalesce((p->'observe') ? k,false) AND used>=cap THEN
+      '本月下载已用完（'||chat_private.resource_amount(used,k)||'/'||chat_private.resource_amount(cap,k)||'），'||
+      to_char(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month','YYYY-MM-DD"T"HH24:MI:SS"Z"')||' 恢复。'
+    WHEN k='file_bytes' THEN
+      '文件 '||chat_private.resource_amount(used,k)||'，单个文件最大 '||chat_private.resource_amount(cap,k)||'。请压缩或拆分后上传。'
+    WHEN k='storage_bytes' AND used>=cap AND p->>'shared' IS DISTINCT FROM 'true' THEN
+      '你的文件存储已满（'||chat_private.resource_amount(used,k)||'/'||chat_private.resource_amount(cap,k)
+        ||'），暂时传不了新文件。请清理不用的文件再上传。'
+    ELSE CASE WHEN p->>'shared'='true' AND k IN ('agent_total','storage_bytes','download_bytes','devices','tunnels')
          THEN '团队' ELSE '' END || chat_private.resource_label(k)
     || CASE
       WHEN k='agent_total' AND used>cap THEN ' '||used||' 个，上限 '||cap||' 个。已有的照常用，暂时不能新建。'
-      WHEN k<>'file_bytes' AND used<=cap AND (used=cap OR warning) THEN
+      WHEN used<=cap AND (used=cap OR warning) THEN
         CASE WHEN warning THEN '快到上限了（' ELSE '已到上限（' END
         ||chat_private.resource_amount(used,k)||'/'||chat_private.resource_amount(cap,k)||'）。'
-      ELSE CASE WHEN k='file_bytes' THEN '大小为 ' ELSE '已用 ' END
+      ELSE '已用 '
         ||chat_private.resource_amount(used,k)||'，上限 '||chat_private.resource_amount(cap,k)||'。'
       END
     || CASE WHEN k='agent_total' AND used>cap THEN '' ELSE coalesce(p->'actions'->>k,CASE k
       WHEN 'agent_total' THEN '归档不用的就能再建。' WHEN 'groups_per_user' THEN '请解散不用的群。'
-      WHEN 'friends' THEN '请移除不再联系的好友。' WHEN 'group_members' THEN '请联系群管理员调整人数或腾出名额。'
-      WHEN 'group_agents' THEN '请移出不用的智能体。' WHEN 'group_bots' THEN '请移出不用的机器人。'
-      WHEN 'devices' THEN '请移除不用的服务器。' WHEN 'tunnels' THEN '请改用 SSH 或移除不用的隧道。'
-      WHEN 'storage_bytes' THEN '请清理不用的文件再上传。' WHEN 'file_bytes' THEN '请压缩或拆分后上传。'
-      WHEN 'download_bytes' THEN '请在下月 1 日 00:00 UTC 后下载。' END) END
+      WHEN 'friends' THEN '先删除不常联系的再添加。' WHEN 'group_members' THEN '请联系群管理员调整人数或腾出名额。'
+      WHEN 'group_agents' THEN '请移出不用的数字员工。' WHEN 'group_bots' THEN '请移出不用的机器人。'
+      WHEN 'devices' THEN '请移除不用的设备。' WHEN 'tunnels' THEN '请改用 SSH 或移除不用的隧道。'
+      WHEN 'storage_bytes' THEN '请清理不用的文件再上传。'
+      WHEN 'download_bytes' THEN CASE WHEN warning THEN '请留意剩余下载量。'
+        ELSE '下次重置时间为 '||to_char(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month','YYYY-MM-DD"T"HH24:MI:SS"Z"')||'。' END END) END
+  END
 $$;
 CREATE FUNCTION chat_private.check_resource(p jsonb,k text,used bigint,delta bigint DEFAULT 1)
 RETURNS void LANGUAGE plpgsql SET search_path='' AS $$
@@ -181,6 +197,9 @@ BEGIN
   END IF;
   p:=chat_private.resources(coalesce(origin.account_id,g.creator_user_id));
   cap:=(p->'limits'->>'group_members')::integer;
+  p:=p||jsonb_build_object('plan_group_members',cap,'can_manage',EXISTS(
+    SELECT FROM chat.active_members m WHERE m.chat_id=g.id AND m.user_id=auth.uid()::text AND m.role IN ('admin','owner')),
+    'lower_max',origin.custom_max IS TRUE AND (cap IS NULL OR g.max_members<cap));
   IF origin.custom_max IS TRUE THEN cap:=least(cap,g.max_members); END IF;
   RETURN jsonb_set(p,'{limits,group_members}',coalesce(to_jsonb(cap),'null'::jsonb));
 END $$;
@@ -348,6 +367,12 @@ BEGIN
   PERFORM pg_temp.resource_patch(f,$old$SELECT count(*) INTO v_count FROM chat.active_members m JOIN identity.users u ON u.id = m.user_id WHERE m.chat_id = p_chat_id AND u.session_archived_at IS NULL;
         IF v_count >= v_chat.max_members THEN RETURN 'member_limit_reached'; END IF;$old$,
     'RETURN chat_private.group_denial(p_chat_id,p_user_id);');
+  -- Pending invitations also check capacity. Lock the line before
+  -- require_group_inviter takes the chat row, just as direct joins do.
+  PERFORM pg_temp.resource_patch('chat.request_group_invitation_as_v2(text,text,text,text,boolean)',
+    'v_group := chat.require_group_inviter(p_chat_id,v_actor);',
+    'PERFORM chat.lock_lines(ARRAY[p_chat_id]);
+    v_group := chat.require_group_inviter(p_chat_id,v_actor);');
   PERFORM pg_temp.resource_patch('chat.decide_group_invitation_as(text,boolean,text)',
     $old$IF v_count+(CASE WHEN chat.is_chat_member(v_group.id,v_actor) THEN 0 ELSE 1 END)>v_group.max_members THEN
         RAISE EXCEPTION 'member_limit_reached'; END IF;$old$,'PERFORM chat_private.check_group_growth(v_group.id,v_actor);');
@@ -599,7 +624,10 @@ BEGIN
   END IF;
   RETURN jsonb_build_object('items',items,'revision',p->'revision','expires_at',p->'expires_at',
     'evaluated_at',clock_timestamp(),'group_id',p_group,'plan_label',p->'plan_label',
-    'upgrade',p->'upgrade','group_limits',jsonb_build_object('group_members',p->'limits'->'group_members',
+    'can_manage',coalesce((p->>'can_manage')::boolean,false),
+    'upgrade',CASE WHEN p_group IS NULL THEN p->'upgrade'
+      WHEN (p->>'can_manage')::boolean THEN jsonb_build_object('team_group_members',p->'upgrade'->'team_group_members') END,
+    'group_limits',jsonb_build_object('group_members',coalesce(p->'plan_group_members',p->'limits'->'group_members'),
       'group_agents',p->'limits'->'group_agents','group_bots',p->'limits'->'group_bots'));
 END $$;
 REVOKE ALL ON FUNCTION chat.resource_usage(text,boolean,text,text[]) FROM PUBLIC,anon,authenticated,service_role;

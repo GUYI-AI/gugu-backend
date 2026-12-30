@@ -62,11 +62,11 @@ it('counts only active agents across a pool, rechecks restoration and de-duplica
   expect(await meter('agent_total',null,'shared')).toMatchObject({ used:1,warning:true })
   await as(b)
   expect(await meter('agent_total')).toMatchObject({ used:1,warning:false })
-  await denied(createAgent,[other,b],/团队智能体已到上限（1\/1）/)
+  await denied(createAgent,[other,b],/团队数字员工已到上限（1\/1）/)
   await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
   expect(await meter('agent_total')).toMatchObject({ used:0 })
   await sql(createAgent,[other,b])
-  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/团队智能体已到上限/)
+  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/团队数字员工已到上限/)
   expect(await meter('agent_total')).toMatchObject({ used:1,warning:true })
 })
 it('reads and claims only the meters on the requesting surface', async () => {
@@ -92,19 +92,30 @@ it('enforces both endpoints when asking and accepting, including reversed reques
   await sql('DELETE FROM identity.friendships WHERE $1 IN (user_a_id,user_b_id)',[a])
   await sql(add,[c,a])
 })
+it('distinguishes the effective local cap from the plan and explains who can raise it', async () => {
+  await policy({ group_members: 4 }, { upgrade: { team_group_members: 9 } })
+  await sql(seat, [room,b])
+  await sql('UPDATE chat.chats SET max_members=2 WHERE id=$1', [room])
+  const read = async () => (await sql("SELECT chat.resource_usage($1,false,'all',ARRAY['group_members']) AS data", [room])).rows[0].data
+  expect(await read()).toMatchObject({ can_manage: true, group_limits: { group_members: 4 },
+    items: [{ used: 2, limit: 2, message: '群已满（2/2）。移除成员，或调高成员上限。' }] })
+  await as(b)
+  expect(await read()).toMatchObject({ can_manage: false, upgrade: null,
+    items: [{ message: '群已满（2/2）。请联系群管理员。' }] })
+})
 it('uses one room for the parent and agent bounds and admits an equal human replacement above a reduced cap', async () => {
   const agent=randomUUID(), other=randomUUID()
   await policy({group_members:4,group_agents:1})
   await sql(createAgent,[agent,a]); await sql(createAgent,[other,a])
   await sql(seat,[room,agent])
-  await denied(seat,[room,other],/群内智能体已到上限（1\/1）/)
+  await denied(seat,[room,other],/群内数字员工已到上限（1\/1）/)
   await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
   await sql(seat,[room,other])
-  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群内智能体已到上限/)
+  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群内数字员工已到上限/)
   await sql(seat,[room,b])
   await denied('UPDATE chat.chats SET max_members=6 WHERE id=$1',[room],/上限 4/)
   await policy({group_members:2})
-  await denied(seat,[room,c],/群成员已用 3，上限 2/)
+  await denied(seat,[room,c],/群已满（3\/2）/)
   await sql('SELECT chat_private.reserve_group_replacement($1,$2,$3)',[room,b,c])
   await sql('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2',[room,b])
   await sql(seat,[room,c])
@@ -130,7 +141,7 @@ it('keeps upload headroom atomic and accounts for late, repeated and over-limit 
       file_max_bytes:1000,upload_permit_seconds:300,upload_edge_seconds:400,upload_sign_seconds:900,
       upload_inflight_seconds:600,sign_window_seconds:60,sign_account_count:1000,sign_group_count:1000,
     }])
-  await denied(reserve,[randomUUID(),'upload',a,18,'large'],/大小为 18 B，上限 17 B/)
+  await denied(reserve,[randomUUID(),'upload',a,18,'large'],/文件 18 B，单个文件最大 17 B/)
   const id=randomUUID()
   for (let i=0;i<2;i++) await sql(reserve,[id,'upload',a,17,'held'])
   await denied(reserve,[randomUUID(),'upload',b,3,'second'],/文件存储已用 17 B，上限 19 B/)
