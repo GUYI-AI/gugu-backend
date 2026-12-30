@@ -54,7 +54,7 @@ afterEach(async () => {
   await db.query('ROLLBACK'); await admin()
 })
 
-it('closes every DM of the removed agent for the other member and keeps seats, history and groups', async () => {
+it('closes every DM of the removed agent for the other member and keeps DM seats and history while leaving the group', async () => {
   const before = await seats([ownerDm, friendDm, group])
   const history = (await db.query('SELECT * FROM chat.messages WHERE chat_id=$1', [ownerDm])).rows
   const revisions = await heads([owner, friend])
@@ -70,8 +70,9 @@ it('closes every DM of the removed agent for the other member and keeps seats, h
   const after = await seats([ownerDm, friendDm, group])
   const closed = after.filter(row => row.conversation_deleted_at).map(row => [row.chat_id, row.user_id])
   expect(closed.sort()).toEqual([[ownerDm, owner], [friendDm, friend]].sort())
-  // Only conversation_deleted_at changed, and only on those two seats.
-  expect(after.map(row => ({ ...row, conversation_deleted_at: null }))).toEqual(before)
+  // Both direct seats remain. The removed agent no longer occupies a group seat.
+  expect(after.map(row => ({ ...row, conversation_deleted_at: null })))
+    .toEqual(before.filter(row => row.chat_id !== group || row.user_id !== agent))
   expect((await db.query('SELECT * FROM chat.messages WHERE chat_id=$1', [ownerDm])).rows).toEqual(history)
   expect((await db.query('SELECT status FROM chat.chats WHERE id=ANY($1)', [[ownerDm, friendDm]])).rows)
     .toEqual([{ status: 'active' }, { status: 'active' }])

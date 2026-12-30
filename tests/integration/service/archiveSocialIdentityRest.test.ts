@@ -64,7 +64,7 @@ afterAll(async () => {
 
 describe('archive through authenticated PostgREST and private realtime', () => {
   it('defaults true; one hint invalidates three groups, historical identity remains and old identity cannot send', async () => {
-    const before = await must<unknown[]>(admin.schema('chat').from('chat_members').select('*').eq('user_id', agent).order('chat_id'))
+    const before = await must<{ chat_id: string }[]>(admin.schema('chat').from('chat_members').select('*').eq('user_id', agent).order('chat_id'))
     expect(before).toHaveLength(4)
     const noRemoval = await must<{ removed_at: null }>(owner.schema('identity').rpc('archive_user', { p_user_id: agent, p_remove_social_identity: false }))
     expect(noRemoval.removed_at).toBeNull()
@@ -100,7 +100,7 @@ describe('archive through authenticated PostgREST and private realtime', () => {
       expect(receipt.removed_at).toBeTruthy()
       expect(await event).toEqual({ id: agent, removed_at: receipt.removed_at })
       expect(await must(owner.schema('identity').rpc('archive_user', { p_user_id: agent }))).toEqual(receipt)
-      expect(await must(admin.schema('chat').from('chat_members').select('*').eq('user_id', agent).order('chat_id'))).toEqual(before)
+      expect(await must(admin.schema('chat').from('chat_members').select('*').eq('user_id', agent).order('chat_id'))).toEqual(before.filter(row => row.chat_id === dm))
       for (const room of rooms) {
         const roster = await must<{ user_id: string }[]>(owner.schema('chat').rpc('list_member_ids', { p_chat_id: room }))
         expect(roster.map(r => r.user_id)).not.toContain(agent)

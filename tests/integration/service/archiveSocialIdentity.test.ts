@@ -50,8 +50,8 @@ beforeEach(async () => {
 })
 afterEach(async () => { if (db) { await admin(); await db.query('ROLLBACK') } })
 
-describe('archive terminates identity without touching its seats or history', () => {
-  it('one update removes N=3 rosters/mentions/counts/send permission, zero member DML, retry is idempotent', async () => {
+describe('permanent identity removal retires group seats and preserves history', () => {
+  it('one removal retires three group seats, keeps the DM and is idempotent', async () => {
     const seats = (await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [agent])).rows
     const history = (await db.query('SELECT * FROM chat.messages WHERE chat_id=$1 ORDER BY id', [dm])).rows
     // Only the owner shares the agent's DM, whose list record removal closes; the peer's head stays.
@@ -74,8 +74,10 @@ describe('archive terminates identity without touching its seats or history', ()
     expect(first).toMatchObject({ user_id: agent, remove_social_identity: true })
     expect(first.removed_at).toBeTruthy()
     expect(await archive()).toEqual(first)
-    expect((await db.query('SELECT kind,count(*)::int AS n FROM archive_write_log GROUP BY kind')).rows).toEqual([{ kind: 'identity', n: 1 }])
-    expect((await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [agent])).rows).toEqual(seats)
+    expect((await db.query('SELECT kind,count(*)::int AS n FROM archive_write_log GROUP BY kind ORDER BY kind')).rows).toEqual([{ kind: 'identity', n: 1 }, { kind: 'member', n: 3 }])
+    expect((await db.query('SELECT * FROM chat.chat_members WHERE user_id=$1 ORDER BY chat_id', [agent])).rows).toEqual(seats.filter(row => row.chat_id === dm))
+    const retired = await db.query('SELECT chat_id FROM chat_private.removed_agent_rooms WHERE user_id=$1 ORDER BY chat_id', [agent])
+    expect(retired.rows.map(row => row.chat_id)).toEqual([...rooms].sort())
     expect((await db.query('SELECT * FROM chat.messages WHERE chat_id=$1 ORDER BY id', [dm])).rows).toEqual(history)
     expect((await db.query('SELECT * FROM chat.account_revision_heads WHERE user_id=$1', [peer])).rows).toEqual(heads)
     expect((await db.query('SELECT user_id FROM chat.chat_members WHERE chat_id=$1 AND conversation_deleted_at IS NOT NULL', [dm])).rows).toEqual([{ user_id: owner }])
@@ -149,7 +151,7 @@ describe('archive terminates identity without touching its seats or history', ()
       // carry, joined_seq.
       'chat.open_chat','chat.list_rosters',
       // Names an agent to the people it shares a conversation with, after it was archived or deleted too: only the agent's
-      // seat is read here. The reader's own seat comes from active_members, so a removed account reads nothing by it.
+      // live seat or historical pair is read here. The reader still needs an active seat.
       'identity.agent_visible',
       // A removal's audience is computed when the identity is already not live: its seats are history by then.
       'identity.publish_identity_removal_revision',
