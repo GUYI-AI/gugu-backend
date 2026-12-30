@@ -4,6 +4,13 @@ Release `20261231160400_managed_groups` runs after the non-interactive host and 
 All of its operations live in the unexposed `managed_runtime` schema. There is no client capability,
 API grant, public sharing change or interactive login. The default policy denies access.
 
+## Installation order
+
+Install resource admission (#129) before these managed releases (#130) for handovers to new
+participants. Resource admission owns the transaction-local replacement reservation. If it is
+absent, a handover can choose an existing participant but cannot introduce a new one.
+Roll back the managed releases in reverse order before rolling back resource admission.
+
 ## Integration contract
 
 A trusted installation calls these functions inside an authorized server transaction. The installation
