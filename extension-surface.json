@@ -10,6 +10,7 @@
   { "signature": "hooks.principal_live(uuid)", "returns": "boolean" },
   { "signature": "hooks.principal_session_valid()", "returns": "boolean" },
   { "signature": "hooks.reserved_identity(text)", "returns": "boolean" },
+  { "signature": "hooks.resource_policy(text)", "returns": "jsonb" },
   { "signature": "hooks.sandbox_rule_required(text)", "returns": "boolean" },
   { "signature": "hooks.storage_object_is_referenced(text, text)", "returns": "boolean" }
 ]

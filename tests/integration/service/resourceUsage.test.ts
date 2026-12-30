@@ -1,0 +1,133 @@
+import { randomUUID } from 'node:crypto'
+import pg from 'pg'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
+
+const db = new pg.Client({ connectionString: process.env.GUGU_INTEGRATION_DATABASE_URL })
+const sql = (s: string, args: unknown[] = []) => db.query(s, args)
+let a: string, b: string, c: string, room: string
+const as = (user = a) => sql("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: user, role: 'authenticated' })])
+const policy = (limits: Record<string, number>, extra = {}) => sql("SELECT set_config('fixture.policy',$1,true)",
+  [JSON.stringify({ deployment: 'test', limits, ...extra })])
+const meter = async (key: string, group: string | null = null, scope = 'all') =>
+  (await sql("SELECT item FROM jsonb_array_elements(chat.resource_usage($1,true,$2)->'items') item WHERE item->>'key'=$3",
+    [group, scope, key])).rows[0]?.item
+async function denied(s: string, args: unknown[], message: RegExp) {
+  await sql('SAVEPOINT denied')
+  try { await expect(sql(s, args)).rejects.toThrow(message) }
+  finally { await sql('ROLLBACK TO SAVEPOINT denied') }
+}
+const createAgent = "INSERT INTO identity.users(id,type,display_name,owner_user_id) VALUES ($1,'agent',$1,$2)"
+const createRoom = "INSERT INTO chat.chats(id,kind,name,creator_user_id) VALUES ($1,'group','Room',$2)"
+const seat = "INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES ($1,$2,'member')"
+const reserve = "SELECT chat.file_transfer_reserve($1,$2,$3,NULL,$4,$5)"
+beforeAll(async () => {
+  const url = new URL(process.env.GUGU_INTEGRATION_DATABASE_URL ?? '')
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !['localhost','127.0.0.1','[::1]'].includes(url.hostname)) {
+    throw new Error('Resource tests need a disposable loopback database')
+  }
+  await db.connect()
+})
+afterAll(async () => { await db.end() })
+beforeEach(async () => {
+  await sql('BEGIN')
+  ;[a,b,c,room] = Array.from({ length: 4 }, () => randomUUID())
+  await sql(`CREATE OR REPLACE FUNCTION hooks.resource_policy(p_account text) RETURNS jsonb
+    LANGUAGE sql STABLE SET search_path='' AS $$SELECT current_setting('fixture.policy')::jsonb$$`)
+  await policy({})
+  for (const id of [a,b,c]) await sql(`INSERT INTO auth.users(id,aud,role,email,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+    VALUES ($1,'authenticated','authenticated',$2,'{"provider":"email"}','{}',now(),now())`, [id,id+'@resource.invalid'])
+  await as()
+  await sql(createRoom,[room,a])
+  await sql("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES ($1,$2,'owner')",[room,a])
+})
+afterEach(async () => { await sql('ROLLBACK') })
+
+it('keeps authorship through transfer and does not charge group joins', async () => {
+  await policy({ groups_per_user: 1, group_members: 4 })
+  await sql(seat,[room,b])
+  await sql('SELECT chat.transfer_group_owner_as($1,$2,$3)',[room,b,a])
+  expect(await meter('groups_per_user')).toMatchObject({ used: 1, limit: 1 })
+  await denied(createRoom,[randomUUID(),a],/自己建的群已到上限（1/1）/)
+  await as(b)
+  expect(await meter('groups_per_user')).toMatchObject({ used: 0 })
+  await sql(createRoom,[randomUUID(),b])
+  await as(c)
+  await denied('SELECT chat.resource_usage($1)',[room],/无法查看/)
+})
+it('counts only active agents across a pool, rechecks restoration and de-duplicates warnings across members', async () => {
+  const agent = randomUUID(), other = randomUUID()
+  await policy({ agent_total: 1 }, { accounts:[a,b],pool:room,shared:true })
+  await sql(createAgent,[agent,a])
+  expect(await meter('agent_total',null,'personal')).toBeUndefined()
+  expect(await meter('agent_total',null,'shared')).toMatchObject({ used:1,warning:true })
+  await as(b)
+  expect(await meter('agent_total')).toMatchObject({ used:1,warning:false })
+  await denied(createAgent,[other,b],/团队智能体已到上限（1/1）/)
+  await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
+  expect(await meter('agent_total')).toMatchObject({ used:0 })
+  await sql(createAgent,[other,b])
+  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/团队智能体已到上限/)
+  expect(await meter('agent_total')).toMatchObject({ used:1,warning:true })
+})
+it('enforces both endpoints when asking and accepting, including reversed requests', async () => {
+  const add = 'INSERT INTO identity.friendships(user_a_id,user_b_id) VALUES (least($1::text,$2::text),greatest($1::text,$2::text))'
+  const request = 'INSERT INTO identity.friend_requests(sender_id,receiver_id) VALUES ($1,$2)'
+  await policy({ friends:1 })
+  await sql(request,[c,a])
+  await sql(add,[a,b])
+  await denied(add,[c,a],/好友已到上限（1/1）/)
+  await denied(request,[a,c],/好友已到上限（1/1）/)
+  expect(await meter('friends')).toMatchObject({ used:1 })
+  await sql('DELETE FROM identity.friendships WHERE $1 IN (user_a_id,user_b_id)',[a])
+  await sql(add,[c,a])
+})
+it('uses one room for the parent and agent bounds and admits an equal human replacement above a reduced cap', async () => {
+  const agent=randomUUID(), other=randomUUID()
+  await policy({group_members:4,group_agents:1})
+  await sql(createAgent,[agent,a]); await sql(createAgent,[other,a])
+  await sql(seat,[room,agent])
+  await denied(seat,[room,other],/群内智能体已到上限（1/1）/)
+  await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
+  await sql(seat,[room,other])
+  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群内智能体已到上限/)
+  await sql(seat,[room,b])
+  await denied('UPDATE chat.chats SET max_members=6 WHERE id=$1',[room],/上限 4/)
+  await policy({group_members:2})
+  await denied(seat,[room,c],/群成员已用 3，上限 2/)
+  await sql('SELECT chat_private.reserve_group_replacement($1,$2,$3)',[room,b,c])
+  await sql('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2',[room,b])
+  await sql(seat,[room,c])
+  expect(await meter('group_members',room)).toMatchObject({used:3,limit:2})
+})
+it('deduplicates physical machines across accounts and discloses no other member endpoints', async () => {
+  await policy({devices:2,tunnels:1},{accounts:[a,b],pool:room,shared:true})
+  const insert = `INSERT INTO identity.gugu_devices(device_id,user_id,machine_id,label,hostname,platform,status,last_seen_at,capabilities,tier)
+      VALUES ($1,$2,$3,'Fixture','example','linux','online',now(),'{"host_kind":"server"}',$1)`
+  await sql(insert,[randomUUID(),b,'other'])
+  const refusal = (await sql("SELECT identity.gugu_machine_limit_refusal($1,'new','tunnel') AS r",[a])).rows[0].r
+  expect(refusal).toMatchObject({limit:'tunnel',used:1,max:1,machines:[]})
+  await sql(insert,[randomUUID(),a,'other'])
+  expect(await meter('devices')).toMatchObject({used:1})
+  expect(await meter('tunnels')).toMatchObject({used:1})
+})
+it('keeps upload headroom atomic and accounts for late, repeated and over-limit download observations', async () => {
+  await policy({file_bytes:17,storage_bytes:19,download_bytes:7},
+    {managed_files:true,shared:true,accounts:[a,b],pool:room,observe:['download_bytes']})
+  await sql(`INSERT INTO chat.file_transfer_limits(scope,scope_id,settings) VALUES ('global','*',$1)
+    ON CONFLICT (scope,scope_id) DO UPDATE SET settings=excluded.settings`,[{
+      inventory_ready:true,storage_global_bytes:9007199254740991,download_global_bytes:9007199254740991,
+      file_max_bytes:1000,upload_permit_seconds:300,upload_edge_seconds:400,upload_sign_seconds:900,
+      upload_inflight_seconds:600,sign_window_seconds:60,sign_account_count:1000,sign_group_count:1000,
+    }])
+  await denied(reserve,[randomUUID(),'upload',a,18,'large'],/大小为 18 B，上限 17 B/)
+  const id=randomUUID()
+  for (let i=0;i<2;i++) await sql(reserve,[id,'upload',a,17,'held'])
+  await denied(reserve,[randomUUID(),'upload',b,3,'second'],/文件存储已用 17 B，上限 19 B/)
+  expect(await meter('storage_bytes')).toMatchObject({used:0,reserved:17,warning:true})
+  const download=randomUUID()
+  await sql(reserve,[download,'download',b,11,'download'])
+  expect(await meter('download_bytes')).toMatchObject({reserved:11,used:0,observe_only:true})
+  for (let i=0;i<2;i++) await sql('SELECT chat.file_transfer_observe($1,$2,13,now())',[download,download])
+  expect(await meter('download_bytes')).toMatchObject({used:13,reserved:0,overage:6})
+  await sql(reserve,[randomUUID(),'download',a,1,'more'])
+})
