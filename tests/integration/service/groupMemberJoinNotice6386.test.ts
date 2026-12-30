@@ -340,6 +340,18 @@ describe('拉进话题也有这一行,且只是时间线上的一行', () => {
     expect(await topicNotices(room.topic)).toHaveLength(2)
   }))
 
+  it('这次加的函数只开该开的口子', async () => {
+    const { rows } = await database.query<{ role: string; helper: boolean; add: boolean }>(
+      `SELECT role, has_function_privilege(role, 'chat_private.is_topic_join_notice(text,text)', 'EXECUTE') AS helper,
+              has_function_privilege(role, 'chat.add_topic_members(text,text[])', 'EXECUTE') AS add
+         FROM unnest(ARRAY['anon','authenticated','service_role']) role`)
+    expect(rows).toEqual([
+      { role: 'anon', helper: false, add: false },
+      { role: 'authenticated', helper: false, add: true },
+      { role: 'service_role', helper: false, add: false },
+    ])
+  })
+
   it('靠发言或被 @ 进话题的不发', () => inRollback(async () => {
     const room = await seedTopic('b3')
     await database.query(

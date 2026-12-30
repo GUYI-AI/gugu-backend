@@ -6,6 +6,8 @@
 CREATE FUNCTION chat_private.is_topic_join_notice(p_sender_user_id text, p_client_message_id text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     RETURN p_sender_user_id IS NULL AND COALESCE(p_client_message_id LIKE 'topic-member-joined:%', false);
+-- chat_private is outside gg_revoke_public_execute_on_new_function: only the functions that call it need it.
+REVOKE ALL ON FUNCTION chat_private.is_topic_join_notice(text, text) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION chat.insert_group_member(p_chat_id text, p_user_id text, p_listen_mode text DEFAULT 'active'::text, p_announce boolean DEFAULT true) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
