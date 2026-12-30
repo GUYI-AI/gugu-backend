@@ -80,6 +80,14 @@ it('reads and claims only the meters on the requesting surface', async () => {
   expect(await read(['tunnels', 'storage_bytes'])).toMatchObject([{ key: 'tunnels' }, { key: 'storage_bytes' }])
 })
 
+it('explains how to keep using existing friends and devices after a downgrade', async () => {
+  const { rows } = await sql("SELECT chat_private.resource_message('{}','friends',7,4) AS friends, chat_private.resource_message('{}','devices',6,4) AS devices")
+  expect(rows[0]).toEqual({
+    friends: '好友 7 个，上限 4 个。已有的照常联系。先删除不常联系的再添加。',
+    devices: '接入设备 6 台，上限 4 台。已接的照常用，暂时不能再加。移除不用的设备。',
+  })
+})
+
 it('enforces both endpoints when asking and accepting, including reversed requests', async () => {
   const add = 'INSERT INTO identity.friendships(user_a_id,user_b_id) VALUES (least($1::text,$2::text),greatest($1::text,$2::text))'
   const request = 'INSERT INTO identity.friend_requests(sender_id,receiver_id) VALUES ($1,$2)'
@@ -115,7 +123,7 @@ it('uses one room for the parent and agent bounds and admits an equal human repl
   await sql(seat,[room,b])
   await denied('UPDATE chat.chats SET max_members=6 WHERE id=$1',[room],/上限 4/)
   await policy({group_members:2})
-  await denied(seat,[room,c],/群已满（3\/2）/)
+  await denied(seat,[room,c],/群里有 3 人，上限 2 人。已在群里的不受影响，暂时不能再加。/)
   await sql('SELECT chat_private.reserve_group_replacement($1,$2,$3)',[room,b,c])
   await sql('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2',[room,b])
   await sql(seat,[room,c])

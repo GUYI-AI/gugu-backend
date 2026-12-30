@@ -64,6 +64,14 @@ $$;
 CREATE FUNCTION chat_private.resource_message(p jsonb,k text,used bigint,cap bigint,warning boolean DEFAULT false)
 RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
   SELECT CASE
+    WHEN k='group_members' AND used>cap THEN
+      '群里有 '||used||' 人，上限 '||cap||' 人。已在群里的不受影响，暂时不能再加。'
+    WHEN k='friends' AND used>cap THEN
+      '好友 '||used||' 个，上限 '||cap||' 个。已有的照常联系。先删除不常联系的再添加。'
+    WHEN k='devices' AND used>cap THEN
+      CASE WHEN p->>'shared'='true' THEN '团队' ELSE '' END||
+      '接入设备 '||used||' 台，上限 '||cap||' 台。已接的照常用，暂时不能再加。'||
+      coalesce(p->'actions'->>k,'移除不用的设备。')
     WHEN k='group_members' AND NOT warning THEN '群已满（'||used||'/'||cap||'）。'||
       CASE WHEN NOT coalesce((p->>'can_manage')::boolean,false) THEN '请联系群管理员。'
         WHEN coalesce((p->>'lower_max')::boolean,false) THEN '移除成员，或调高成员上限。'
