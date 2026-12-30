@@ -163,32 +163,17 @@ describe('#6386 入群灰字(对着真库跑)', () => {
     expect((await joinNotices(fresh)).map((notice) => notice.content)).toEqual(['Bob 加入了群聊'])
   }))
 
-  it('私聊与话题不发', () => inRollback(async () => {
+  it('私聊不发', () => inRollback(async () => {
     const room = await seedRoom('a4')
     const dm = uid('a4', 13)
-    const topic = uid('a4', 14)
-    const source = uid('a4', 21)
     await database.query(
       `INSERT INTO chat.chats (id, kind, name, creator_user_id, created_at) VALUES ($1,'dm',NULL,$2, now() - interval '1 hour')`,
       [dm, room.owner],
     )
     await join(dm, room.alice)
     expect(await joinNotices(dm)).toEqual([])
-
+    // 正对照:同一个人进群是发的。
     await join(room.group, room.alice)
-    await database.query(
-      `INSERT INTO chat.messages (id, chat_id, sender_user_id, content, content_type) VALUES ($1,$2,$3,'源消息','text')`,
-      [source, room.group, room.owner],
-    )
-    await database.query(
-      `INSERT INTO chat.chats (id, kind, name, creator_user_id, source_chat_id, source_message_id, created_at)
-       VALUES ($1,'topic','话题',$2,$3,$4, now() - interval '1 hour')`,
-      [topic, room.owner, room.group, source],
-    )
-    await database.query(`INSERT INTO chat.chat_members (chat_id, user_id, role) VALUES ($1,$2,'owner')`, [topic, room.owner])
-    await join(topic, room.alice)
-    expect(await joinNotices(topic)).toEqual([])
-    // 正对照:Alice 进群那一次是发了的。
     expect(await joinNotices(room.group)).toHaveLength(1)
   }))
 
@@ -226,5 +211,157 @@ describe('#6386 入群灰字(对着真库跑)', () => {
       [other],
     )
     expect(control).toEqual([{ agent_user_id: room.agent }])
+  }))
+})
+
+/** 群里开出的一条话题,群主在里面说过一句;Alice 和 agent 已在群里、还没进话题。 */
+async function seedTopic(tag: string): Promise<Room & { topic: string }> {
+  const room = await seedRoom(tag)
+  const topic = uid(tag, 14)
+  const source = uid(tag, 21)
+  // 话题要 agent 的主人也在来源群里(chat.enroll_topic_agent_owner)。
+  await database.query('UPDATE identity.users SET owner_user_id = $1 WHERE id = $2', [room.owner, room.agent])
+  await join(room.group, room.alice)
+  await database.query('SELECT chat.insert_group_member($1,$2,$3,false)', [room.group, room.agent, 'active'])
+  await database.query(
+    `INSERT INTO chat.messages (id, chat_id, sender_user_id, content, content_type) VALUES ($1,$2,$3,'源消息','text')`,
+    [source, room.group, room.owner],
+  )
+  await database.query(
+    `INSERT INTO chat.chats (id, kind, name, creator_user_id, source_chat_id, source_message_id, created_at)
+     VALUES ($1,'topic','话题',$2,$3,$4, now() - interval '1 hour')`,
+    [topic, room.owner, room.group, source],
+  )
+  await database.query(`INSERT INTO chat.chat_members (chat_id, user_id, role) VALUES ($1,$2,'owner')`, [topic, room.owner])
+  await database.query(
+    `INSERT INTO chat.messages (id, chat_id, sender_user_id, content, content_type) VALUES ($1,$2,$3,'话题里的第一句','text')`,
+    [uid(tag, 22), topic, room.owner],
+  )
+  return { ...room, topic }
+}
+
+async function topicNotices(chatId: string): Promise<Notice[]> {
+  const { rows } = await database.query<Notice>(
+    `SELECT id, content, client_message_id, sender_user_id FROM chat.messages
+     WHERE chat_id = $1 AND content_type = 'system' AND client_message_id LIKE 'topic-member-joined:%'
+     ORDER BY seq`,
+    [chatId],
+  )
+  return rows
+}
+
+/** 以某人的身份读他在话题列表、会话行、未读里看得到的东西。 */
+async function seenBy(viewer: string, group: string, topic: string) {
+  await database.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: viewer, role: 'authenticated' })])
+  const listed = await database.query<{ message_count: string; last_message_at: string }>(
+    'SELECT message_count, last_message_at::text AS last_message_at FROM chat.list_topics_of_chat($1) WHERE chat_id = $2', [group, topic])
+  const line = await database.query<{ last_message_at: string; last_message_preview: string }>(
+    'SELECT last_message_at::text AS last_message_at, last_message_preview FROM chat.chats WHERE id = $1', [topic])
+  const preview = await database.query<{ preview: string | null }>(
+    "SELECT preview->>'preview' AS preview FROM chat_private.list_previews_of($1, ARRAY[$2])", [viewer, topic])
+  const unread = await database.query('SELECT unread_count, addressed_count FROM chat.list_unread_locators($1)', [topic])
+  return { listed: listed.rows[0], line: line.rows[0], preview: preview.rows[0]?.preview, unread: unread.rows }
+}
+
+/** 这条话题往来源群的会话列表频道发过几次「有新消息」。 */
+async function heads(group: string, topic: string): Promise<number> {
+  // 事件平时在提交时发出;这里整条用例回滚,所以当场发。
+  await database.query('SET CONSTRAINTS chat.message_marks_number, chat.message_events_ev_pending IMMEDIATE')
+  await database.query('SET CONSTRAINTS chat.message_marks_number, chat.message_events_ev_pending DEFERRED')
+  const { rows } = await database.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM realtime.messages WHERE topic = $1 AND event = 'head' AND payload->>'topic_id' = $2`,
+    [`chat:${group}:head`, topic],
+  )
+  return rows[0]!.n
+}
+
+describe('拉进话题也有这一行,且只是时间线上的一行', () => {
+  it('人和 agent 各一行「X 加入了话题」', () => inRollback(async () => {
+    const room = await seedTopic('b1')
+    await join(room.topic, room.alice, room.agent)
+    const notices = await topicNotices(room.topic)
+    expect(notices.map((notice) => notice.content)).toEqual(['Alice 加入了话题', 'Claude 5 加入了话题'])
+    expect(notices.map((notice) => notice.client_message_id)).toEqual(
+      notices.map((notice, i) => `topic-member-joined:${notice.id}:${[room.alice, room.agent][i]}`))
+    expect(notices.every((notice) => notice.sender_user_id === null)).toBe(true)
+  }))
+
+  it('不进回复数、不换最后一条、不发列表事件、不涨未读、不唤醒 agent', () => inRollback(async () => {
+    const room = await seedTopic('b2')
+    await join(room.topic, room.agent)
+    const before = await seenBy(room.owner, room.group, room.topic)
+    const headsBefore = await heads(room.group, room.topic)
+    // 正对照:话题里那句话算一条、是最后一条、发过列表事件;群主拉进来的 agent 那一行不在其中。
+    expect(before.listed!.message_count).toBe('1')
+    expect(before.preview).toBe('话题里的第一句')
+    expect(headsBefore).toBe(1)
+
+    await join(room.topic, room.alice)
+
+    expect(await topicNotices(room.topic)).toHaveLength(2)
+    const after = await seenBy(room.owner, room.group, room.topic)
+    expect(after.listed).toEqual(before.listed)
+    expect(after.line).toEqual(before.line)
+    expect(after.preview).toBe(before.preview)
+    expect(after.unread).toEqual([])
+    expect(await heads(room.group, room.topic)).toBe(headsBefore)
+    const { rows } = await database.query<{ wakes: boolean }>(
+      `SELECT chat.message_wakes_agent($2, 'active', NULL, 'topic', m.sender_user_id, false, false, m.to_user_ids, m.is_whisper,
+         NULL, m.client_message_id) AS wakes
+         FROM chat.messages m WHERE m.chat_id = $1 AND m.client_message_id LIKE 'topic-member-joined:%:' || $3`,
+      [room.topic, room.agent, room.alice],
+    )
+    expect(rows).toEqual([{ wakes: false }])
+  }))
+
+  it('来源群里的人经 add_topic_members 拉人进话题:各一行;群外的人拉不了、也拉不进群外的', () => inRollback(async () => {
+    const room = await seedTopic('b4')
+    const add = async (as: string, ...users: string[]) => {
+      await database.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: as, role: 'authenticated' })])
+      await database.query('SAVEPOINT add_topic')
+      try {
+        await database.query('SELECT chat.add_topic_members($1,$2)', [room.topic, users])
+        return null
+      } catch (error) {
+        await database.query('ROLLBACK TO SAVEPOINT add_topic')
+        return (error as Error).message
+      }
+    }
+    // bob 没进来源群。
+    expect(await add(room.bob, room.alice)).toBe('actor_not_member')
+    expect(await add(room.owner, room.bob)).toBe('not_in_source_line')
+    expect(await topicNotices(room.topic)).toEqual([])
+
+    expect(await add(room.owner, room.alice, room.agent)).toBeNull()
+    expect((await topicNotices(room.topic)).map((notice) => notice.content)).toEqual(['Alice 加入了话题', 'Claude 5 加入了话题'])
+    // 已经在话题里的不再发,群外的人也借不了这条路。
+    expect(await add(room.owner, room.alice)).toBeNull()
+    expect(await add(room.bob, room.alice)).toBe('actor_not_member')
+    expect(await topicNotices(room.topic)).toHaveLength(2)
+  }))
+
+  it('这次加的函数只开该开的口子', async () => {
+    const { rows } = await database.query<{ role: string; helper: boolean; add: boolean }>(
+      `SELECT role, has_function_privilege(role, 'chat_private.is_topic_join_notice(text,text)', 'EXECUTE') AS helper,
+              has_function_privilege(role, 'chat.add_topic_members(text,text[])', 'EXECUTE') AS add
+         FROM unnest(ARRAY['anon','authenticated','service_role']) role`)
+    expect(rows).toEqual([
+      { role: 'anon', helper: false, add: false },
+      { role: 'authenticated', helper: false, add: true },
+      { role: 'service_role', helper: false, add: false },
+    ])
+  })
+
+  it('靠发言或被 @ 进话题的不发', () => inRollback(async () => {
+    const room = await seedTopic('b3')
+    await database.query(
+      `INSERT INTO chat.messages (id, chat_id, sender_user_id, content, content_type, to_user_ids)
+       VALUES ($1,$2,$3,'看一下','text',ARRAY[$4])`,
+      [uid('b3', 23), room.topic, room.alice, room.agent],
+    )
+    const { rows } = await database.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM chat.active_members WHERE chat_id = $1 AND user_id = ANY($2)', [room.topic, [room.alice, room.agent]])
+    expect(rows[0]!.n).toBe(2)
+    expect(await topicNotices(room.topic)).toEqual([])
   }))
 })

@@ -81,6 +81,34 @@ async function attention(as: string, c: string): Promise<Attention | undefined> 
 }
 
 describe('who a message calls', () => {
+  it('keeps the same recipients and reasons for a mixed batch of groups and DMs', async () => {
+    const [a, b, c, blocked] = await people(4)
+    const agent = await agentOf(a!)
+    const g = await chat('group', [a!, b!, c!, blocked!, agent])
+    const dm = await chat('dm', [a!, b!])
+    await db.query("INSERT INTO chat.contacts(owner_user_id,contact_user_id,state) VALUES ($1,$2,'blocked')", [blocked, a])
+    const parent = await send(g, c!)
+    const cases: [string, string, string[][]][] = [
+      [g, await send(g, a!, { to: [agent] }), []],
+      [g, await send(g, a!, { to: [blocked!, b!] }), [[b!, 'named']]],
+      [g, await send(g, a!, { reply: parent }), [[c!, 'reply']]],
+      [g, await send(g, a!, { reply: parent, to: [c!] }), [[c!, 'named']]],
+      [g, await send(g, a!, { reply: parent, whisper: true, to: [b!] }), [[b!, 'named']]],
+      [g, await send(g, a!, { to: ['*'] }), [['*', 'everyone']]],
+      [dm, await send(dm, a!), [[b!, 'peer']]],
+      [dm, await send(dm, b!, { to: [a!] }), [[a!, 'named']]],
+    ]
+    const ids = cases.map(([, id]) => id)
+    const { rows } = await db.query(`SELECT r.chat_id, r.message_id, r.user_id, r.reason, r.seq = m.seq AS same_seq
+      FROM chat.message_call_rows($1) r JOIN chat.messages m ON m.id=r.message_id
+      ORDER BY array_position($1::text[], r.message_id), r.user_id`, [ids])
+    expect(rows).toEqual(cases.flatMap(([chat_id, message_id, expected]) =>
+      expected.map(([user_id, reason]) => ({ chat_id, message_id, user_id, reason, same_seq: true }))))
+    for (const [, id, expected] of cases) {
+      expect(await calls(id)).toEqual(expected.map(([user_id, reason]) => ({ user_id, reason })))
+    }
+  })
+
   it('exposes one ordered call and live recipient state without expanding a whisper to other members', async () => {
     const [a, b, c] = await people(3)
     const g = await chat('group', [a!, b!, c!])

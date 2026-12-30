@@ -100,13 +100,40 @@ describe('reading an agent\'s row', () => {
     expect(await as(viewer, 'SELECT sender_name FROM chat.messages_view WHERE chat_id = $1 AND sender_user_id = $2', [group, spoke])).toEqual([{ sender_name: 'Spoke' }])
     expect(await reads(viewer, silent)).toBe(false)
   })
-  rule('an agent that was archived or deleted keeps its seat, so its name stays readable though it never spoke', async () => {
+  rule('a silent agent stays named after archival or removal, but only archival retains the seat', async () => {
     const archived = await newAgent('Archived'), deleted = await newAgent('Deleted')
-    await newChat('group', [owner, viewer, archived, deleted])
+    const room = await newChat('group', [owner, viewer, archived, deleted])
     await db.query('UPDATE identity.users SET session_archived_at = now() WHERE id = $1', [archived])
     await as(owner, 'SELECT identity.remove_owned_agent($1)', [deleted])
     await onlyViewerReads(archived)
     await onlyViewerReads(deleted)
+    expect((await db.query('SELECT user_id FROM chat.chat_members WHERE chat_id=$1 AND user_id=ANY($2)', [room, [archived, deleted]])).rows)
+      .toEqual([{ user_id: archived }])
+    await leave(viewer, room)
+    expect(await reads(viewer, deleted)).toBe(false)
+  })
+  rule('a departing owner takes the link of a silent, permanently removed agent along', async () => {
+    const agent = await newAgent('Silent')
+    const room = await newChat('group', [viewer, owner, agent])
+    await as(owner, 'SELECT identity.remove_owned_agent($1)', [agent])
+    expect(await reads(viewer, agent)).toBe(true)
+    await leave(owner, room)
+    expect(await reads(viewer, agent)).toBe(false)
+  })
+  rule('a removed agent has no read floor, while the parties to its old whisper keep theirs', async () => {
+    const agent = await newAgent('Silent')
+    const room = await newChat('group', [owner, viewer, outsider, agent])
+    const whisper = randomUUID()
+    await as(viewer, `INSERT INTO chat.messages(id,chat_id,sender_user_id,content,to_user_ids,is_whisper)
+      VALUES($1,$2,$3,'whisper',ARRAY[$4::text],true)`, [whisper, room, viewer, agent])
+    const visible = async (user: string) => (await as(user, 'SELECT id FROM chat.messages WHERE id=$1', [whisper])).length
+    for (const remove of [false, true]) {
+      if (remove) await as(owner, 'SELECT identity.remove_owned_agent($1)', [agent])
+      expect([await visible(viewer), await visible(owner), await visible(outsider)]).toEqual([1, 1, 0])
+    }
+    expect((await db.query('SELECT chat.history_floor($1,$2) AS floor', [room, agent])).rows).toEqual([{ floor: null }])
+    await leave(viewer, room)
+    expect(await visible(viewer)).toBe(0)
   })
   rule('a deleted account, or one that left, reads no agent by the seat it had', async () => {
     const agent = await newAgent('Member')

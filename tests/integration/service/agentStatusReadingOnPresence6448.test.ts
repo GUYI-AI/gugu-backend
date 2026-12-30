@@ -141,6 +141,30 @@ describe('#6448 presence 行带上宿主写下的读数', () => {
     }
   }))
 
+  it('publishes a start phase independently of the work reading and clears it on the next ordinary write', async () => fixture(async f => {
+    const start = `SELECT identity.set_agent_runtime_state(p_agent_user_id => $1, p_activity_status => 'idle',
+      p_agent_status => 'idle', p_agent_status_detail => 'plain', p_agent_start_phase => $2)`
+    await asOwner(f.owner, WRITE, [f.agent, 'idle', 'idle', 'plain'])
+    const before = await presenceEdges(f.owner, f.agent)
+    for (const phase of ['starting', 'resuming', 'failed']) {
+      await asOwner(f.owner, start, [f.agent, phase])
+      const expected = { agent_status: 'idle', agent_status_detail: 'plain', activity_status: 'idle', agent_start_phase: phase }
+      expect(await presence(f.agent)).toMatchObject(expected)
+      await db.query('BEGIN')
+      try {
+        await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: f.owner, role: 'authenticated' })])
+        await db.query('SET LOCAL ROLE authenticated')
+        const { rows } = await db.query<{ payload: Record<string, unknown> }>(
+          "SELECT identity.get_agent_presence_batch(ARRAY[$1]::text[])->'results'->$1::text->'presence' AS payload", [f.agent])
+        expect(rows[0]!.payload).toMatchObject(expected)
+      } finally { await db.query('ROLLBACK') }
+    }
+    await expect(asOwner(f.owner, start, [f.agent, 'other'])).rejects.toMatchObject({ code: '23514' })
+    await asOwner(f.owner, WRITE, [f.agent, 'idle', 'idle', 'plain'])
+    expect(await presence(f.agent)).toMatchObject({ agent_start_phase: null, agent_status_detail: 'plain' })
+    expect(await presenceEdges(f.owner, f.agent)).toBe(before + 4)
+  }))
+
   it('最后一次交互落一列、进单个与批量 presence;不带它的写保留原值;只它变了也发 presence_changed', async () => fixture(async (f) => {
     const write = `SELECT identity.set_agent_runtime_state(p_agent_user_id => $1, p_activity_status => $2,
       p_agent_status => $3, p_agent_status_detail => $4, p_last_interacted_at => $5::timestamptz)`

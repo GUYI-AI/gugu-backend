@@ -6,6 +6,8 @@ Already have a stack? Skip template preparation. See [Upgrade and verify](#upgra
 
 ## First installation
 
+Before you start: [choosing a server](https://gugu.nextmind.space/help/en/developers/deploy-server/) and [domain, certificate and ICP filing](https://gugu.nextmind.space/help/en/developers/deploy-domain/).
+
 Check that the current user can reach the local Docker engine and that the tools above are available. Install the backend dependencies.
 
 ```sh
@@ -119,6 +121,10 @@ Bots and webhook links of a kept account keep working, so remove any its owner d
 
 ## Interrupted setup
 
+To look a problem up by its message, see [common installation errors](https://gugu.nextmind.space/help/en/developers/deploy-errors/).
+
+Stuck for half a day, or nobody to look after the server? You can [apply for our official deployment service](https://gugu.nextmind.space/en/contact/?topic=deployment).
+
 - **Port busy.** Before `.env` exists, pass a different port on the command line. After it exists, omit the port flags to keep its values. To change them, update `API_GW_HTTP_PORT`, `GUGU_INBOX_PORT` and the matching URLs there.
 - **Service failed.** In the stack directory, check the named service with `docker compose ps --all`. Inspect its logs locally. Do not paste raw Docker output, keys or login codes. After correcting the error, rerun setup on the same directory.
 - **The API answers 503 (`PGRST002`).** The Data API serves requests only once it has read its settings from the database, and tries again by itself, at most 32 seconds apart. If it does not come back, check the database first. The schemas it exposes are in the setting `pgrst.db_schemas` of the role `authenticator`. `PGRST_DB_SCHEMAS` in `docker-compose.gugu.yml` holds a name that is not a schema, on purpose. Do not put the list there. To expose a schema of your own, add it to `PGRST_DB_SCHEMAS` in `.env` and rerun setup. With an extension that brings its own list, do so after its first installation. To stop exposing it, remove it there and from the role's setting.
@@ -160,6 +166,10 @@ Then rerun setup, and:
   ```
 
 ## Connect from other devices
+
+If another computer or phone cannot connect, work through this [checklist](https://gugu.nextmind.space/help/en/developers/deploy-errors/).
+
+Stuck for half a day, or nobody to look after the server? You can [apply for our official deployment service](https://gugu.nextmind.space/en/contact/?topic=deployment).
 
 The API listens on `127.0.0.1:8000` of the server only (`API_GW_HTTP_PORT` in the stack's `.env`). Put an HTTPS reverse proxy on the same machine in front of it. With nginx, set the domain and the two certificate paths, then save this as `/etc/nginx/conf.d/gugu.conf`:
 
@@ -357,6 +367,8 @@ pnpm run setup:linux --stack-dir ../../gugu-stack
 Add `--extension ../extension` to each setup command if the server has one. The server keeps its ports, address and keys. See [Restore](#restore) for the checks afterwards and for going back after a failed upgrade.
 
 ## Upgrade and verify
+
+A shorter walk-through: [backup and upgrade](https://gugu.nextmind.space/help/en/developers/deploy-upgrade/).
 
 Schedule downtime and take a [backup](#back-up) first. Then update the source in the backend checkout, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command first compares the migration ledger with the source. If the source cannot upgrade this server, it says why and ends, and the server keeps running: use a version made for this server or a newer one. Otherwise it applies missing releases and refreshes the deployed Edge Functions. Setup manages the Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
 

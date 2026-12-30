@@ -69,7 +69,19 @@ export const later = [
   '20261226184100_read_member_positions_once',
   '20261226185000_drop_uncalled_objects',
   '20261226185400_invite_policy_exposed',
-  '20261226185500_drop_retired_tables']
+  '20261226185500_drop_retired_tables',
+  '20261226186800_archive_agent_detached',
+  '20261226187400_read_progress_before_line_lock',
+  '20261226187500_select_wake_seats_first',
+  '20261226187600_register_device_nonkey_lock',
+  '20261226187800_enqueue_admitted_agents',
+  '20261226188100_route_wake_candidates',
+  '20261226188200_probe_visible_caller_seats',
+  '20261226188500_agent_start_phase',
+  '20261226188600_retire_removed_agent_seats',
+  '20261226188700_filter_direct_call_messages',
+  '20261226188900_stage_presence_by_id',
+  '20261226189400_topic_join_notice']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
