@@ -299,6 +299,8 @@ async function withExtension() {
   const signUp = value => writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace(/^DISABLE_SIGNUP=.*$/m, 'DISABLE_SIGNUP=' + value))
   signUp('false')
   done(setup())
+  // Setup replaced the gateway while this process was blocked, so fetch may still hold a connection to the old one.
+  await ready(origin + '/auth/v1/health')
   assert.equal(parseEnv(readFileSync(envFile(), 'utf8')).DISABLE_SIGNUP, 'false', 'A repeat must not close sign-up again')
   const opened = await (await fetch(origin + '/auth/v1/settings', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json()
   assert.equal(opened.disable_signup, false)
