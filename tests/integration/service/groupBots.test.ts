@@ -708,6 +708,22 @@ describe('the Bot API', () => {
     expect(Number((await db.query('SELECT count(*) FROM chat.message_agent_wakes WHERE message_id=ANY($1)', [sent])).rows[0].count)).toBe(sent.length)
   })
 
+  it('a message says whom it is for, with no "@" in its text: the bot, everyone, or the author of what it answers', async () => {
+    const bot = await createBot()
+    await say(member, 'are you there', [bot.agent_user_id])
+    await say(member, 'standup', ['*'])
+    const spoke = await api(bot.token, 'sendMessage', { chat_id: await publicId(group), text: 'here', to_user_ids: [] })
+    expect(spoke.result.to_user_ids).toEqual([])
+    const [{ id }] = (await db.query('SELECT id FROM chat.messages WHERE sender_user_id=$1', [bot.agent_user_id])).rows
+    await db.query('INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type,reply_to_message_id) VALUES($1,$2,$3,$4,$5,$6)',
+      [randomUUID(), group, member, 'and now?', 'text', id])
+    const page = await api(bot.token, 'getUpdates')
+    expect(page.result.map((u: any) => [u.content, u.to_user_ids])).toEqual([
+      ['are you there', [bot.gugu_number]], ['standup', ['*']], ['and now?', []]])
+    // A reply names no one among its recipients: it is for the author it answers.
+    expect(page.result[2].reply_to.from.id).toBe(bot.gugu_number)
+  })
+
   it('a webhook\'s post comes from the webhook, by its name', async () => {
     const bot = await createBot()
     const hook = (await db.query(`INSERT INTO chat.group_webhooks(chat_id,name,token,target_user_ids,created_by) VALUES($1,'Deploys',$2,$3,$4) RETURNING id`,
