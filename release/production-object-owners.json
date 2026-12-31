@@ -29,10 +29,6 @@
   },
   {
     "owner": "postgres",
-    "object": "relation/chat.channel_connections"
-  },
-  {
-    "owner": "postgres",
     "object": "relation/chat.chat_member_stream_read_state"
   },
   {
