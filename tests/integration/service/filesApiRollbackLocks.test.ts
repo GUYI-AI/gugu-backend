@@ -9,10 +9,13 @@ import { rewindLaterReleases } from '../../support/opsRollback'
  * its statistics; a CREATE POLICY on the table then waits for VACUUM. The rollback locks every relation it changes before
  * its first change, so a VACUUM started meanwhile waits for the rollback instead, and nothing deadlocks.
  *
- * Order forced here: a writer holds chat.chat_members, the rollback starts and waits behind it, a VACUUM of
+ * Order forced here: a writer holds chat_private.closed_direct_seats, the rollback starts and waits behind it, a VACUUM of
  * chat.workspace_items starts, then the writer goes.
  */
 const url = process.env.GUGU_INTEGRATION_DATABASE_URL ?? ''
+// Newer releases already hold workspace_items and chat_members in the rewind transaction.
+// The files rollback locks this table after workspace_items and before its first grant.
+const writerLock = 'LOCK TABLE chat_private.closed_direct_seats IN ROW EXCLUSIVE MODE'
 // The file runs once, in the test's transaction: no retry on 55P03.
 const rollback = { refuse: 'rollback-files-api.sql', execution: 'once' } as const
 let db: pg.Client, writer: pg.Client, vacuum: pg.Client
@@ -52,7 +55,7 @@ it('a VACUUM of chat.workspace_items started while the rollback waits does not d
     await rewindLaterReleases(rollbackSession, '20261220250000_files_api')
 
     await writer.query('BEGIN')
-    await writer.query('LOCK TABLE chat.chat_members IN ROW EXCLUSIVE MODE')
+    await writer.query(writerLock)
 
     const rolledBack = rewindLaterReleases(rollbackSession, rollback).then(() => 'done', (error) => error)
     await waitingOnLock(rollbackSession)
@@ -74,7 +77,6 @@ it('a writer holding a touched table past the lock timeout refuses the rollback 
   await db.query('BEGIN')
   await rewindLaterReleases(db, '20261220250000_files_api')
   await writer.query('BEGIN')
-  // Not workspace_items: a later rollback already holds it in the transaction above, to put a foreign key back.
-  await writer.query('LOCK TABLE chat.chat_members IN ROW EXCLUSIVE MODE')
+  await writer.query(writerLock)
   await expect(rewindLaterReleases(db, rollback)).rejects.toMatchObject({ code: '55P03' })
 }, 30_000)
