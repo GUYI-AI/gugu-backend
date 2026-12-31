@@ -292,6 +292,18 @@ async function withExtension() {
   writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', ''))
   done(setup())
   await present(1)
+  const authContainer = () => run('docker', ['compose', 'ps', '-q', 'auth'], stack)
+  assert.ok(JSON.parse(run('docker', ['inspect', '--format', '{{json .Config.Env}}', authContainer()])).includes('GOTRUE_SAMPLE_GREETING=hello $5'),
+    'The sign-in service has the extension’s settings')
+  // Once installed, a repeat leaves sign-up as the operator set it.
+  const signUp = value => writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace(/^DISABLE_SIGNUP=.*$/m, 'DISABLE_SIGNUP=' + value))
+  signUp('false')
+  done(setup())
+  assert.equal(parseEnv(readFileSync(envFile(), 'utf8')).DISABLE_SIGNUP, 'false', 'A repeat must not close sign-up again')
+  const opened = await (await fetch(origin + '/auth/v1/settings', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json()
+  assert.equal(opened.disable_signup, false)
+  signUp('true')
+  done(setup())
   // Older setups kept the extension schemas only in Compose. Interrupt the upgrade after it replaces
   // that file, recreate the service as an operator might, and read the extension through the gateway.
   const override = path.join(stack, 'docker-compose.gugu.yml')

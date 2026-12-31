@@ -188,6 +188,7 @@ const functionsEnvironment = {
   ...documents && { GUGU_FILES_URL: 'http://gugu-files:18320' },
   ...extension?.environment(settings),
 }
+const environmentLines = values => Object.entries(values).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('')
 const files = documents ? prepareFiles(stack, source, { pages: extension?.pages.routes, inspect: oss }) : null
 // On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
 // As long as Compose waits; a container that exits still ends the wait at once.
@@ -228,7 +229,7 @@ ${files.service}
       GOTRUE_MAILER_SUBJECTS_CONFIRMATION: "\${GOTRUE_MAILER_SUBJECTS_CONFIRMATION:-${signInSubject}}"
       # Sign-in mails an hour. Auth's own 30 is used up by one team signing in on its first day.
       GOTRUE_RATE_LIMIT_EMAIL_SENT: "\${GOTRUE_RATE_LIMIT_EMAIL_SENT:-200}"
-  gugu-templates:
+` + environmentLines(extension?.authEnvironment?.(settings) ?? {}) + `  gugu-templates:
     image: nginx:1.29-alpine
     restart: unless-stopped
     volumes: ["./volumes/gugu-mail:/usr/share/nginx/html:ro"]
@@ -252,7 +253,7 @@ ${files.service}
     container_name: !reset null
     healthcheck: *patient
     environment:
-` + Object.entries(functionsEnvironment).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('') + (inbox ? `  gugu-inbox:
+` + environmentLines(functionsEnvironment) + (inbox ? `  gugu-inbox:
     image: ${inboxImage}
     restart: unless-stopped
     ports: ["127.0.0.1:\${GUGU_INBOX_PORT:-8025}:8025"]
@@ -301,6 +302,8 @@ if (!existsSync(otp)) {
 if (!lstatSync(otp).isFile() || !(lstatSync(mail).mode & 0o001) || !(lstatSync(otp).mode & 0o004)) {
   throw Error('The mail container needs access to volumes/gugu-mail/otp.html. Restore the template and its directory permissions.')
 }
+// Whether an earlier run already installed the extension here. From then on sign-up is the operator's to open or close.
+let extended = false
 if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) {
   const reach = step => {
     try { return step() } catch (error) {
@@ -317,7 +320,8 @@ if (existsSync(composeFile) && existsSync(path.join(stack, 'volumes/db/data'))) 
     if (!community.verifyInstalled) throw new Error('--source-dir holds another version than this setup. Nothing was changed and no service was stopped. Run the setup of that source, or omit --source-dir.')
     const { db, query } = await connect('-c default_transaction_read_only=on').catch(error => reach(() => { throw error }))
     try {
-      if (extension && await extension.installed(query)) await extension.verify(db, community)
+      extended = Boolean(extension && await extension.installed(query))
+      if (extended) await extension.verify(db, community)
       else await community.verifyInstalled(query)
     } catch (error) {
       const what = packaged ? 'package' : 'source'
@@ -370,7 +374,7 @@ if (oss && !settings.GUGU_FILES_INSPECT_SECRET) {
   appendFileSync(envFile, '\nGUGU_FILES_INSPECT_SECRET=' + settings.GUGU_FILES_INSPECT_SECRET + '\n')
 }
 // Sign-up closed by the extension is set where an operator looks for it, and nowhere else.
-if (extension?.closedSignUp && settings.DISABLE_SIGNUP !== 'true') {
+if (extension?.closedSignUp && !extended && settings.DISABLE_SIGNUP !== 'true') {
   settings.DISABLE_SIGNUP = 'true'
   const line = /^DISABLE_SIGNUP=.*$/gm, text = read(envFile)
   writeFileSync(envFile, text.match(line) ? text.replace(line, 'DISABLE_SIGNUP=true') : text + '\nDISABLE_SIGNUP=true\n')

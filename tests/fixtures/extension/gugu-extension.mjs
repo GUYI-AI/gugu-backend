@@ -10,6 +10,7 @@ export const extension = {
   functions: { directory: here('functions'), names: ['sample-extension'] },
   pages: { directory: here('pages'), routes: { '/sample/page': 'page.html' } },
   environment: () => ({ SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
+  authEnvironment: () => ({ GOTRUE_SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
   check({ settings }) {
     if (!settings.SAMPLE_GREETING) throw Error('Set SAMPLE_GREETING in the stack .env')
   },

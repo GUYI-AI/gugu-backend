@@ -8,14 +8,16 @@ import { pathToFileURL } from 'node:url'
  * <checkout>/gugu-extension.mjs exports `extension`:
  *   name                     for messages
  *   capabilities             names clients are told about; the complete list for this server, besides the document service
- *   closedSignUp             true: nobody signs up on this server, so every setup run keeps DISABLE_SIGNUP=true in the
- *                            stack .env. Its functions make accounts through the Auth admin API; whoever has an account
- *                            already still signs in
+ *   closedSignUp             true: the server starts with sign-up closed. Until the extension is installed, setup writes
+ *                            DISABLE_SIGNUP=true in the stack .env; afterwards that line is the operator's. Functions of
+ *                            the extension that make accounts through the Auth admin API, which the line does not reach,
+ *                            have to ask Auth whether sign-up is open
  *   schemas                  added to what the Data API exposes. None if its own releases keep the list in the database
  *   functions                { directory, names }: Edge Functions, with the `_shared` folder beside them
  *   pages                    { directory, routes }: URL path on the API origin -> file; each is served as it is
  *   environment(settings)    for the functions. Name a secret as "${NAME}" of the stack's .env, never its value:
  *                            the result is written to a Compose file
+ *   authEnvironment(settings)  optional. The same, for the sign-in service: hooks and other GOTRUE_ settings of its own
  *   files                    what package:linux copies from the checkout: every file and folder the rest of this list reads
  *   check({ settings, publicUrl, source, commit })  throws before anything is changed when a setting is missing or the backend
  *                            source is not the one it was made for
