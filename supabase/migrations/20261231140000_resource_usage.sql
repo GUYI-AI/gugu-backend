@@ -468,6 +468,11 @@ BEGIN
   IF k='storage_bytes' THEN
     SELECT coalesce(sum(s.size_bytes),0) INTO used FROM chat.file_transfer_storage s
       WHERE s.owner_account=ANY(accounts) AND s.state<>'gone';
+    -- Optional storage outside the transfer ledger. Read after the pool lock,
+    -- never during policy lookup, and never for a per-member or room subtotal.
+    IF p->>'shared'='true' AND p->>'pool' IS NOT NULL AND to_regprocedure('hooks.additional_storage(text)') IS NOT NULL THEN
+      used:=used+coalesce(hooks.additional_storage(p->>'pool'),0);
+    END IF;
     SELECT coalesce(sum(greatest(0,r.bytes-r.actual_bytes)),0) INTO held
       FROM chat.file_transfer_reservations r WHERE r.kind='upload' AND r.account_id=ANY(accounts)
         AND r.state IN ('reserved','issued') AND (r.release_at IS NULL OR r.release_at>now());
