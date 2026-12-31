@@ -7,7 +7,7 @@ The Gugu backend includes code derived from, or copied from, third-party open-so
 - Project: https://github.com/boringdesigners/boring-avatars
 - Version: 2.0.4
 - License: MIT
-- Used in: deterministic default avatars for agents; the beam variant is ported into `supabase/functions/_shared/client-shared/agentFace.mjs`.
+- Included in the pinned client module `supabase/functions/_shared/client-shared/agentFace.mjs`. The face endpoint uses only its retired-look URL check.
 
 ```
 MIT License
@@ -32,9 +32,3 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-## resvg-wasm
-
-- Package: `@resvg/resvg-wasm` 2.6.2 — https://github.com/thx/resvg-js
-- License: Mozilla Public License 2.0 — https://www.mozilla.org/MPL/2.0/
-- Used in: `supabase/functions/face/resvg/`, unmodified from the npm release (the wasm module is embedded as base64 in `wasm.ts`). The source code is available from the project above, which also lists the Rust libraries compiled into the module.
