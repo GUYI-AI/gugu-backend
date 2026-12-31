@@ -292,6 +292,20 @@ async function withExtension() {
   writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', ''))
   done(setup())
   await present(1)
+  const authContainer = () => run('docker', ['compose', 'ps', '-q', 'auth'], stack)
+  assert.ok(JSON.parse(run('docker', ['inspect', '--format', '{{json .Config.Env}}', authContainer()])).includes('GOTRUE_SAMPLE_GREETING=hello $5'),
+    'The sign-in service has the extension’s settings')
+  // Once installed, a repeat leaves sign-up as the operator set it.
+  const signUp = value => writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace(/^DISABLE_SIGNUP=.*$/m, 'DISABLE_SIGNUP=' + value))
+  signUp('false')
+  done(setup())
+  // Setup replaced the gateway while this process was blocked, so fetch may still hold a connection to the old one.
+  await ready(origin + '/auth/v1/health')
+  assert.equal(parseEnv(readFileSync(envFile(), 'utf8')).DISABLE_SIGNUP, 'false', 'A repeat must not close sign-up again')
+  const opened = await (await fetch(origin + '/auth/v1/settings', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json()
+  assert.equal(opened.disable_signup, false)
+  signUp('true')
+  done(setup())
   // Older setups kept the extension schemas only in Compose. Interrupt the upgrade after it replaces
   // that file, recreate the service as an operator might, and read the extension through the gateway.
   const override = path.join(stack, 'docker-compose.gugu.yml')
@@ -304,7 +318,7 @@ async function withExtension() {
   assert.equal((await once(replaced, 'close'))[1], 'SIGKILL')
   assert.ok(readFileSync(override, 'utf8').includes('PGRST_DB_SCHEMAS: ' + schemaPlaceholder), 'The Compose file was replaced')
   recreateRest()
-  await present(1)
+  await present(3)
   console.log('The extension remained available after an interrupted upgrade from Compose settings.')
   const configured = written()
   // A source that does not fit is refused while people work: a newer database, another start, a release with another text.
@@ -335,7 +349,7 @@ async function withExtension() {
   assert.equal(image(), before)
   assert.equal(sql("SELECT count(*) FROM gugu_install.capabilities WHERE name IN ('ai_content_label','mobile_push')"), '2', "Setup keeps the operator's switches")
   sql("DELETE FROM gugu_install.capabilities WHERE name IN ('ai_content_label','mobile_push')")
-  await present(2)
+  await present(4)
   console.log('The extension survived a failed installation and a repeat.')
 
   backup()
@@ -352,7 +366,7 @@ async function withExtension() {
   client = path.join(restored, path.relative(stack, client))
   stack = restored
   done(setup())
-  await present(3)
+  await present(5)
   console.log('Restored to a new directory with accounts, messages, files and documents.')
 }
 

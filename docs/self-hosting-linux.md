@@ -312,6 +312,8 @@ Do not set up a new, empty server at an address that clients have already used: 
 
 With an extension, setup stops the API, the functions and the document service while it installs, and on a server that has accounts it first asks for a backup made in the last 24 hours. If the installation fails, the server stays down and setup says so. Correct the error and run the same command again.
 
+An extension may start a server with sign-up closed. Setup writes `DISABLE_SIGNUP=true` in the stack `.env` only when it first installs the extension. Later runs, upgrades included, keep that line: if you changed it to `false` by hand, sign-up stays open, where earlier versions of setup closed it again. To close it, set `DISABLE_SIGNUP=true` and run the setup command again.
+
 [`scripts/setup-extension.mjs`](../scripts/setup-extension.mjs) describes what an extension provides.
 
 ## Limited network access
