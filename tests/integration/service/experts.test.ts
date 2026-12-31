@@ -290,6 +290,22 @@ describe('experts', () => {
     expect(await readable(f.stranger, id)).toBe(false)
   }))
 
+  it('a skill keeps where its folder\'s archive is; only a file the market serves can be named', async () => fixture(async (f) => {
+    const sha = 'a'.repeat(64)
+    const bundle = { path: `experts/ppt/skills/deck-check-${sha}.zip`, sha256: sha, bytes: 120 }
+    const skill = (extra: object) => [{ name: 'deck-check', description: 'Check a deck', body: '# deck-check', ...extra }]
+    const [{ id }] = await as<{ id: string }>(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert('Slides', skill({ bundle }))])
+    await as(f.agent, 'SELECT identity.use_expert($1,$2)', [f.agent, id])
+    expect(await as(f.agent, 'SELECT name, bundle FROM identity.agent_expert_skills_as($1)', [f.agent])).toEqual([{ name: 'deck-check', bundle }])
+    expect(await as(f.agent, 'SELECT bundle FROM identity.expert_skills_as($1,$2)', [f.agent, id])).toEqual([{ bundle }])
+    // An update whose skill is one file again drops the archive.
+    await as(f.owner, INSTALL, ['ppt', '1.1.0', marketExpert('Slides', skill({ bundle: null }))])
+    expect(await as(f.agent, 'SELECT bundle FROM identity.agent_expert_skills_as($1)', [f.agent])).toEqual([{ bundle: null }])
+    for (const bad of [{ ...bundle, path: 'https://example.test/x.zip' }, { ...bundle, path: `experts/ppt/skills/../../x-${sha}.zip` }, { path: bundle.path }, 'x']) {
+      expect(await refused(f.owner, INSTALL, ['ppt', '1.2.0', marketExpert('Slides', skill({ bundle: bad }))])).toBe('23514')
+    }
+  }))
+
   it('a removed market expert comes back as the same expert; one the account rewrites is its own and the market\'s is installed beside it', async () => fixture(async (f) => {
     const [{ id }] = await as<{ id: string }>(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert()])
     await as(f.owner, 'SELECT identity.remove_expert($1)', [id])
