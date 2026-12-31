@@ -23,6 +23,7 @@ REVOKE ALL ON managed_runtime.jobs FROM PUBLIC, anon, authenticated, service_rol
 CREATE INDEX managed_next ON managed_runtime.jobs(account_id,created_at,id) WHERE state='queued';
 CREATE UNIQUE INDEX managed_running ON managed_runtime.jobs(account_id) WHERE state='running';
 CREATE INDEX managed_actor_jobs ON managed_runtime.jobs(actor_id) WHERE state IN ('queued','running');
+CREATE INDEX managed_run_log_time ON managed_runtime.jobs(account_id,created_at DESC,id);
 
 CREATE FUNCTION managed_runtime.can_deliver(p_agent text,p_chat text,p_message text,p_actor uuid)
 RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$SELECT false$$;
