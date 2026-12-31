@@ -1,20 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { FACE_IMMUTABLE_CACHE, FACE_SHORT_CACHE, handleFace, type AgentRow } from '../../../supabase/functions/_shared/agent-face-core.ts'
-import { agentBeamSvg } from '../../../supabase/functions/_shared/client-shared/agentFace.mjs'
-import { initWasm, Resvg } from '../../../supabase/functions/face/resvg/index.mjs'
-import { RESVG_WASM_BASE64 } from '../../../supabase/functions/face/resvg/wasm.ts'
+import { FACE_SHORT_CACHE, handleFace, type AgentRow } from '../../../supabase/functions/_shared/agent-face-core.ts'
+import client from '../../../supabase/functions/_shared/client-shared/source.json' with { type: 'json' }
 
 const AGENT = '7d0b3430-6ce4-4d6f-838b-798219de4783'
 const base = `https://backend.invalid/functions/v1/face/${AGENT}.png`
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+const portraits = `https://raw.githubusercontent.com/GUYI-AI/gugu/${client.commit}/apps/desktop/public/assets/faces/agent`
 
 function deps(row: AgentRow | null) {
-  const readIdentity = vi.fn(async () => row)
-  const render = vi.fn(async () => PNG)
-  return { readIdentity, render }
+  return { readIdentity: vi.fn(async () => row) }
 }
-const versionedLocation = async (row: AgentRow) => (await handleFace(new Request(base), deps(row))).headers.get('Location')!
 
 describe('the agent face function', () => {
   it('sends an uploaded picture by one row read, cached briefly', async () => {
@@ -24,40 +19,31 @@ describe('the agent face function', () => {
     expect(response.headers.get('Location')).toBe('https://cdn.example/avatars/a.png')
     expect(response.headers.get('Cache-Control')).toBe(FACE_SHORT_CACHE)
     expect(d.readIdentity).toHaveBeenCalledExactlyOnceWith(AGENT)
-    expect(d.render).not.toHaveBeenCalled()
   })
 
-  it.each([null, 'https://x.invalid/storage/v1/object/public/avatars/agent-look/v1/sky.webp?rest=calm'])(
-    'answers an unversioned beam face with one row read and a short-cached redirect to its version (avatar %s)', async (avatar) => {
-      const d = deps({ type: 'agent', avatar })
-      const response = await handleFace(new Request(base), d)
-      expect(response.status).toBe(302)
-      expect(response.headers.get('Location')).toMatch(new RegExp(`^${AGENT}\\.png\\?v=[0-9a-f]{16}$`))
-      expect(response.headers.get('Cache-Control')).toBe(FACE_SHORT_CACHE)
-      expect(d.readIdentity).toHaveBeenCalledTimes(1)
-      expect(d.render).not.toHaveBeenCalled()
-    })
-
-  it('draws the app\'s own beam face at its version, cached for a year', async () => {
-    const row = { type: 'agent', avatar: null }
-    const location = await versionedLocation(row)
-    const d = deps(row)
-    const response = await handleFace(new Request(new URL(location, base)), d)
-    expect(response.status).toBe(200)
-    expect(response.headers.get('Content-Type')).toBe('image/png')
-    expect(response.headers.get('Cache-Control')).toBe(FACE_IMMUTABLE_CACHE)
-    expect(new Uint8Array(await response.arrayBuffer())).toEqual(PNG)
-    expect(d.readIdentity).toHaveBeenCalledTimes(1)
-    expect(d.render).toHaveBeenCalledExactlyOnceWith(agentBeamSvg(AGENT, 'light'))
-  })
-
-  it('sends an outdated version to the current one', async () => {
+  // Expected filenames from the pinned client's identityFace → faceImageUrl.
+  it.each([
+    [AGENT, '131'],
+    ['ed76d025-92f7-42a4-a6e8-87ce3aa75fc4', '178'],
+    ['54ab9b44-1552-4379-ad53-4554fa76041a', '100'],
+    ['00000000-0000-4000-8000-000000000065', '001'],
+    ['00000000-0000-4000-8000-000000000859', '224'],
+  ])('redirects %s to the client portrait %s', async (id, slot) => {
     const d = deps({ type: 'agent', avatar: null })
-    const response = await handleFace(new Request(`${base}?v=0000000000000000`), d)
+    const response = await handleFace(new Request(base.replace(AGENT, id)), d)
     expect(response.status).toBe(302)
-    expect(response.headers.get('Location')).toBe(await versionedLocation({ type: 'agent', avatar: null }))
-    expect(d.render).not.toHaveBeenCalled()
+    expect(response.headers.get('Location')).toBe(`${portraits}/${slot}.webp`)
+    expect(response.headers.get('Cache-Control')).toBe(FACE_SHORT_CACHE)
+    expect(d.readIdentity).toHaveBeenCalledExactlyOnceWith(id)
   })
+
+  it.each([null, '/assets/legacy.png', 'https://x.invalid/storage/v1/object/public/avatars/agent-look/v1/sky.webp?rest=calm'])(
+    'redirects old versioned links and system pictures on HEAD (avatar %s)', async (avatar) => {
+      const response = await handleFace(new Request(`${base}?v=0000000000000000`, { method: 'HEAD' }), deps({ type: 'agent', avatar }))
+      expect(response.status).toBe(302)
+      expect(response.headers.get('Location')).toBe(`${portraits}/131.webp`)
+      expect(response.body).toBeNull()
+    })
 
   it.each([[{ type: 'human', avatar: null }], [null]])('serves agents only: %j is not found', async (row) => {
     const response = await handleFace(new Request(base), deps(row))
@@ -70,13 +56,5 @@ describe('the agent face function', () => {
     expect((await handleFace(new Request('https://backend.invalid/functions/v1/face/not-an-id.png'), d)).status).toBe(404)
     expect((await handleFace(new Request(base, { method: 'POST' }), d)).status).toBe(405)
     expect(d.readIdentity).not.toHaveBeenCalled()
-  })
-
-  it('renders the beam with the vendored resvg into a 64 px PNG', async () => {
-    await initWasm(Buffer.from(RESVG_WASM_BASE64, 'base64'))
-    const png: Uint8Array = new Resvg(agentBeamSvg(AGENT, 'light'), { fitTo: { mode: 'width', value: 64 } }).render().asPng()
-    expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47])
-    const view = new DataView(png.buffer, png.byteOffset)
-    expect([view.getUint32(16), view.getUint32(20)]).toEqual([64, 64])
   })
 })

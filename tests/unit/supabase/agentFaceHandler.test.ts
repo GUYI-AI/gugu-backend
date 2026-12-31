@@ -4,16 +4,10 @@ import { logDbCode } from '../../../supabase/functions/_shared/log-db-code.ts'
 const f = vi.hoisted(() => ({
   handler: null as unknown as (request: Request) => Promise<Response>,
   read: vi.fn(),
-  render: vi.fn(),
 }))
 vi.mock('npm:@supabase/supabase-js@2.110.9', () => ({
   createClient: () => ({ from: () => ({ select: () => ({ eq: (_key: string, id: string) => ({ maybeSingle: () => f.read(id) }) }) }) }),
 }))
-vi.mock('../../../supabase/functions/face/resvg/index.mjs', () => ({
-  initWasm: async () => {},
-  Resvg: class { render() { return f.render() } },
-}))
-vi.mock('../../../supabase/functions/face/resvg/wasm.ts', () => ({ RESVG_WASM_BASE64: '' }))
 vi.mock('../../../supabase/functions/_shared/log-db-code.ts', async (importOriginal) => {
   const module = await importOriginal<typeof import('../../../supabase/functions/_shared/log-db-code.ts')>()
   return { logDbCode: vi.fn(module.logDbCode) }
@@ -22,7 +16,6 @@ vi.stubGlobal('Deno', { env: { get: (name: string) => name.endsWith('_KEYS') ? u
 await import('../../../supabase/functions/face/index.ts')
 beforeEach(() => {
   f.read.mockReset()
-  f.render.mockReset()
   vi.mocked(logDbCode).mockClear()
 })
 afterAll(() => vi.unstubAllGlobals())
@@ -43,21 +36,16 @@ it('logs only the database adapter SQLSTATE, projected exactly once at the face 
   try {
     await expectNoStoreError(await f.handler(new Request(base, { headers: { Authorization: 'Bearer fixture-header' } })))
     expect(f.read).toHaveBeenLastCalledWith(agent)
-    expect(f.render).not.toHaveBeenCalled()
-    expect(log.mock.calls).toEqual([['[face] render failed', { db_code: '23505' }]])
+    expect(log.mock.calls).toEqual([['[face] request failed', { db_code: '23505' }]])
     expect(logDbCode).toHaveBeenCalledTimes(1)
   } finally { log.mockRestore() }
 })
 
-it('keeps the face HTTP response non-cacheable on image generation failure without logging renderer text or a claimed SQLSTATE', async () => {
-  f.read.mockResolvedValue({ data: { type: 'agent', avatar: null }, error: null })
-  const redirect = await f.handler(new Request(base))
-  expect(redirect.status).toBe(302)
-  f.render.mockImplementationOnce(() => { throw Object.assign(new Error(raw), { dbCode: '23505' }) })
+it('does not cache or expose unexpected exceptions or a claimed SQLSTATE', async () => {
+  f.read.mockRejectedValueOnce(Object.assign(new Error(raw), { dbCode: '23505' }))
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
   try {
-    await expectNoStoreError(await f.handler(new Request(new URL(redirect.headers.get('Location')!, base))))
-    expect(f.render).toHaveBeenCalledOnce()
-    expect(log.mock.calls).toEqual([['[face] render failed', {}]])
+    await expectNoStoreError(await f.handler(new Request(base)))
+    expect(log.mock.calls).toEqual([['[face] request failed', {}]])
   } finally { log.mockRestore() }
 })

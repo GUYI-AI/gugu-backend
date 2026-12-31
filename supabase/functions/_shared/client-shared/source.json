@@ -1,6 +1,6 @@
 {
   "repository": "GUYI-AI/gugu",
-  "commit": "a6ae53b36da0d692aa943a2ed3141e2027899f31",
+  "commit": "cd6ee8dac4cc0919414d23cc0662ccd00dfcdc65",
   "files": {
     "workspaceUpload.mjs": "packages/core/src/shared/workspaceUpload.mjs",
     "imageMime.mjs": "packages/core/src/shared/imageMime.mjs",
