@@ -242,11 +242,17 @@ describe('creating a bot: seated as any agent', () => {
     await db.query('ROLLBACK TO SAVEPOINT seat')
   })
 
-  it('a group holds at most 10 bots', async () => {
-    for (let i = 0; i < 10; i++) await createBot(`Bot ${i}`)
-    await db.query('SAVEPOINT eleventh')
-    await expect(createBot('Bot 10')).rejects.toMatchObject({ message: 'bot_limit_reached' })
-    await db.query('ROLLBACK TO SAVEPOINT eleventh'); await admin()
+  async function limitBots() {
+    await db.query(`CREATE OR REPLACE FUNCTION hooks.resource_policy(p_account text) RETURNS jsonb
+      LANGUAGE sql STABLE SET search_path='' AS $$ SELECT '{"limits":{"group_bots":3}}'::jsonb $$`)
+  }
+
+  it('a group enforces its configured bot capacity', async () => {
+    await limitBots()
+    for (let i = 0; i < 3; i++) await createBot(`Bot ${i}`)
+    await db.query('SAVEPOINT extra_bot')
+    await expect(createBot('One more')).rejects.toMatchObject({ message: expect.stringContaining('群机器人已到上限（3/3）') })
+    await db.query('ROLLBACK TO SAVEPOINT extra_bot'); await admin()
   })
 
   it('a bot removed and added back with no listen mode is seated passive; a listen mode given wins; an ordinary agent stays active', async () => {
@@ -268,16 +274,17 @@ describe('creating a bot: seated as any agent', () => {
     expect(await mode(agent)).toEqual([{ listen_mode: 'active' }])
   })
 
-  it('a removed bot is added back only within the 10-bot limit', async () => {
+  it('a removed bot is added back only within the configured limit', async () => {
+    await limitBots()
     const bot = await createBot('Back')
     await as(owner)
     await db.query('SELECT chat.remove_group_member_as($1,$2,$3)', [group, bot.agent_user_id, owner])
     await admin()
-    for (let i = 0; i < 10; i++) await createBot(`Bot ${i}`)
+    for (let i = 0; i < 3; i++) await createBot(`Bot ${i}`)
     await as(owner)
     await db.query('SAVEPOINT at_limit')
     await expect(db.query('SELECT chat.add_group_agent($1,$2,NULL,$3)', [group, bot.agent_user_id, owner]))
-      .rejects.toMatchObject({ message: 'bot_limit_reached' })
+      .rejects.toMatchObject({ message: expect.stringContaining('群机器人已到上限（3/3）') })
     await db.query('ROLLBACK TO SAVEPOINT at_limit'); await admin()
   })
 
