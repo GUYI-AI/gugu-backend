@@ -291,6 +291,7 @@ describe('experts', () => {
   }))
 
   it('a skill keeps where its folder\'s archive is; only a file the market serves can be named', async () => fixture(async (f) => {
+    const SAVE9 = 'SELECT identity.save_expert($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) AS id'
     const sha = 'a'.repeat(64)
     const bundle = { path: `experts/ppt/skills/deck-check-${sha}.zip`, sha256: sha, bytes: 120 }
     const skill = (extra: object) => [{ name: 'deck-check', description: 'Check a deck', body: '# deck-check', ...extra }]
