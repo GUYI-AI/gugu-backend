@@ -12,13 +12,16 @@ SET LOCAL lock_timeout = '5s';
 DO $edit$
 DECLARE def text := pg_get_functiondef('chat.publish_member_change()'::regprocedure);
     marker constant text := '    IF TG_OP = ''DELETE'' THEN';
+    extra constant text := $body$
+        UPDATE chat.group_invitations SET status = 'rejected', updated_at = now()
+         WHERE chat_id = m.chat_id AND inviter_user_id = m.user_id AND status = 'pending';$body$;
 BEGIN
     IF length(def) - length(replace(def, marker, '')) <> length(marker) THEN
         RAISE EXCEPTION 'Unexpected publish_member_change definition';
     END IF;
-    EXECUTE replace(def, marker, marker || $body$
-        UPDATE chat.group_invitations SET status = 'rejected', updated_at = now()
-         WHERE chat_id = m.chat_id AND inviter_user_id = m.user_id AND status = 'pending';$body$);
+    IF strpos(def, marker || extra) = 0 THEN
+        EXECUTE replace(def, marker, marker || extra);
+    END IF;
 END $edit$;
 
 -- An agent removed before 20261226188600 can still hold its row, so a removed inviter counts as gone.
