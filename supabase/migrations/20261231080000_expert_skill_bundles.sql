@@ -22,6 +22,7 @@ CREATE OR REPLACE FUNCTION identity.save_expert(p_expert_id text, p_name text, p
     AS $$
 DECLARE
     saved text;
+    kept jsonb;
 BEGIN
     IF p_skills IS NOT NULL AND jsonb_typeof(p_skills) <> 'array' THEN
         RAISE EXCEPTION 'save_expert: skills must be an array of {name, description, body}' USING ERRCODE = '22023';
@@ -35,10 +36,13 @@ BEGIN
                        OR jsonb_typeof(s -> 'description') IS DISTINCT FROM 'string' OR jsonb_typeof(s -> 'body') IS DISTINCT FROM 'string') THEN
             RAISE EXCEPTION 'save_expert: each skill needs a string name, description and body' USING ERRCODE = '22023';
         END IF;
+        -- A skill sent without the key keeps the archive the same name had: rewriting its text does not lose its files.
+        SELECT COALESCE(jsonb_object_agg(k.name, k.bundle) FILTER (WHERE k.bundle IS NOT NULL), '{}'::jsonb) INTO kept
+          FROM identity.expert_skills k WHERE k.expert_id = saved;
         DELETE FROM identity.expert_skills WHERE expert_id = saved;
         INSERT INTO identity.expert_skills(expert_id, name, description, body, sort_order, bundle)
         SELECT saved, s.value ->> 'name', btrim(s.value ->> 'description'), s.value ->> 'body', (s.ordinality - 1)::integer,
-               NULLIF(s.value -> 'bundle', 'null'::jsonb)
+               CASE WHEN s.value ? 'bundle' THEN NULLIF(s.value -> 'bundle', 'null'::jsonb) ELSE kept -> (s.value ->> 'name') END
           FROM jsonb_array_elements(p_skills) WITH ORDINALITY s;
     END IF;
     RETURN saved;
@@ -82,3 +86,42 @@ CREATE FUNCTION identity.expert_skills_as(p_as_user_id text, p_expert_id text) R
 $$;
 REVOKE ALL ON FUNCTION identity.expert_skills_as(text,text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION identity.expert_skills_as(text,text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION identity.install_market_expert(p_market_id text, p_version text, p_expert jsonb) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+    account CONSTANT text := (SELECT identity.expert_account());
+    copy text;
+BEGIN
+    IF account IS NULL THEN
+        RAISE EXCEPTION 'install_market_expert: no live identity for the caller' USING ERRCODE = '42501';
+    END IF;
+    IF p_market_id IS NULL OR p_version IS NULL THEN
+        RAISE EXCEPTION 'install_market_expert: a market id and a version are needed' USING ERRCODE = '22023';
+    END IF;
+    -- Two computers installing it at once make one copy.
+    PERFORM pg_advisory_xact_lock(hashtextextended('expert-market:' || account || ':' || p_market_id, 0));
+    SELECT e.id INTO copy FROM identity.experts e WHERE e.owner_user_id = account AND e.market_id = p_market_id;
+    -- save_expert owns who may save what, and what an expert's texts and skills must be.
+    copy := identity.save_expert(copy, p_expert ->> 'name', p_expert ->> 'profession', p_expert ->> 'category', p_expert ->> 'description',
+        ARRAY(SELECT jsonb_array_elements_text(p_expert -> 'tags')), ARRAY(SELECT jsonb_array_elements_text(p_expert -> 'quickPrompts')),
+        p_expert ->> 'body',
+        -- The market's version is the whole skill: one it gives no archive for has none, whatever the copy had.
+        CASE WHEN jsonb_typeof(p_expert -> 'skills') = 'array' THEN COALESCE(
+            (SELECT jsonb_agg(CASE WHEN jsonb_typeof(k.value) = 'object' THEN '{"bundle": null}'::jsonb || k.value ELSE k.value END ORDER BY k.ordinality)
+               FROM jsonb_array_elements(p_expert -> 'skills') WITH ORDINALITY k), '[]'::jsonb)
+        ELSE COALESCE(p_expert -> 'skills', '[]'::jsonb) END);
+    UPDATE identity.experts
+       SET market_id = p_market_id, market_version = p_version,
+           summary = p_expert ->> 'summary', avatar = p_expert ->> 'avatar', localized = COALESCE(p_expert -> 'localized', '{}'::jsonb)
+     WHERE id = copy;
+    -- Counted once per account beside the App market's installs (market_install_ranking, market_install_counts).
+    INSERT INTO chat.app_installs(user_id, app_publisher, app_id) VALUES (account::uuid, 'gugu', 'expert:' || p_market_id)
+    ON CONFLICT DO NOTHING;
+    RETURN copy;
+END;
+$$;
+REVOKE ALL ON FUNCTION identity.install_market_expert(text,text,jsonb) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION identity.install_market_expert(text,text,jsonb) TO authenticated;

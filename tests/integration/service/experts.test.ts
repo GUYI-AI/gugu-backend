@@ -298,8 +298,12 @@ describe('experts', () => {
     await as(f.agent, 'SELECT identity.use_expert($1,$2)', [f.agent, id])
     expect(await as(f.agent, 'SELECT name, bundle FROM identity.agent_expert_skills_as($1)', [f.agent])).toEqual([{ name: 'deck-check', bundle }])
     expect(await as(f.agent, 'SELECT bundle FROM identity.expert_skills_as($1,$2)', [f.agent, id])).toEqual([{ bundle }])
-    // An update whose skill is one file again drops the archive.
-    await as(f.owner, INSTALL, ['ppt', '1.1.0', marketExpert('Slides', skill({ bundle: null }))])
+    // Rewriting the skill's text keeps its files; the market's next version says what the files are.
+    const [{ id: copy }] = await as<{ id: string }>(f.stranger, INSTALL, ['ppt', '1.0.0', marketExpert('Slides', skill({ bundle }))])
+    await as(f.stranger, SAVE9, [...saveArgs(copy), JSON.stringify(skill({ body: '# mine' }))])
+    expect(await as(f.stranger, 'SELECT bundle FROM identity.expert_skills WHERE expert_id = $1', [copy])).toEqual([{ bundle }])
+    // An update whose skill is one file again drops the archive, sent as null or not at all.
+    await as(f.owner, INSTALL, ['ppt', '1.1.0', marketExpert('Slides', skill({}))])
     expect(await as(f.agent, 'SELECT bundle FROM identity.agent_expert_skills_as($1)', [f.agent])).toEqual([{ bundle: null }])
     for (const bad of [{ ...bundle, path: 'https://example.test/x.zip' }, { ...bundle, path: `experts/ppt/skills/../../x-${sha}.zip` }, { path: bundle.path }, 'x']) {
       expect(await refused(f.owner, INSTALL, ['ppt', '1.2.0', marketExpert('Slides', skill({ bundle: bad }))])).toBe('23514')
