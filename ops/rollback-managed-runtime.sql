@@ -12,7 +12,6 @@ DO $$ BEGIN
     'IF managed_runtime.hide_account(p_account::text) OR NOT identity.account_is_enabled(p_account) THEN',
     'IF NOT identity.account_is_enabled(p_account) THEN');
 END $$;
-GRANT EXECUTE ON FUNCTION identity.account_session_is_valid(uuid,text) TO service_role;
 DROP FUNCTION managed_runtime.new_agent(uuid,text), managed_runtime.new_host(uuid,text,text,text);
 
 -- The session guard and the foreign key on hosts touch authentication tables.

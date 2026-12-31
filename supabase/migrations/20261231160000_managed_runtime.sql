@@ -68,7 +68,6 @@ BEGIN
   IF strpos(src,old)=0 THEN RAISE EXCEPTION 'unexpected account session gate'; END IF;
   EXECUTE replace(src,old,'IF managed_runtime.hide_account(p_account::text) OR NOT identity.account_is_enabled(p_account) THEN');
 END $guard$;
-GRANT EXECUTE ON FUNCTION identity.account_session_is_valid(uuid,text) TO service_role;
 
 -- Internal only. A trusted extension must reserve capacity and approve pairing BEFORE calling.
 -- No existing personal account, hostname, hardware ID or heartbeat can designate an owner.
