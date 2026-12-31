@@ -170,15 +170,47 @@ describe('Agent group invitation consent', () => {
     const { rows } = await database.query<{ status: string }>('SELECT status FROM chat.group_invitations WHERE id = $1', [invitation.invitation_id])
     expect(rows[0]!.status).toBe('pending')
   })
-  it('rechecks inviter membership at acceptance', async () => {
+  it.each([
+    ['an inviting agent the owner takes out', 'agent', 'SELECT chat.remove_group_member_as($1,$2,auth.uid()::text)'],
+    ['an inviting agent whose identity is removed', 'agent', 'SELECT identity.archive_user($2) WHERE $1::text IS NOT NULL'],
+    ['an inviting person who leaves', 'person', 'SELECT chat.remove_group_member_as($1,$2,auth.uid()::text)'],
+  ])('refuses the pending invitation of %s, so the invitee can be asked again', async (_, kind, departure) => {
     const group = await newGroup()
-    const invitation = await invite(group)
-    await invite(group, siblingAgent)
-    await asService()
-    await database.query('DELETE FROM chat.chat_members WHERE chat_id = $1 AND user_id = $2', [group, ownAgent])
-    expect(await decisionError(receiver, invitation.invitation_id, true)).toMatch(/actor_not_member/)
+    let inviter = ownAgent
+    if (kind === 'person') {
+      await database.query('INSERT INTO chat.chat_members (chat_id,user_id) VALUES ($1,$2)', [group, outsider])
+      await database.query('UPDATE chat.chats SET allow_member_invite = true WHERE id = $1', [group])
+      inviter = outsider
+    }
+    const ask = async (actor: string, account: string) => {
+      await asUser(account)
+      return result<Decision>('SELECT chat.request_group_invitation_as($1,$2,$3,$4) AS result', [group, receiver, '请协助评审', actor])
+    }
+    const account = kind === 'person' ? outsider : owner
+    const invitation = await ask(inviter, account)
+    expect(invitation.status).toBe('pending')
+
+    await asUser(account)
+    await database.query(departure, [group, inviter])
+
+    await asUser(receiver)
+    expect((await database.query('SELECT id FROM chat.list_group_invitations_as(auth.uid()::text,false,false)')).rows).toEqual([])
+    expect(await decisionError(receiver, invitation.invitation_id, true)).toMatch(/invitation_already_decided/)
     expect(await members(group)).not.toContain(receiver)
-    await decide(receiver, invitation.invitation_id, false)
+    const again = await ask(owner, owner)
+    expect(again.status).toBe('pending')
+    expect(again.invitation_id).not.toBe(invitation.invitation_id)
+    await decide(receiver, again.invitation_id, true)
+    expect(await members(group)).toContain(receiver)
+  })
+  it('keeps the invitation when somebody else leaves', async () => {
+    const group = await newGroup()
+    await invite(group, siblingAgent)
+    const invitation = await invite(group)
+    await asUser(owner)
+    await database.query('SELECT chat.remove_group_member_as($1,$2,auth.uid()::text)', [group, siblingAgent])
+    await decide(receiver, invitation.invitation_id, true)
+    expect(await members(group)).toContain(receiver)
   })
   it('leaves no way to use another account’s agent, even one still flagged public', async () => {
     const group = await newGroup()
