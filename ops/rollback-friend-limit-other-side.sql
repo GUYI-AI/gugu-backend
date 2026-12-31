@@ -1,4 +1,4 @@
--- Takes 20270101000800_friend_limit_other_side back: a full list on either side is again said as the caller's own.
+-- Takes 20270101001101_friend_limit_other_side back: a full list on either side is again said as the caller's own.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL search_path = pg_catalog;
@@ -6,8 +6,8 @@ SELECT pg_advisory_xact_lock(hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
     IF (SELECT max(version) FROM gugu_install.releases WHERE version <> 'foundation-v1')
-        IS DISTINCT FROM '20270101000800_friend_limit_other_side' THEN
-        RAISE EXCEPTION 'Rollback requires 20270101000800_friend_limit_other_side as the latest release';
+        IS DISTINCT FROM '20270101001101_friend_limit_other_side' THEN
+        RAISE EXCEPTION 'Rollback requires 20270101001101_friend_limit_other_side as the latest release';
     END IF;
 END $order$;
 
@@ -35,5 +35,5 @@ BEGIN
   RETURN NEW;
 END $$;
 
-DELETE FROM gugu_install.releases WHERE version = '20270101000800_friend_limit_other_side';
+DELETE FROM gugu_install.releases WHERE version = '20270101001101_friend_limit_other_side';
 COMMIT;
