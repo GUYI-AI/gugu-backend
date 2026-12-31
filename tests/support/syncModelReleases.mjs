@@ -88,6 +88,12 @@ export const later = [
   '20261226190000_list_server_disk_column',
   '20261231140000_resource_usage']
 
+// Managed releases follow any earlier resource policy release in the same installation.
+later.push(
+  '20261231160000_managed_runtime', '20261231160100_managed_work',
+  '20261231160400_managed_groups', '20261231160500_managed_group_files',
+)
+
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
 }
