@@ -43,7 +43,7 @@ beforeEach(async () => {
 afterEach(async () => { await sql('ROLLBACK') })
 
 it('counts additional pool storage only in shared storage and checks the same value on reservation',async()=>{
-  await sql(`CREATE FUNCTION hooks.additional_storage(text) RETURNS bigint LANGUAGE sql STABLE SET search_path=''
+  await sql(`CREATE OR REPLACE FUNCTION hooks.additional_storage(p_pool text) RETURNS bigint LANGUAGE sql STABLE SET search_path=''
     AS $$SELECT 7::bigint$$`)
   await policy({storage_bytes:9}, {accounts:[a,b],shared:true,pool:room,managed_files:true})
   expect(await meter('storage_bytes',null,'shared')).toMatchObject({used:7,limit:9})

@@ -8,7 +8,9 @@ BEGIN
   IF (SELECT max(version) FROM gugu_install.releases WHERE version<>'foundation-v1')
     IS DISTINCT FROM '20261231140000_resource_usage' THEN RAISE EXCEPTION 'Resource usage must be the latest release'; END IF;
   IF (SELECT prosrc FROM pg_proc WHERE oid='hooks.resource_policy(text)'::regprocedure)
-      IS DISTINCT FROM $default$ SELECT '{}'::jsonb $default$ THEN
+      IS DISTINCT FROM $default$ SELECT '{}'::jsonb $default$
+    OR (SELECT prosrc FROM pg_proc WHERE oid='hooks.additional_storage(text)'::regprocedure)
+      IS DISTINCT FROM 'SELECT NULL::bigint' THEN
     RAISE EXCEPTION 'Roll the resource policy extension back first';
   END IF;
 END $order$;
@@ -51,7 +53,7 @@ BEGIN
   END LOOP;
 END $restore$;
 DROP FUNCTION chat.resource_usage(text,boolean,text,text[]);
-DROP FUNCTION hooks.resource_policy(text),chat_private.resources(text),chat_private.resource_lock(jsonb,text),chat_private.resource_label(text),
+DROP FUNCTION hooks.additional_storage(text),hooks.resource_policy(text),chat_private.resources(text),chat_private.resource_lock(jsonb,text),chat_private.resource_label(text),
   chat_private.resource_amount(bigint,text),chat_private.resource_message(jsonb,text,bigint,bigint,boolean),
   chat_private.check_resource(jsonb,text,bigint,bigint),chat_private.account_count(text,text,jsonb),
   chat_private.group_policy(chat.chats),
