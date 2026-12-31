@@ -135,6 +135,15 @@ it('enforces both endpoints when asking and accepting, including reversed reques
   await denied(add,[c,a],/好友已到上限（1\/1）/)
   await denied(request,[a,c],/好友已到上限（1\/1）/)
   expect(await meter('friends')).toMatchObject({ used:1 })
+  // Someone with room who asks a full account is told the list is the other person's, not theirs.
+  await as(c)
+  await denied(request,[c,a],/^对方好友已到上限，暂时无法添加。$/)
+  await denied(add,[c,a],/^对方好友已到上限，暂时无法添加。$/)
+  // Both full: the caller hears about their own list, the one they can clear.
+  await policy({ friends:0 })
+  await denied(request,[c,a],/好友已到上限（0\/0）/)
+  await policy({ friends:1 })
+  await as(a)
   await sql('DELETE FROM identity.friendships WHERE $1 IN (user_a_id,user_b_id)',[a])
   await sql(add,[c,a])
 })
