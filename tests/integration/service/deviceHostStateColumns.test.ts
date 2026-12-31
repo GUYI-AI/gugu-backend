@@ -131,6 +131,31 @@ describe('registration fields', () => {
   })
 })
 
+describe('device list', () => {
+  const listed = async () => (await db.query('SELECT identity.device_list_capabilities(d) c FROM identity.gugu_devices d WHERE device_id=$1', [device])).rows[0].c
+  const writeColumn = (value: unknown) => db.query('UPDATE identity.gugu_devices SET server_disk=$2::jsonb WHERE device_id=$1', [device, value === null ? null : JSON.stringify(value)])
+
+  it('carries the disk a server writes to the column, under the key it had in capabilities', async () => {
+    await setCaps(caps())
+    await writeColumn({ free_bytes: 3 * GiB, total_bytes: 8 * GiB })
+    expect(await listed()).toEqual(caps({ server_disk: { free_bytes: 3 * GiB, total_bytes: 8 * GiB } }))
+    expect((await columns()).capabilities).toEqual(caps())
+  })
+
+  it('reads the column over a value an earlier server left in capabilities', async () => {
+    await writeColumn({ free_bytes: GiB, total_bytes: 8 * GiB })
+    expect((await listed()).server_disk).toEqual({ free_bytes: GiB, total_bytes: 8 * GiB })
+  })
+
+  it('still carries what an earlier server writes into capabilities, and nothing for an unread disk', async () => {
+    await setCaps(caps({ server_disk: { free_bytes: 4 * GiB, total_bytes: 8 * GiB } }))
+    expect((await listed()).server_disk).toEqual({ free_bytes: 4 * GiB, total_bytes: 8 * GiB })
+    await setCaps(caps())
+    await writeColumn(null)
+    expect(await listed()).toEqual(caps())
+  })
+})
+
 describe('rollback', () => {
   it('restores registration, the capabilities disk revision and the table without the columns', async () => {
     const before = (await db.query("SELECT md5(pg_get_functiondef('identity.register_gugu_device(jsonb)'::regprocedure)) h")).rows[0].h
