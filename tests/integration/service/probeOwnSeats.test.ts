@@ -114,6 +114,28 @@ describe('chat.caller_may_probe_chat', () => {
     }
   })
 
+  it('rechecks the caller and the last usable seat on a reused plan', async () => {
+    await database.query(BEGIN_READING_REVISIONS)
+    try {
+      const topic = await seed()
+      await database.query("SET LOCAL plan_cache_mode = 'force_generic_plan'")
+      const check = async (caller: string, expected: boolean) => {
+        expect(await mayProbe(caller, group)).toBe(expected)
+        expect(await mayProbe(caller, topic)).toBe(expected)
+      }
+      await check(keeper, true) // Only their agent is seated.
+      await check(outsider, false)
+      await database.query("INSERT INTO chat.chat_members (chat_id,user_id,role) VALUES ($1,$2,'member')", [group, keeper])
+      await check(keeper, true)
+      // Leaving also removes the caller's agents from this group.
+      await database.query('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [group, keeper])
+      await check(keeper, false)
+      await check(member, true)
+    } finally {
+      await database.query('ROLLBACK')
+    }
+  })
+
   it.each(['removed', 'archived'] as const)('keeps a %s agent out of probes and delegated sends', async state => {
     await database.query(BEGIN_READING_REVISIONS)
     try {

@@ -182,6 +182,38 @@ describe('a comment on a file that names no one', () => {
     expect(row.annotations).toHaveLength(1)
   })
 
+  it('a comment on somebody’s message goes to its author and the active agents, and the preview says the same', async () => {
+    const [owner, author] = await people(2)
+    const active = await agentOf(owner!)
+    const g = await group([owner!, author!, active], [active])
+    const theirs = await send(g, author!), mine = await send(g, owner!)
+    const on = (message: string) => [{ number: 1, target: 'author', comment: 'why', promptText: 'why',
+      source: { kind: 'chat', chatId: g, messageId: message, excerpt: 'see comments' } }]
+    const write = async (message: string) => {
+      const id = randomUUID()
+      await db.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content,content_type,annotations)
+        VALUES ($1,$2,$3,'see comments','text',$4::jsonb)`, [id, g, owner, JSON.stringify(on(message))])
+      return id
+    }
+    const sent = await write(theirs)
+    expect(await recipients(sent)).toEqual(sorted([author!, active]))
+    expect(await woken(sent)).toEqual([active])
+    await db.query('BEGIN')
+    try {
+      await db.query("SELECT set_config('request.jwt.claim.sub', $1, true)", [owner])
+      await db.query('SET LOCAL ROLE authenticated')
+      const shown = (await db.query<{ result: Preview }>('SELECT chat.preview_message_notifications($1,NULL,NULL,$2::jsonb) AS result',
+        [g, JSON.stringify(on(theirs))])).rows[0]!.result
+      expect(shown.directed).toBe(true)
+      expect(sorted(shown.recipientIds)).toEqual(sorted([author!, active]))
+    } finally { await db.query('ROLLBACK') }
+    // A message the sender can no longer read names nobody, and its author is not told to the preview either.
+    await db.query('UPDATE chat.messages SET deleted_at=now() WHERE id=$1', [theirs])
+    expect(await recipients(await write(theirs))).toBeNull()
+    // A comment on one's own message calls nobody.
+    expect(await recipients(await write(mine))).toBeNull()
+  })
+
   it('goes to every commented file’s agent once', async () => {
     const [me] = await people(1)
     const one = await agentOf(me!), two = await agentOf(me!)
