@@ -204,6 +204,8 @@ describe('installing the release', () => {
     has_function_privilege('anon','identity.archive_user(text,boolean)','EXECUTE') AS anonymous`)).rows[0]
 
   it('drops the waits left from before, and only those; rolling back restores what it changed', () => rolledBack(async () => {
+    // As this release left them: later releases edit these functions too, and only this one is replayed below.
+    await rewindLaterReleases(db, RELEASE)
     const installed = await definitions()
     expect([installed.callable, installed.anonymous]).toEqual([true, false])
     await rewindLaterReleases(db, { through: 'rollback-removed-agent-waits.sql' })
