@@ -1,20 +1,14 @@
--- A skill is a folder (SKILL.md, scripts/, references/, assets/). The market publishes each folder that holds more than
--- SKILL.md as one archive beside the expert's document, and a skill row keeps where it is and what its bytes are:
--- {"path": "experts/<id>/skills/<name>-<sha256>.zip", "sha256": "<hex>", "bytes": <n>}. The path is relative to the
--- market, so a row can only name a file the market serves. Skills written by an account have none.
---
--- Released clients read and write as before: the column is empty for every skill there is today, and they ignore the
--- extra column the two reads now return.
---
--- Rollback: ops/rollback-expert-skill-bundles.sql
+-- Rollback of 20261231080000_expert_skill_sources.sql: skills keep their text and lose their source.
+BEGIN;
 SET LOCAL lock_timeout = '5s';
-
-ALTER TABLE identity.expert_skills ADD COLUMN bundle jsonb;
-ALTER TABLE identity.expert_skills ADD CONSTRAINT expert_skills_bundle_check CHECK (bundle IS NULL OR COALESCE(
-    jsonb_typeof(bundle) = 'object'
-    AND bundle ->> 'sha256' ~ '^[0-9a-f]{64}$'
-    AND bundle ->> 'path' ~ '^experts/[a-z0-9][a-z0-9-]{0,63}/skills/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]-[0-9a-f]{64}\.zip$'
-    AND jsonb_typeof(bundle -> 'bytes') = 'number', false));
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
+DO $order$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20261231080000_expert_skill_sources')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20261231080000_expert_skill_sources') THEN
+        RAISE EXCEPTION '20261231080000_expert_skill_sources rollback requires its release and no later release';
+    END IF;
+END $order$;
 
 CREATE OR REPLACE FUNCTION identity.save_expert(p_expert_id text, p_name text, p_profession text, p_category text, p_description text, p_tags text[], p_quick_prompts text[], p_body text, p_skills jsonb) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
@@ -22,7 +16,6 @@ CREATE OR REPLACE FUNCTION identity.save_expert(p_expert_id text, p_name text, p
     AS $$
 DECLARE
     saved text;
-    kept jsonb;
 BEGIN
     IF p_skills IS NOT NULL AND jsonb_typeof(p_skills) <> 'array' THEN
         RAISE EXCEPTION 'save_expert: skills must be an array of {name, description, body}' USING ERRCODE = '22023';
@@ -36,13 +29,9 @@ BEGIN
                        OR jsonb_typeof(s -> 'description') IS DISTINCT FROM 'string' OR jsonb_typeof(s -> 'body') IS DISTINCT FROM 'string') THEN
             RAISE EXCEPTION 'save_expert: each skill needs a string name, description and body' USING ERRCODE = '22023';
         END IF;
-        -- A skill sent without the key keeps the archive the same name had: rewriting its text does not lose its files.
-        SELECT COALESCE(jsonb_object_agg(k.name, k.bundle) FILTER (WHERE k.bundle IS NOT NULL), '{}'::jsonb) INTO kept
-          FROM identity.expert_skills k WHERE k.expert_id = saved;
         DELETE FROM identity.expert_skills WHERE expert_id = saved;
-        INSERT INTO identity.expert_skills(expert_id, name, description, body, sort_order, bundle)
-        SELECT saved, s.value ->> 'name', btrim(s.value ->> 'description'), s.value ->> 'body', (s.ordinality - 1)::integer,
-               CASE WHEN s.value ? 'bundle' THEN NULLIF(s.value -> 'bundle', 'null'::jsonb) ELSE kept -> (s.value ->> 'name') END
+        INSERT INTO identity.expert_skills(expert_id, name, description, body, sort_order)
+        SELECT saved, s.value ->> 'name', btrim(s.value ->> 'description'), s.value ->> 'body', (s.ordinality - 1)::integer
           FROM jsonb_array_elements(p_skills) WITH ORDINALITY s;
     END IF;
     RETURN saved;
@@ -51,9 +40,8 @@ $$;
 REVOKE ALL ON FUNCTION identity.save_expert(text,text,text,text,text,text[],text[],text,jsonb) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION identity.save_expert(text,text,text,text,text,text[],text[],text,jsonb) TO authenticated;
 
--- A function's returned columns change only by making it again.
 DROP FUNCTION identity.agent_expert_skills_as(text);
-CREATE FUNCTION identity.agent_expert_skills_as(p_as_user_id text) RETURNS TABLE(expert_id text, name text, description text, body text, updated_at timestamp with time zone, bundle jsonb)
+CREATE FUNCTION identity.agent_expert_skills_as(p_as_user_id text) RETURNS TABLE(expert_id text, name text, description text, body text, updated_at timestamp with time zone)
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO ''
     AS $$
@@ -66,7 +54,7 @@ BEGIN
         RAISE EXCEPTION 'agent_expert_skills_as: % is not this caller''s agent', p_as_user_id USING ERRCODE = '42501';
     END IF;
     RETURN QUERY
-        SELECT s.expert_id, s.name, s.description, s.body, s.updated_at, s.bundle
+        SELECT s.expert_id, s.name, s.description, s.body, s.updated_at
           FROM identity.agent_experts a JOIN identity.expert_skills s ON s.expert_id = a.expert_id
          WHERE a.agent_user_id = p_as_user_id
          ORDER BY s.sort_order, s.name;
@@ -76,11 +64,11 @@ REVOKE ALL ON FUNCTION identity.agent_expert_skills_as(text) FROM PUBLIC, anon, 
 GRANT EXECUTE ON FUNCTION identity.agent_expert_skills_as(text) TO authenticated;
 
 DROP FUNCTION identity.expert_skills_as(text,text);
-CREATE FUNCTION identity.expert_skills_as(p_as_user_id text, p_expert_id text) RETURNS TABLE(name text, description text, body text, bundle jsonb)
+CREATE FUNCTION identity.expert_skills_as(p_as_user_id text, p_expert_id text) RETURNS TABLE(name text, description text, body text)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO ''
     AS $$
-    SELECT s.name, s.description, s.body, s.bundle
+    SELECT s.name, s.description, s.body
       FROM identity.experts_as(p_as_user_id, ARRAY[p_expert_id]) e JOIN identity.expert_skills s ON s.expert_id = e.id
      ORDER BY s.sort_order, s.name
 $$;
@@ -107,12 +95,7 @@ BEGIN
     -- save_expert owns who may save what, and what an expert's texts and skills must be.
     copy := identity.save_expert(copy, p_expert ->> 'name', p_expert ->> 'profession', p_expert ->> 'category', p_expert ->> 'description',
         ARRAY(SELECT jsonb_array_elements_text(p_expert -> 'tags')), ARRAY(SELECT jsonb_array_elements_text(p_expert -> 'quickPrompts')),
-        p_expert ->> 'body',
-        -- The market's version is the whole skill: one it gives no archive for has none, whatever the copy had.
-        CASE WHEN jsonb_typeof(p_expert -> 'skills') = 'array' THEN COALESCE(
-            (SELECT jsonb_agg(CASE WHEN jsonb_typeof(k.value) = 'object' THEN '{"bundle": null}'::jsonb || k.value ELSE k.value END ORDER BY k.ordinality)
-               FROM jsonb_array_elements(p_expert -> 'skills') WITH ORDINALITY k), '[]'::jsonb)
-        ELSE COALESCE(p_expert -> 'skills', '[]'::jsonb) END);
+        p_expert ->> 'body', COALESCE(p_expert -> 'skills', '[]'::jsonb));
     UPDATE identity.experts
        SET market_id = p_market_id, market_version = p_version,
            summary = p_expert ->> 'summary', avatar = p_expert ->> 'avatar', localized = COALESCE(p_expert -> 'localized', '{}'::jsonb)
@@ -125,3 +108,9 @@ END;
 $$;
 REVOKE ALL ON FUNCTION identity.install_market_expert(text,text,jsonb) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION identity.install_market_expert(text,text,jsonb) TO authenticated;
+
+ALTER TABLE identity.expert_skills DROP CONSTRAINT expert_skills_source_check;
+ALTER TABLE identity.expert_skills DROP COLUMN source;
+DELETE FROM gugu_install.releases WHERE version = '20261231080000_expert_skill_sources';
+NOTIFY pgrst, 'reload schema';
+COMMIT;
