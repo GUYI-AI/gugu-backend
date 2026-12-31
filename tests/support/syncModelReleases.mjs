@@ -84,7 +84,8 @@ export const later = [
   '20261226189400_topic_join_notice',
   '20261226189600_defer_delegated_probe_plans',
   '20261226189700_message_comment_recipients',
-  '20261226189800_preview_skips_topic_join_notice']
+  '20261226189800_preview_skips_topic_join_notice',
+  '20261226190000_list_server_disk_column']
 
 export function rollbackFile(name) {
   return `rollback-${name.slice(15).replaceAll('_', '-')}.sql`
