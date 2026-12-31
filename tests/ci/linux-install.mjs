@@ -318,7 +318,7 @@ async function withExtension() {
   assert.equal((await once(replaced, 'close'))[1], 'SIGKILL')
   assert.ok(readFileSync(override, 'utf8').includes('PGRST_DB_SCHEMAS: ' + schemaPlaceholder), 'The Compose file was replaced')
   recreateRest()
-  await present(1)
+  await present(3)
   console.log('The extension remained available after an interrupted upgrade from Compose settings.')
   const configured = written()
   // A source that does not fit is refused while people work: a newer database, another start, a release with another text.
@@ -349,7 +349,7 @@ async function withExtension() {
   assert.equal(image(), before)
   assert.equal(sql("SELECT count(*) FROM gugu_install.capabilities WHERE name IN ('ai_content_label','mobile_push')"), '2', "Setup keeps the operator's switches")
   sql("DELETE FROM gugu_install.capabilities WHERE name IN ('ai_content_label','mobile_push')")
-  await present(2)
+  await present(4)
   console.log('The extension survived a failed installation and a repeat.')
 
   backup()
@@ -366,7 +366,7 @@ async function withExtension() {
   client = path.join(restored, path.relative(stack, client))
   stack = restored
   done(setup())
-  await present(3)
+  await present(5)
   console.log('Restored to a new directory with accounts, messages, files and documents.')
 }
 
