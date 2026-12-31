@@ -519,6 +519,8 @@ describe('Message objects', () => {
   it('a topic\'s message carries message_thread_id; a sender\'s name is the one gugu shows, never made up', () => {
     expect(telegramMessage(row({ message_thread_id: 216010 }))).toMatchObject({ message_thread_id: 216010, is_topic_message: true })
     expect(telegramMessage(row())).not.toHaveProperty('message_thread_id')
+    expect(telegramMessage(row({ content: 'are you there', to_user_ids: [555, '*'] }))).toMatchObject({ to_user_ids: [555, '*'] })
+    expect(telegramMessage(row())).not.toHaveProperty('to_user_ids')
     expect(telegramMessage(row({ from: { id: 1, type: null, name: 'Deploys', is_bot: true } })).from).toEqual({ id: 1, is_bot: true, first_name: 'Deploys' })
   })
 

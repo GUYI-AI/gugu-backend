@@ -14,6 +14,9 @@
 // deleteWebhook is answered too: libraries call it before they poll (grammY's bot.start, python-telegram-bot, Telegraf).
 // sendMessage also takes to_user_ids, an agent's argument Telegram does not have: the user ids (as getUpdates gives them)
 // of the members it is for; it wins over the text's mentions, and [] wakes no one. sendDocument takes the same.
+// A received message has to_user_ids too: whom it is for, in the same user ids, with "*" for everyone. A message may
+// name a member only there, with no "@name" in its text, so entities alone do not say whom it is for. A reply may have
+// [] there and still be for the author it answers (reply_to_message.from).
 // sendDocument's file is read as it arrives and streamed to the store as an upload of the bot's creator (upload.ts):
 // at most the size '_upload' names, checked on Content-Length before anything is read and counted while it streams.
 // This file never logs, echoes or puts the token in an error. Proxies log request paths, so the token travels outside
@@ -400,6 +403,8 @@ export interface MessageRow {
   message_thread_id?: number | null
   from: Person; content: string; content_type: string
   mentions?: Person[]; reply_to?: MessageRow | null
+  /** Whom the message is for. Not on a reply_to, which is only a preview. */
+  to_user_ids?: (number | '*')[]
   file?: { file_id: string; file_unique_id: string; file_size?: number | null; mime_type?: string | null; file_name?: string | null } | null
   /** A file message's caption alone, without the attachment envelope the content holds. */
   caption?: string | null
@@ -427,6 +432,7 @@ export function telegramMessage(row: MessageRow): Record<string, unknown> {
     message_id: row.message_id, from: user(row.from),
     chat: { id: row.chat.id, type: 'supergroup', title: row.chat.title ?? '' }, date: row.date,
   }
+  if (row.to_user_ids) message.to_user_ids = row.to_user_ids
   if (row.message_thread_id) { message.message_thread_id = row.message_thread_id; message.is_topic_message = true }
   if (row.file) {
     const { file_id, file_unique_id, file_name, mime_type, file_size } = row.file
