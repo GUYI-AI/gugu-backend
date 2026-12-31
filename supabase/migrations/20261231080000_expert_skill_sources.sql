@@ -38,7 +38,7 @@ BEGIN
                        OR jsonb_typeof(s -> 'description') IS DISTINCT FROM 'string' OR jsonb_typeof(s -> 'body') IS DISTINCT FROM 'string') THEN
             RAISE EXCEPTION 'save_expert: each skill needs a string name, description and body' USING ERRCODE = '22023';
         END IF;
-        -- A skill sent without the key keeps the archive the same name had: rewriting its text does not lose its files.
+        -- A skill sent without the key keeps the source the same name had: rewriting its text does not lose its files.
         SELECT COALESCE(jsonb_object_agg(k.name, k.source) FILTER (WHERE k.source IS NOT NULL), '{}'::jsonb) INTO kept
           FROM identity.expert_skills k WHERE k.expert_id = saved;
         DELETE FROM identity.expert_skills WHERE expert_id = saved;
