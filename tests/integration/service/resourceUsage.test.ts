@@ -158,15 +158,17 @@ it('distinguishes the effective local cap from the plan and explains who can rai
   expect(await read()).toMatchObject({ can_manage: false, upgrade: null,
     items: [{ message: '群已满（2/2）。请联系群管理员。' }] })
 })
-it('uses one room for the parent and agent bounds and admits an equal human replacement above a reduced cap', async () => {
+it('counts people and agents against one room cap and admits an equal human replacement above a reduced cap', async () => {
   const agent=randomUUID(), other=randomUUID()
-  await policy({group_members:4,group_agents:1})
+  // The retired per-room agent cap is ignored where a policy still names it.
+  await policy({group_members:2,group_agents:1}, { actions: { group_members: '更高版本不限。' } })
   await sql(createAgent,[agent,a]); await sql(createAgent,[other,a])
   await sql(seat,[room,agent])
-  await denied(seat,[room,other],/群内数字员工已到上限（1\/1）/)
+  await denied(seat,[room,other],/^群已满（2\/2）。移除成员后再添加。更高版本不限。$/)
   await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
   await sql(seat,[room,other])
-  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群内数字员工已到上限/)
+  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群已满（2\/2）/)
+  await policy({group_members:4,group_agents:1})
   await sql(seat,[room,b])
   await denied('UPDATE chat.chats SET max_members=6 WHERE id=$1',[room],/上限 4/)
   await policy({group_members:2})
@@ -175,6 +177,26 @@ it('uses one room for the parent and agent bounds and admits an equal human repl
   await sql('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2',[room,b])
   await sql(seat,[room,c])
   expect(await meter('group_members',room)).toMatchObject({used:3,limit:2})
+})
+it('keeps a room’s own cap under a plan with none, on restoration too', async () => {
+  const agent=randomUUID()
+  await sql('UPDATE chat.chats SET max_members=2 WHERE id=$1',[room])
+  await sql(createAgent,[agent,a])
+  await sql(seat,[room,agent])
+  await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
+  await sql(seat,[room,b])
+  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群已满（2\/2）/)
+})
+it('asks the owner’s plan for an older room that a digital employee made', async () => {
+  const agent=randomUUID(), older=randomUUID()
+  await sql(createAgent,[agent,a])
+  await sql(createRoom,[older,agent])
+  await sql('UPDATE chat_private.group_origins SET account_id=NULL WHERE chat_id=$1',[older])
+  await sql(`CREATE OR REPLACE FUNCTION hooks.resource_policy(p_account text) RETURNS jsonb LANGUAGE sql STABLE SET search_path=''
+    AS $$SELECT jsonb_build_object('deployment','test','limits',
+      CASE WHEN p_account='${a}' THEN '{}'::jsonb ELSE '{"group_members":1}'::jsonb END)$$`)
+  await sql(seat,[older,b])
+  await sql(seat,[older,c])
 })
 it('deduplicates physical machines across accounts and discloses no other member endpoints', async () => {
   await policy({devices:2,tunnels:1},{accounts:[a,b],pool:room,shared:true})
