@@ -207,8 +207,12 @@ const studioServices = studio ? studioNames : []
 const databaseCommand = [...template.services.db.command, '-c', 'max_files_per_process=700']
 // Sign-in mails an hour. Auth's own 30 is used up by one team signing in on its first day. An extension may say otherwise.
 const signInEnvironment = { GOTRUE_RATE_LIMIT_EMAIL_SENT: '${GOTRUE_RATE_LIMIT_EMAIL_SENT:-200}', ...extension?.authEnvironment?.(settings) }
-const overrides = `x-patient: &patient
+const composed = `x-patient: &patient
   start_period: 240s
+# Without a limit a container's log grows until the disk is full.
+x-rotated: &rotated
+  driver: json-file
+  options: { max-size: "20m", max-file: "3" }
 services:
 ${studio ? studio.services : `  studio:
     profiles: [dashboard]
@@ -307,7 +311,9 @@ ${entry ? `    image: ${serviceImage}
       interval: 5s
       test: ${JSON.stringify(test)}
 ` + (Object.keys(environment).length ? '    environment:\n' + environmentLines(environment) : '')
-}).join('') + sharedVolumes()
+}).join('')
+// Every service, each at the top of its entry: the services are the only lines indented by two that end in a colon.
+const overrides = composed.replace(/^(  [a-z][a-z0-9-]*:)\n/gm, '$1\n    logging: *rotated\n') + sharedVolumes()
 // The configuration as it would be, read before anything is written or stopped: every refusal that depends on it comes now.
 const configured = (file, input) => JSON.parse(run('docker', ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', file, 'config', '--format', 'json'], input))
 const planned = configured('-', overrides)
