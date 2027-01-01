@@ -37,8 +37,8 @@ const sources = { backend: root, ...values.extension && { extension: path.resolv
 // Only what setup, backup and restore read. The sources come without tests, other documents and Git history.
 const files = {
   backend: ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
-    ...['setup-linux', 'backup-linux', 'restore-linux', 'setup-linux-stack', 'setup-common', 'setup-extension', 'setup-files', 'setup-session',
-      'offline-package', 'files-login', 'foundation'].map(name => `scripts/${name}.mjs`),
+    ...['setup-linux', 'backup-linux', 'restore-linux', 'setup-linux-stack', 'setup-common', 'setup-extension', 'setup-files', 'setup-studio', 'setup-session',
+      'offline-package', 'files-login', 'foundation'].map(name => `scripts/${name}.mjs`), 'scripts/log-retention.sh',
     'supabase/config.toml', 'supabase/migrations', 'supabase/functions', 'packages/files-core', 'services/files', 'ops/auth-audit-retention-index.sql',
     ...['self-hosting-linux', 'auth-audit-retention', 'file-transfer-budgets', 'files-service'].map(name => `docs/${name}.md`)],
   extension: extension?.files,

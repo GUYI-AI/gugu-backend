@@ -26,6 +26,9 @@ import { pathToFileURL } from 'node:url'
  *                            from `directory`, which holds a Dockerfile, and is built or loaded before any service stops.
  *                            `publish(settings)` is its list of Compose ports, the only ones that may leave this machine.
  *                            `portInUse` is what to tell the operator when something else holds one of them
+ *   studio                   optional. true: Supabase Studio and the log services run, and the API origin stops serving Studio
+ *                            and the database admin API. Studio has no login of its own: a service of the extension serves it,
+ *                            from studio:3000, behind one (DASHBOARD_USERNAME and DASHBOARD_PASSWORD of the stack .env)
  *   secrets                  optional. Names in the stack .env (GUGU_…) that setup fills with random values once
  *   environment(settings)    for the functions. Name a secret as "${NAME}" of the stack's .env, never its value:
  *                            the result is written to a Compose file
