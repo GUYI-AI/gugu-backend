@@ -374,6 +374,25 @@ Add `--extension ../extension` to each setup command if the server has one. The 
 
 A shorter walk-through: [backup and upgrade](https://gugu.nextmind.space/help/en/developers/deploy-upgrade/).
 
+### Upgrading from a version before 2027-01-01
+
+Read this before you upgrade.
+
+**Two tables are dropped with their rows:** `chat.channel_connections` (the built-in WeChat connections, including their sealed tokens) and `chat.catch_up_summaries`. The backup below holds them. To keep the rows in a separate file as well, export them while the old version is running, and store the file privately outside the stack. Run this in the stack directory:
+
+```sh
+(umask 077; docker compose exec -T db pg_dump -U supabase_admin --data-only -t chat.channel_connections -t chat.catch_up_summaries postgres > ../gugu-dropped-tables.sql)
+```
+
+**Behind more than one proxy, set `GUGU_EDGE_PROXY_HOPS`.** The sign-in page for `gugu-server login` now limits requests by the visitor's address. Setup counts one proxy in front of the gateway when the public URL is HTTPS. With more, for example a CDN or load balancer in front of that proxy, set `GUGU_EDGE_PROXY_HOPS` in `.env` to the number of addresses added on the way, the gateway's included, before you rerun setup.
+
+**Two things behave differently afterwards:**
+
+- A group created before group limits existed that still has a limit of 100 members no longer has a limit of its own. This includes a group whose owner chose 100. The owner can set it again.
+- A group with its invite link switched off becomes invite-only. The same people can get in as before, and members are not notified.
+
+### Steps
+
 Schedule downtime and take a [backup](#back-up) first. Then update the source in the backend checkout, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command first compares the migration ledger with the source. If the source cannot upgrade this server, it says why and ends, and the server keeps running: use a version made for this server or a newer one. Otherwise it applies missing releases and refreshes the deployed Edge Functions. Setup manages the Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
 
 Check service health with `docker compose ps` in the stack directory. A repeat installation with no new releases should report zero applied. Sign in and confirm the previous messages and file downloads still work. If setup stops, fix the reported error and rerun it. Preserve the database, keys and release ledger. Upgrading Supabase itself is a separate [upstream operation](https://supabase.com/docs/guides/self-hosting/updating).
