@@ -742,6 +742,48 @@ describe('the Bot API', () => {
   })
 })
 
+describe('whether updates wait, asked with no token (bot_api_pending)', () => {
+  // now() stands still in a test's transaction, so a fresh look is one with the stored time cleared.
+  const pending = async (number: number, fresh = true) => {
+    if (fresh) await db.query('UPDATE identity.bot_tokens SET pending_checked_at = NULL')
+    return (await db.query('SELECT chat.bot_api_pending($1) AS r', [number])).rows[0].r as boolean
+  }
+
+  it('is true only while getUpdates would hand something out, and neither confirms nor polls', async () => {
+    const bot = await createBot()
+    expect(await pending(bot.gugu_number)).toBe(false)
+    await say(owner, 'not for the bot', [])
+    expect(await pending(bot.gugu_number)).toBe(false)
+    await say(owner, 'for the bot', [bot.agent_user_id])
+    expect(await pending(bot.gugu_number)).toBe(true)
+    expect((await db.query('SELECT 1 FROM chat.bot_polls WHERE agent_user_id=$1', [bot.agent_user_id])).rowCount).toBe(0)
+    const page = await api(bot.token, 'getUpdates')
+    expect(contents(page)).toEqual(['for the bot'])
+    await api(bot.token, 'getUpdates', { offset: (page.result as Array<{ update_id: number }>)[0].update_id + 1 })
+    expect(await pending(bot.gugu_number)).toBe(false)
+  })
+
+  it('answers the stored value for five seconds', async () => {
+    const bot = await createBot()
+    expect(await pending(bot.gugu_number)).toBe(false)
+    await say(owner, 'for the bot', [bot.agent_user_id])
+    expect(await pending(bot.gugu_number, false)).toBe(false)
+    expect(await pending(bot.gugu_number)).toBe(true)
+  })
+
+  it('is false for an id that is no bot and for a switched-off bot, and is the edge function\'s alone', async () => {
+    const bot = await createBot()
+    await say(owner, 'for the bot', [bot.agent_user_id])
+    expect(await pending(Number(await number(owner)))).toBe(false)
+    expect(await pending(999999999)).toBe(false)
+    await as(owner)
+    await db.query('SELECT identity.set_bot_disabled($1,true)', [bot.agent_user_id])
+    await admin()
+    expect(await pending(bot.gugu_number)).toBe(false)
+    expect(await refusedAs(owner, 'SELECT chat.bot_api_pending($1)', [bot.gugu_number])).toMatchObject({ code: '42501' })
+  })
+})
+
 describe('topics and files', () => {
   it('a bot @-mentioned in a topic of its group takes its seat there, reads it with message_thread_id and answers into it', async () => {
     const bot = await createBot()
