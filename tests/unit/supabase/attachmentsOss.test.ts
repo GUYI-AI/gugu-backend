@@ -428,19 +428,18 @@ describe('managed authorization before bytes or signatures', () => {
     expect(signed).toBe(false)
     expect(f.controls.map(r=>r.fn)).toEqual(['file_managed_upload_prepare'])
   })
-  it('refuses a finite provider ceiling above the deployment quota before reserving or signing',async()=>{
+  it('reserves the caller limit, not a bucket that holds more than it allows',async()=>{
     const f=fakes(),store=await import('../../../supabase/functions/_shared/attachment-object-storage')
     const original=f.deps.userRpc
     f.deps.userRpc=async(fn,args)=>fn==='file_managed_upload_prepare'
       ?{data:{max_bytes:MAX_ATTACHMENT_BYTES,permit_seconds:7200},error:null}:original(fn,args)
-    let signed=false
     f.deps.objects=store.supabaseObjectStorage({url:'https://db.example',serviceKey:'fixture',bucket:'attachments',
-      fetch:async(url)=>{ signed ||= url.includes('/object/upload/sign/'); return Response.json({file_size_limit:MAX_ATTACHMENT_BYTES+1}) },
+      fetch:async(url)=>url.includes('/object/upload/sign/')
+        ?Response.json({url:new URL(url).pathname.slice('/storage/v1'.length)+'?token=fixture'})
+        :Response.json({file_size_limit:MAX_ATTACHMENT_BYTES+1}),
       signDownload:async()=>'',
     })
-    await expect(handleUpload(f.deps,USER,{size_bytes:5})).rejects.toMatchObject({status:503,code:'not_configured'})
-    expect(signed).toBe(false)
-    expect(f.controls).toEqual([])
+    await expect(handleUpload(f.deps,USER,{size_bytes:5})).resolves.toMatchObject({max_bytes:MAX_ATTACHMENT_BYTES})
   })
   it.each(['upload','commit','place','urls'])('stops %s when its control-plane authorization is denied', async route => {
     const f=fakes({object:pngBytes()})
