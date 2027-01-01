@@ -56,6 +56,8 @@ export function prepareStudio(stack, settings, database) {
   const cleaner = {
     restart: 'unless-stopped',
     depends_on: { analytics: { condition: 'service_healthy' } },
+    // The image's own check asks for a database server in the container.
+    healthcheck: { disable: true },
     entrypoint: ['bash', '-c', 'while true; do bash /log-retention.sh; sleep 86400; done'],
     environment: { PGHOST: '${POSTGRES_HOST}', PGPORT: '${POSTGRES_PORT}', PGUSER: 'supabase_admin', PGPASSWORD: '${POSTGRES_PASSWORD}',
       GATEWAY_RETENTION_DAYS: '${GATEWAY_RETENTION_DAYS:-7}', DEFAULT_RETENTION_DAYS: '${DEFAULT_RETENTION_DAYS:-30}',
