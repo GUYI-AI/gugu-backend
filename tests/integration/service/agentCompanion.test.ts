@@ -155,11 +155,13 @@ describe('the rules read who put the agent in', () => {
     expect(await recorded(await openTopic(owner, [agent]))).toEqual([null])
   })
 
-  it('records another person who seats the agent, and the owner when the caller is not in the group', async () => {
-    const claim = (uid: string) => db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: uid })])
-    await claim(peer)
+  it('records another person who seats an agent they may bring in, and the owner otherwise', async () => {
+    // An extension can let someone besides the owner bring an agent in; chat.group_related is where that is asked.
+    await db.query(`CREATE OR REPLACE FUNCTION chat.group_related(p_actor text, p_target text) RETURNS boolean
+      LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO ''
+      AS $$ SELECT COALESCE(p_actor = '${peer}' AND p_target = '${agent}', false) $$`)
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: peer })])
     await db.query('SELECT chat.insert_group_member($1,$2)', [room, agent])
-    await claim(randomUUID())
     await db.query('SELECT chat.insert_group_member($1,$2)', [room, sibling])
     expect([await recorded(), await recorded(room, sibling)]).toEqual([['peer'], ['owner']])
   })

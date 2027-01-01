@@ -36,7 +36,8 @@ $$;
 REVOKE ALL ON FUNCTION chat_private.agent_companion(text, text) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Every way into a group is an insert of a seat, so it is recorded here: for a request awaiting approval the person
--- who asked, otherwise the caller if they are a person in the group, otherwise the owner.
+-- who asked, otherwise the caller if the agent is one they may bring in (chat.group_related), otherwise the owner. A
+-- seat written by anyone else, such as a server process that still carries a person's session, is the owner's.
 CREATE FUNCTION chat_private.record_agent_admitter() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
 AS $$
@@ -46,8 +47,7 @@ BEGIN
         NEW.admitted_by := COALESCE(
             (SELECT chat_private.account_of(r.requested_by_user_id) FROM chat.group_join_requests r
               WHERE r.chat_id = NEW.chat_id AND r.requester_user_id = NEW.user_id AND r.status = 'pending'),
-            (SELECT m.user_id FROM chat.chat_members m JOIN identity.users u ON u.id = m.user_id AND u.type = 'human'
-              WHERE m.chat_id = NEW.chat_id AND m.user_id = (SELECT auth.uid()::text)),
+            CASE WHEN chat.group_related((SELECT auth.uid()::text), NEW.user_id) THEN (SELECT auth.uid()::text) END,
             chat_private.account_of(NEW.user_id));
     END IF;
     RETURN NEW;
