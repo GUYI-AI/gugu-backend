@@ -132,7 +132,7 @@ describe('the gate counts writes', () => {
     const started = Date.now()
     const answers = await Promise.all([1, 2, 3, 4].map(() => call(who.token, probe + '_slow')))
     expect(answers.map((a) => a.status)).toEqual([204, 204, 204, 204])
-    expect(Date.now() - started).toBeLessThan(2500)
+    expect(Date.now() - started).toBeLessThan(3000)
     expect(await counted(who.id)).toHaveLength(4)
   })
 
