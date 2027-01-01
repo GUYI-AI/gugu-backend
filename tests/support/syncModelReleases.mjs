@@ -96,6 +96,7 @@ later.push(
   '20261231160400_managed_groups', '20261231160500_managed_group_files',
   '20270101001100_drop_channel_connections',
   '20270101001101_friend_limit_other_side',
+  '20270101001102_group_member_limit_only',
   '20270101002200_remove_invite_link_switch',
 )
 
