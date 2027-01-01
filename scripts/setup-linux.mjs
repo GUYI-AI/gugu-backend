@@ -529,8 +529,7 @@ try {
     run('chmod', ['-R', 'a+rX', pages])
     await up('--no-deps', 'gugu-pages')
   }
-  await up('--no-deps', '--force-recreate', 'rest', 'functions')
-  await up('--no-deps', '--force-recreate', 'api-gw')
+  // Before the API opens again: a service that does not come up leaves the server closed, as any other half-way stop does.
   for (const { name, directory } of added) {
     const to = path.join(stack, 'volumes', name)
     // Only what this version has: an upgrade leaves no file of the last one behind.
@@ -539,6 +538,8 @@ try {
     run('chmod', ['-R', 'a+rX', to])
   }
   if (added.length) await up('--no-deps', '--force-recreate', ...addedNames)
+  await up('--no-deps', '--force-recreate', 'rest', 'functions')
+  await up('--no-deps', '--force-recreate', 'api-gw')
   paused = false
   if (documents) {
     const probe = await fetch('http://127.0.0.1:' + apiPort + '/files/00000000-0000-4000-8000-000000000000', {
