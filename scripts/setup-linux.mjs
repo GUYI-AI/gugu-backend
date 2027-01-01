@@ -288,8 +288,7 @@ ${entry ? `    image: ${serviceImage}
       <<: *patient
       interval: 5s
       test: ${JSON.stringify(test)}
-    environment:
-` + environmentLines(environment)
+` + (Object.keys(environment).length ? '    environment:\n' + environmentLines(environment) : '')
 }).join('') + sharedVolumes()
 // The configuration as it would be, read before anything is written or stopped: every refusal that depends on it comes now.
 const configured = (file, input) => JSON.parse(run('docker', ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', file, 'config', '--format', 'json'], input))
