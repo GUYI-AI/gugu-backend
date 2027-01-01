@@ -244,7 +244,7 @@ describe('reversible agent session archival', () => {
 
   it.each(['join_public_group', 'request_group_join'])('releases capacity for %s after archive', async (entry) => {
     const token = randomUUID()
-    await db.query("UPDATE chat.chats SET max_members=4,join_mode='open',invite_link_enabled=true,join_token=$2 WHERE id=$1", [group, token])
+    await db.query("UPDATE chat.chats SET max_members=4,join_mode='open',join_token=$2 WHERE id=$1", [group, token])
     const publicId = (await db.query('SELECT public_id FROM chat.chats WHERE id=$1', [group])).rows[0].public_id
     const joining = randomUUID()
     await db.query(`INSERT INTO auth.users(id,aud,role,email,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
