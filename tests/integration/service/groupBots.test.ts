@@ -225,21 +225,92 @@ describe('creating a bot: seated as any agent', () => {
     expect(await api(bot.token, 'getUpdates')).toEqual({ ok: true, result: [] })
   })
 
-  it('a bot is seated only in its group: an add to another, one that approves agents too, is refused, never queued', async () => {
+  it('its owner adds it to another group as any agent of theirs, that group\'s approval queue included', async () => {
     const bot = await createBot()
-    await db.query('UPDATE chat.chats SET agent_join_approval=true WHERE id=$1', [other])
-    expect((await db.query('SELECT chat.group_add_denial($1,$2,$3) AS d', [other, bot.agent_user_id, owner])).rows[0].d).toBe('bot_home_group_only')
     await as(owner)
-    await db.query('SAVEPOINT elsewhere')
-    await expect(db.query('SELECT chat.add_group_agent($1,$2,NULL,$3)', [other, bot.agent_user_id, owner]))
-      .rejects.toMatchObject({ message: 'bot_home_group_only' })
-    await db.query('ROLLBACK TO SAVEPOINT elsewhere'); await admin()
-    expect((await db.query('SELECT count(*)::int AS n FROM chat.group_join_requests WHERE requester_user_id=$1', [bot.agent_user_id])).rows[0].n).toBe(0)
-    // Any other seat outside it (here a direct insert) is refused by the seat trigger, loudly.
-    await db.query('SAVEPOINT seat')
-    await expect(db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'member')", [other, bot.agent_user_id]))
-      .rejects.toMatchObject({ code: '42501', hint: 'bot_home_group_only' })
-    await db.query('ROLLBACK TO SAVEPOINT seat')
+    expect((await db.query('SELECT chat.add_group_agent($1,$2,NULL,$3) AS r', [other, bot.agent_user_id, owner])).rows[0].r)
+      .toMatchObject({ status: 'joined' })
+    await admin()
+    expect((await db.query('SELECT listen_mode FROM chat.active_members WHERE chat_id=$1 AND user_id=$2', [other, bot.agent_user_id])).rows)
+      .toEqual([{ listen_mode: 'passive' }])
+    // A member's own bot, into a group whose managers approve agents: queued, as any agent of theirs.
+    const theirs = await createBot('Theirs', group, member)
+    await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'member')", [other, member])
+    await db.query('UPDATE chat.chats SET agent_join_approval=true WHERE id=$1', [other])
+    await as(member)
+    expect((await db.query('SELECT chat.add_group_agent($1,$2,NULL,$3) AS r', [other, theirs.agent_user_id, member])).rows[0].r)
+      .toMatchObject({ status: 'pending_approval' })
+    await admin()
+    expect((await groupBots(owner, other)).find((row) => row.agent_user_id === theirs.agent_user_id)).toMatchObject({ seated: false, pending: true })
+  })
+
+  it('nobody but its owner adds it anywhere', async () => {
+    const bot = await createBot('Helper', group, member)
+    // The group's owner shares the bot's group and manages the other one.
+    expect(await refusedAs(owner, 'SELECT chat.add_group_agent($1,$2,NULL,$3)', [other, bot.agent_user_id, owner]))
+      .toMatchObject({ message: 'agent_not_owned' })
+    expect(await refusedAs(owner, "SELECT chat.request_group_invitation_as($1,$2,'join',$3)", [other, bot.agent_user_id, owner]))
+      .toMatchObject({ message: 'invitee_not_visible' })
+  })
+
+  it('identity.create_bot makes a bot in no group, which its owner then adds', async () => {
+    await as(owner)
+    const bot = (await db.query("SELECT * FROM identity.create_bot('Loose', ' Muse ')")).rows[0]
+    expect(bot.token.startsWith(`${bot.gugu_number}:`)).toBe(true)
+    expect((await db.query('SELECT * FROM identity.my_bots_v2()')).rows)
+      .toEqual([expect.objectContaining({ agent_user_id: bot.agent_user_id, display_name: 'Loose', origin: 'Muse', groups: [] })])
+    // A released client reads my_bots and needs a group in every row: a bot in none is not in it.
+    expect((await db.query('SELECT * FROM identity.my_bots()')).rows).toEqual([])
+    await admin()
+    expect((await api(bot.token, 'getMe')).ok).toBe(true)
+    await rewindPoll(bot.agent_user_id)
+    expect(await api(bot.token, 'getUpdates')).toEqual({ ok: true, result: [] })
+    await as(owner)
+    await db.query('SELECT chat.add_group_agent($1,$2,NULL,$3)', [other, bot.agent_user_id, owner])
+    expect((await db.query('SELECT * FROM identity.my_bots()')).rows)
+      .toEqual([expect.objectContaining({ agent_user_id: bot.agent_user_id, home_chat_id: other, seated: true })])
+    expect((await db.query('SELECT * FROM identity.my_bots_v2()')).rows[0].groups)
+      .toEqual([{ chat_id: other, listen_mode: 'passive', pending: false }])
+    await admin()
+  })
+
+  it('in two groups: it reads and answers both, is listed in both, and removal from one leaves the other', async () => {
+    const bot = await createBot()
+    await as(owner)
+    await db.query('SELECT chat.add_group_agent($1,$2,NULL,$3)', [other, bot.agent_user_id, owner])
+    await admin()
+    await say(member, '@Helper here', [bot.agent_user_id])
+    await say(owner, '@Helper there', [bot.agent_user_id], other)
+    const page = await api(bot.token, 'getUpdates')
+    expect(page.result.map((u: any) => [u.content, String(u.chat.id)]))
+      .toEqual([['@Helper here', await publicId(group)], ['@Helper there', await publicId(other)]])
+    expect((await api(bot.token, 'sendMessage', { chat_id: await publicId(other), text: 'back', to_user_ids: [] })).ok).toBe(true)
+    expect((await api(bot.token, 'getMe')).result.can_read_all_group_messages).toBe(false)
+    await as(owner)
+    await db.query("SELECT chat.set_agent_listen_mode_as($1,$2,'active',$3)", [other, bot.agent_user_id, owner])
+    await admin()
+    expect((await api(bot.token, 'getMe')).result.can_read_all_group_messages).toBe(true)
+    expect((await groupBots(owner, other))[0]).toMatchObject({ agent_user_id: bot.agent_user_id, seated: true, listen_mode: 'active' })
+    expect((await groupBots(owner))[0]).toMatchObject({ seated: true, listen_mode: 'passive' })
+
+    await as(owner)
+    await db.query('SELECT chat.remove_group_member_as($1,$2,$3)', [group, bot.agent_user_id, owner])
+    await admin()
+    // The group it was created in still lists it, unseated: a released client manages it from there.
+    expect((await groupBots(owner))[0]).toMatchObject({ seated: false, pending: false })
+    await say(member, '@Helper gone', [bot.agent_user_id])
+    await say(owner, '@Helper still', [bot.agent_user_id], other)
+    await rewindPoll(bot.agent_user_id)
+    const next = await api(bot.token, 'getUpdates', { offset: String(Number(page.result[1].update_id) + 1) })
+    expect(contents(next)).toEqual(['@Helper still'])
+  })
+
+  it('deleting the group it was created in does not take the bot with it', async () => {
+    const bot = await createBot()
+    await db.query('DELETE FROM chat.chats WHERE id=$1', [group])
+    expect((await db.query('SELECT chat_id FROM identity.bot_tokens WHERE agent_user_id=$1', [bot.agent_user_id])).rows)
+      .toEqual([{ chat_id: null }])
+    expect((await api(bot.token, 'getMe')).ok).toBe(true)
   })
 
   async function limitBots() {
@@ -436,7 +507,7 @@ describe('the Bot API', () => {
   it('getMe answers BotFullInfo; an unknown token is 401 and an unknown method 404', async () => {
     const bot = await createBot('Helper')
     expect(await api(bot.token, 'getMe')).toEqual({ ok: true, result: {
-      id: bot.gugu_number, is_bot: true, first_name: 'Helper', can_join_groups: false,
+      id: bot.gugu_number, is_bot: true, first_name: 'Helper', can_join_groups: true,
       can_read_all_group_messages: false, supports_inline_queries: false } })
     expect((await api(`${bot.gugu_number}:not-the-secret-not-the-secret-xx`, 'getMe')).error_code).toBe(401)
     expect(await api(bot.token, 'banChatMember')).toEqual({ ok: false, error_code: 404, description: 'Not Found' })
@@ -769,6 +840,20 @@ describe('whether updates wait, asked with no token (bot_api_pending)', () => {
     await say(owner, 'for the bot', [bot.agent_user_id])
     expect(await pending(bot.gugu_number, false)).toBe(false)
     expect(await pending(bot.gugu_number)).toBe(true)
+  })
+
+  it('looks in every group the bot is in, and a bot in none has nothing waiting', async () => {
+    const bot = await createBot()
+    await as(owner)
+    await db.query('SELECT chat.add_group_agent($1,$2,NULL,$3)', [other, bot.agent_user_id, owner])
+    await admin()
+    await say(owner, 'for the bot', [bot.agent_user_id], other)
+    expect(await pending(bot.gugu_number)).toBe(true)
+    await as(owner)
+    await db.query('SELECT chat.remove_group_member_as($1,$2,$3)', [group, bot.agent_user_id, owner])
+    await db.query('SELECT chat.remove_group_member_as($1,$2,$3)', [other, bot.agent_user_id, owner])
+    await admin()
+    expect(await pending(bot.gugu_number)).toBe(false)
   })
 
   it('is false for an id that is no bot and for a switched-off bot, and is the edge function\'s alone', async () => {
