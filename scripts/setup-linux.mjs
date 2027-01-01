@@ -246,6 +246,10 @@ ${files.service}
   storage:
     container_name: !reset null
     healthcheck: *patient
+    environment:
+      # The template refuses any object over 50 MiB. What a file may be is each bucket's limit and the database's;
+      # this is only the most a server carries.
+      FILE_SIZE_LIMIT: "5368709120"
   imgproxy:
     container_name: !reset null
     healthcheck: *patient
