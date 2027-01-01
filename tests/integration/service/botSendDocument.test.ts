@@ -376,7 +376,7 @@ describe('sendDocument in the database (one transaction per case)', () => {
     const topic = randomUUID(), dm = randomUUID()
     await db.query("INSERT INTO chat.chats(id,kind,name,creator_user_id,source_chat_id,source_message_id) VALUES($1,'topic','Thread',$2,$3,$4)", [topic, owner, group, fromMember])
     await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member'),($1,$4,'member')", [topic, owner, member, bot.agent_user_id])
-    // A bot sits only in its home group (bot_home_group_only), so the DM rows are a plain agent's: the owner's, seated in
+    // A bot has no private chat (bot_home_group_only), so the DM rows are a plain agent's: the owner's, seated in
     // the group too, where its unaddressed row is refused exactly as the bot's is.
     const agent = randomUUID(), device = `send-document-${agent}`
     await db.query("INSERT INTO identity.gugu_devices(device_id,user_id,label,hostname,platform) VALUES ($1,$2,'send document','isolated','linux')", [device, owner])
