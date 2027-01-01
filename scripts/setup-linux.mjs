@@ -10,7 +10,7 @@ import { parseArgs, parseEnv } from 'node:util'
 import pg from 'pg'
 import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceImage, serviceStatus } from './setup-linux-stack.mjs'
 import { prepareFiles, configureFiles, declareCapabilities, declareClientVersion, offerFiles } from './setup-files.mjs'
-import { backupMissing, loadExtension } from './setup-extension.mjs'
+import { backupMissing, loadExtension, serviceImageName } from './setup-extension.mjs'
 import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
@@ -190,6 +190,11 @@ const functionsEnvironment = {
   ...documents && { GUGU_FILES_URL: 'http://gugu-files:18320' },
   ...extension?.environment(settings),
 }
+// The top-level declaration of the volumes the extension's services name.
+function sharedVolumes() {
+  const names = new Set(added.flatMap(service => service.volumes?.(settings) ?? []).map(entry => entry.split(':')[0]).filter(source => /^[a-z][a-z0-9-]*$/.test(source)))
+  return names.size ? 'volumes:\n' + [...names].map(name => `  ${name}:\n`).join('') : ''
+}
 const environmentLines = values => Object.entries(values).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('')
 const files = documents ? prepareFiles(stack, source, { pages: extension?.pages.routes, inspect: oss }) : null
 // On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
@@ -263,20 +268,29 @@ ${files.service}
     image: nginx:1.29-alpine
     restart: unless-stopped
     volumes: ["./volumes/gugu-pages:/usr/share/nginx/html:ro"]
-` : '') + added.map(({ name, entry, port: own, portSetting, environment }) => `  ${name}:
-    image: ${serviceImage}
-    restart: unless-stopped
+` : '') + added.map(service => {
+  const { name, entry, port: own, portSetting, environment } = service
+  const volumes = [...entry ? [`./volumes/${name}:/app:ro`] : [], ...service.volumes?.(settings) ?? []]
+  const ports = entry ? [`127.0.0.1:\${${portSetting}:-${own}}:${own}`] : service.publish(settings)
+  const test = entry ? ['CMD', 'node', '-e', `fetch('http://127.0.0.1:${own}/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))`]
+    : ['CMD', 'wget', '-q', '-O', '/dev/null', `http://127.0.0.1:${own}/`]
+  return `  ${name}:
+${entry ? `    image: ${serviceImage}
     user: node
     working_dir: /app
     command: ${JSON.stringify(['node', entry])}
-    volumes: ["./volumes/${name}:/app:ro"]
-    ports: ["127.0.0.1:\${${portSetting}:-${own}}:${own}"]
+` : `    image: ${serviceImageName(service)}
+    pull_policy: never
+`}    restart: unless-stopped
+    volumes: ${JSON.stringify(volumes)}
+    ports: ${JSON.stringify(ports)}
     healthcheck:
       <<: *patient
       interval: 5s
-      test: ${JSON.stringify(['CMD', 'node', '-e', `fetch('http://127.0.0.1:${own}/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))`])}
+      test: ${JSON.stringify(test)}
     environment:
-` + environmentLines(environment)).join('')
+` + environmentLines(environment)
+}).join('') + sharedVolumes()
 // The configuration as it would be, read before anything is written or stopped: every refusal that depends on it comes now.
 const configured = (file, input) => JSON.parse(run('docker', ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', file, 'config', '--format', 'json'], input))
 const planned = configured('-', overrides)
@@ -300,7 +314,31 @@ if ((!local && url.protocol !== 'https:') || url.origin !== publicUrl || (!local
 if (planned.services.db.environment.POSTGRES_DB !== 'postgres' || planned.services.auth.environment.GOTRUE_MAILER_AUTOCONFIRM !== 'false') {
   throw new Error('Use the bundled postgres database and require email confirmation')
 }
-if (Object.values(planned.services).some(s => s.ports?.some(p => p.host_ip !== '127.0.0.1'))) throw new Error('All published ports must bind to loopback')
+// A container of an extension publishes what the extension says; everything else stays on this machine.
+const containers = added.filter(service => !service.entry)
+if (Object.entries(planned.services).some(([name, s]) => !containers.some(c => c.name === name) && s.ports?.some(p => p.host_ip !== '127.0.0.1'))) {
+  throw new Error('All published ports must bind to loopback')
+}
+// Their images and ports, before anything stops: a build that fails or a port something else holds leaves the server running.
+for (const service of containers) {
+  const image = serviceImageName(service)
+  if (!run('docker', ['image', 'ls', '-q', image]).trim()) {
+    console.log(`Building the image of ${service.name}.`)
+    run('docker', ['build', '-q', '-t', image, service.directory])
+  }
+  for (const published of planned.services[service.name].ports ?? []) {
+    const ours = run('docker', ['ps', '-q', '--filter', 'label=com.docker.compose.project=' + planned.name,
+      '--filter', 'label=com.docker.compose.service=' + service.name, '--filter', 'publish=' + published.published]).trim()
+    if (ours) continue
+    const at = `${published.host_ip ?? '0.0.0.0'}:${published.published}`
+    // Docker itself answers whether it can have the port; a setup without root cannot try one below 1024.
+    try {
+      run('docker', ['run', '--rm', '--network', 'bridge', '-p', `${at}:${published.target}`, '--entrypoint', 'true', image])
+    } catch {
+      throw new Error(`Nothing was changed. ${service.name} needs ${at}, and something else holds it. ` + (service.portInUse ?? 'Free the port, then run the same command again.'))
+    }
+  }
+}
 const { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY } = planned.services.functions.environment
 if (!SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY) throw new Error('The function service needs its Supabase keys')
 const mail = path.join(stack, 'volumes/gugu-mail')

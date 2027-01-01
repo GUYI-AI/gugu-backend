@@ -243,6 +243,7 @@ async function withExtension() {
     assert.deepEqual(await (await fetch(origin + '/functions/v1/sample-extension', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json(), { greeting: 'hello $5' })
     assert.match(await (await fetch(origin + '/sample/page?t=1')).text(), /Sample extension page/)
     assert.equal(await (await fetch('http://127.0.0.1:8798/')).text(), 'Sample extension service')
+    assert.equal(await (await fetch('http://127.0.0.1:8797/')).text(), 'Sample extension container')
     // Generated once: a repeat, an upgrade and a restore keep it.
     const generated = parseEnv(readFileSync(envFile(), 'utf8')).GUGU_SAMPLE_KEY
     assert.equal(generated.length, 64)
