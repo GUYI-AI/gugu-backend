@@ -344,7 +344,7 @@ describe('creating a bot: seated as any agent', () => {
     await limitBots()
     for (let i = 0; i < 3; i++) await createBot(`Bot ${i}`)
     await db.query('SAVEPOINT extra_bot')
-    await expect(createBot('One more')).rejects.toMatchObject({ message: expect.stringContaining('群机器人已到上限（3/3）') })
+    await expect(createBot('One more')).rejects.toMatchObject({ message: expect.stringContaining('群机器人已到上限（3/3）'), hint: 'limit_group_bots' })
     await db.query('ROLLBACK TO SAVEPOINT extra_bot'); await admin()
   })
 
@@ -377,7 +377,7 @@ describe('creating a bot: seated as any agent', () => {
     await as(owner)
     await db.query('SAVEPOINT at_limit')
     await expect(db.query('SELECT chat.add_group_agent($1,$2,NULL,$3)', [group, bot.agent_user_id, owner]))
-      .rejects.toMatchObject({ message: expect.stringContaining('群机器人已到上限（3/3）') })
+      .rejects.toMatchObject({ message: expect.stringContaining('群机器人已到上限（3/3）'), hint: 'limit_group_bots' })
     await db.query('ROLLBACK TO SAVEPOINT at_limit'); await admin()
   })
 

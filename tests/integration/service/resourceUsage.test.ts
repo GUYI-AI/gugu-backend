@@ -11,9 +11,10 @@ const policy = (limits: Record<string, number>, extra = {}) => sql("SELECT set_c
 const meter = async (key: string, group: string | null = null, scope = 'all') =>
   (await sql("SELECT item FROM jsonb_array_elements(chat.resource_usage($1,true,$2)->'items') item WHERE item->>'key'=$3",
     [group, scope, key])).rows[0]?.item
-async function denied(s: string, args: unknown[], message: RegExp) {
+/** A limit refusal is told by its code (`hint`); the sentence stays what installed clients read. */
+async function denied(s: string, args: unknown[], message: RegExp, hint?: string) {
   await sql('SAVEPOINT denied')
-  try { await expect(sql(s, args)).rejects.toThrow(message) }
+  try { await expect(sql(s, args)).rejects.toMatchObject({ message: expect.stringMatching(message), ...(hint && { hint }) }) }
   finally { await sql('ROLLBACK TO SAVEPOINT denied') }
 }
 const createAgent = "INSERT INTO identity.users(id,type,display_name,owner_user_id) VALUES ($1,'agent',$1,$2)"
@@ -59,7 +60,7 @@ it('counts a group for whoever owns it now, and a transfer over the limit goes t
   await sql('SELECT chat.transfer_group_owner_as($1,$2,$3)',[room,b,a])
   await as(b)
   expect(await meter('groups_per_user')).toMatchObject({ used: 2, limit: 1 })
-  await denied(createRoom,[randomUUID(),b],/我是群主的群/)
+  await denied(createRoom,[randomUUID(),b],/我是群主的群/,'limit_groups_per_user')
   await as(c)
   await denied('SELECT chat.resource_usage($1)',[room],/无法查看/)
   // Over the limit, the groups already there go on working.
@@ -89,7 +90,7 @@ it('counts only active agents across a pool, rechecks restoration and de-duplica
   expect(await meter('agent_total',null,'shared')).toMatchObject({ used:1,warning:true })
   await as(b)
   expect(await meter('agent_total')).toMatchObject({ used:1,warning:false })
-  await denied(createAgent,[other,b],/团队数字员工已到上限（1\/1）/)
+  await denied(createAgent,[other,b],/团队数字员工已到上限（1\/1）/,'limit_agent_total')
   await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
   expect(await meter('agent_total')).toMatchObject({ used:0 })
   await sql(createAgent,[other,b])
@@ -149,13 +150,13 @@ it('enforces both endpoints when asking and accepting, including reversed reques
   await policy({ friends:1 })
   await sql(request,[c,a])
   await sql(add,[a,b])
-  await denied(add,[c,a],/好友已到上限（1\/1）/)
+  await denied(add,[c,a],/好友已到上限（1\/1）/,'limit_friends')
   await denied(request,[a,c],/好友已到上限（1\/1）/)
   expect(await meter('friends')).toMatchObject({ used:1 })
   // Someone with room who asks a full account is told the list is the other person's, not theirs.
   await as(c)
-  await denied(request,[c,a],/^对方好友已到上限，暂时无法添加。$/)
-  await denied(add,[c,a],/^对方好友已到上限，暂时无法添加。$/)
+  await denied(request,[c,a],/^对方好友已到上限，暂时无法添加。$/,'limit_peer_friends')
+  await denied(add,[c,a],/^对方好友已到上限，暂时无法添加。$/,'limit_peer_friends')
   // Both full: the caller hears about their own list, the one they can clear.
   await policy({ friends:0 })
   await denied(request,[c,a],/好友已到上限（0\/0）/)
@@ -175,19 +176,37 @@ it('distinguishes the effective local cap from the plan and explains who can rai
   expect(await read()).toMatchObject({ can_manage: false, upgrade: null,
     items: [{ message: '群已满（2/2）。请联系群管理员。' }] })
 })
+it('says a full group with its code at every entry that answers it, and leaves other refusals as they were', async () => {
+  const agent=randomUUID(), seated=randomUUID()
+  await sql(createAgent,[agent,a]); await sql(createAgent,[seated,a])
+  await sql(seat,[room,seated])
+  await policy({ group_members: 2 })
+  const full = /^群已满（2\/2）。移除成员后再添加。$/
+  await denied('SELECT chat.add_group_agent($1,$2,NULL,$3)',[room,agent,a],full,'limit_group_members')
+  await denied("SELECT chat.request_group_invitation_as_v2($1,$2,'join us',$3)",[room,b,a],full,'limit_group_members')
+  const request = (await sql(`INSERT INTO chat.group_join_requests(chat_id,requester_user_id,status)
+    VALUES ($1,$2,'pending') RETURNING id`,[room,b])).rows[0].id
+  await denied('SELECT chat.decide_group_join($1,true,$2)',[request,a],full,'limit_group_members')
+  await policy({ group_members: 1 })
+  await denied('SELECT chat.create_gugu_group($1,$2,$3,$4)',[randomUUID(),'Full',a,JSON.stringify([{ user_id: agent }])],
+    /^群已满（1\/1）。移除成员后再添加。$/,'limit_group_members')
+  await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
+  await denied('SELECT chat.create_gugu_group($1,$2,$3,$4)',[randomUUID(),'Archived',a,JSON.stringify([{ user_id: agent }])],
+    /^cannot add .+ to group .+: agent_archived$/)
+})
 it('counts people and agents against one room cap and admits an equal human replacement above a reduced cap', async () => {
   const agent=randomUUID(), other=randomUUID()
   // The retired per-room agent cap is ignored where a policy still names it.
   await policy({group_members:2,group_agents:1}, { actions: { group_members: '更高版本不限。' } })
   await sql(createAgent,[agent,a]); await sql(createAgent,[other,a])
   await sql(seat,[room,agent])
-  await denied(seat,[room,other],/^群已满（2\/2）。移除成员后再添加。更高版本不限。$/)
+  await denied(seat,[room,other],/^群已满（2\/2）。移除成员后再添加。更高版本不限。$/,'limit_group_members')
   await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
   await sql(seat,[room,other])
   await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群已满（2\/2）/)
   await policy({group_members:4,group_agents:1})
   await sql(seat,[room,b])
-  await denied('UPDATE chat.chats SET max_members=6 WHERE id=$1',[room],/上限 4/)
+  await denied('UPDATE chat.chats SET max_members=6 WHERE id=$1',[room],/上限 4/,'limit_group_max_members')
   await policy({group_members:2})
   await denied(seat,[room,c],/群里有 3 人，上限 2 人。已在群里的不受影响，暂时不能再加。/)
   await sql('SELECT chat_private.reserve_group_replacement($1,$2,$3)',[room,b,c])
@@ -248,10 +267,10 @@ it('keeps upload headroom atomic and accounts for late, repeated and over-limit 
       file_max_bytes:1000,upload_permit_seconds:300,upload_edge_seconds:400,upload_sign_seconds:900,
       upload_inflight_seconds:600,sign_window_seconds:60,sign_account_count:1000,sign_group_count:1000,
     }])
-  await denied(reserve,[randomUUID(),'upload',a,18,'large'],/文件 18 B，单个文件最大 17 B/)
+  await denied(reserve,[randomUUID(),'upload',a,18,'large'],/文件 18 B，单个文件最大 17 B/,'file_transfer_too_large')
   const id=randomUUID()
   for (let i=0;i<2;i++) await sql(reserve,[id,'upload',a,17,'held'])
-  await denied(reserve,[randomUUID(),'upload',b,3,'second'],/文件存储已用 17 B，上限 19 B/)
+  await denied(reserve,[randomUUID(),'upload',b,3,'second'],/文件存储已用 17 B，上限 19 B/,'file_transfer_account_storage_full')
   expect(await meter('storage_bytes')).toMatchObject({used:0,reserved:17,warning:true})
   const download=randomUUID()
   await sql(reserve,[download,'download',b,11,'download'])
