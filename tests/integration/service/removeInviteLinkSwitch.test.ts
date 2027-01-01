@@ -56,8 +56,17 @@ it('turns a closed link into invite only, and leaves every other group as it was
   const owner = await person(), stranger = await person()
   const closed = [await group(owner, 'open', false), await group(owner, 'approval', false), await group(owner, 'invite_only', false)]
   const open = await group(owner, 'open', true), approval = await group(owner, 'approval', true), invited = await group(owner, 'invite_only', true)
+  await db.query('SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED')
+  const heads = async () => (await db.query(`SELECT chat_id, settings_v FROM chat.chat_event_heads
+    WHERE chat_id=ANY($1) ORDER BY chat_id`, [closed])).rows
+  const before = await heads()
+  expect(before).toHaveLength(closed.length)
 
   await install()
+  // No room change is announced: one announcement a group does not fit in a release when many groups change.
+  expect(await heads()).toEqual(before)
+  expect((await db.query(`SELECT tgname FROM pg_trigger WHERE tgrelid='chat.chats'::regclass AND NOT tgisinternal
+    AND tgenabled<>'O'`)).rows).toEqual([])
 
   for (const chat of closed) expect(await row(chat)).toMatchObject({ join_mode: 'invite_only', link: false })
   expect(await row(open)).toMatchObject({ join_mode: 'open', link: true })

@@ -36,7 +36,21 @@ it('releases only groups still at the old default, and gives it back only to tho
   await db.query('UPDATE chat_private.group_origins SET custom_max=true, account_id=NULL WHERE chat_id=ANY($1)', [[untouched, changed, chosen]])
   await db.query('UPDATE chat_private.group_origins SET custom_max=true, account_id=$2 WHERE chat_id=$1', [later, randomUUID()])
 
+  await db.query('SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED')
+  // Where a room change is numbered; these rooms have nobody in them, so nothing has made their row yet.
+  await db.query('INSERT INTO chat.chat_event_heads(chat_id,next_ev) SELECT unnest($1::text[]),1 ON CONFLICT DO NOTHING',
+    [[untouched, changed, chosen, later]])
+  const heads = async () => (await db.query(`SELECT chat_id, settings_v FROM chat.chat_event_heads
+    WHERE chat_id=ANY($1) ORDER BY chat_id`, [[untouched, changed, chosen, later]])).rows
+  const before = await heads()
+  expect(before).toHaveLength(4)
+
   await install()
+  // The release announces no room change: one announcement a group, each holding its conversation's lock to the end,
+  // does not fit in a release on a database with many groups.
+  expect(await heads()).toEqual(before)
+  expect((await db.query(`SELECT tgname FROM pg_trigger WHERE tgrelid='chat.chats'::regclass AND NOT tgisinternal
+    AND tgenabled<>'O'`)).rows).toEqual([])
   expect(await state(untouched)).toEqual({ max_members: 2147483647, custom_max: false })
   expect(await state(changed)).toEqual({ max_members: 2147483647, custom_max: false })
   expect(await state(chosen)).toEqual({ max_members: 50, custom_max: true })
