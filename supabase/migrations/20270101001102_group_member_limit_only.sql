@@ -292,11 +292,20 @@ REVOKE ALL ON chat_private.released_member_limits FROM PUBLIC,anon,authenticated
 INSERT INTO chat_private.released_member_limits
   SELECT c.id FROM chat.chats c JOIN chat_private.group_origins o ON o.chat_id=c.id
    WHERE c.kind='group' AND o.account_id IS NULL AND o.custom_max AND c.max_members=100;
--- The origin trigger would record the change as the owner's own cap, and refuse it under a capped plan.
+-- One statement over every old group, so its row triggers are off for it. The origin trigger would record the change as the
+-- owner's own cap, and refuse it under a capped plan. The other four tell members the room changed, one group at a time
+-- and holding every conversation lock to the end, which takes longer than a release may on a database with many groups.
+-- Nothing is lost by not telling: a client reads a group's cap again when it next reads the group.
 ALTER TABLE chat.chats DISABLE TRIGGER chats_resource_origin;
-SET CONSTRAINTS chat.chats_room_changed IMMEDIATE;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_room_changed;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_room_changed_noted;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_meta_broadcast_trg;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_publish_account_revision;
 UPDATE chat.chats c SET max_members=2147483647 FROM chat_private.released_member_limits r WHERE r.chat_id=c.id;
-SET CONSTRAINTS chat.chats_room_changed DEFERRED;
 UPDATE chat_private.group_origins o SET custom_max=false FROM chat_private.released_member_limits r WHERE r.chat_id=o.chat_id;
 ALTER TABLE chat.chats ENABLE TRIGGER chats_resource_origin;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_room_changed;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_room_changed_noted;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_meta_broadcast_trg;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_publish_account_revision;
 NOTIFY pgrst,'reload schema';

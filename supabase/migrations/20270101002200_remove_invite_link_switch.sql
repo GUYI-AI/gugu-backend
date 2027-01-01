@@ -7,13 +7,21 @@
 -- Rollback: ops/rollback-remove-invite-link-switch.sql.
 SET LOCAL lock_timeout='5s';
 
-UPDATE chat.chats SET join_mode='invite_only'
- WHERE kind='group' AND invite_link_enabled IS NOT TRUE AND join_mode<>'invite_only';
--- The room-changed events of that update run now: a table with pending trigger events cannot be altered.
+-- An earlier statement of this transaction may have left events pending, and such a table cannot be altered.
 SET CONSTRAINTS ALL IMMEDIATE;
-
+-- One statement over every group with its link off, so nothing tells members about it: the triggers that would work one
+-- group at a time and hold every conversation lock to the end, which takes longer than a release may when there are many
+-- such groups. Nothing is lost: a client reads the joining mode again when it next reads the group, and the server
+-- decides who may join. The two room-changed triggers name the column and are made again below; the other two are off.
 DROP TRIGGER chats_room_changed ON chat.chats;
 DROP TRIGGER chats_room_changed_noted ON chat.chats;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_meta_broadcast_trg;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_publish_account_revision;
+UPDATE chat.chats SET join_mode='invite_only'
+ WHERE kind='group' AND invite_link_enabled IS NOT TRUE AND join_mode<>'invite_only';
+ALTER TABLE chat.chats ENABLE TRIGGER chats_meta_broadcast_trg;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_publish_account_revision;
+
 ALTER TABLE chat.chats DROP COLUMN invite_link_enabled;
 ALTER TABLE chat.chats ADD COLUMN invite_link_enabled boolean NOT NULL
     GENERATED ALWAYS AS (join_mode <> 'invite_only') STORED;

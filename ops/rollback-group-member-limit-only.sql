@@ -279,15 +279,22 @@ BEGIN
 END $$;
 GRANT EXECUTE ON FUNCTION chat.resource_usage(text,boolean,text,text[]) TO authenticated;
 
--- Give back the old default to the released groups nobody has set a number for since.
+-- Give back the old default to the released groups nobody has set a number for since. As in the release, one statement
+-- over every such group with its row triggers off, so that it does not tell every member of each group it changes.
 ALTER TABLE chat.chats DISABLE TRIGGER chats_resource_origin;
-SET CONSTRAINTS chat.chats_room_changed IMMEDIATE;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_room_changed;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_room_changed_noted;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_meta_broadcast_trg;
+ALTER TABLE chat.chats DISABLE TRIGGER chats_publish_account_revision;
 WITH back AS (
   UPDATE chat.chats c SET max_members=100 FROM chat_private.released_member_limits r, chat_private.group_origins o
    WHERE r.chat_id=c.id AND o.chat_id=c.id AND c.max_members=2147483647 AND NOT o.custom_max RETURNING c.id)
 UPDATE chat_private.group_origins o SET custom_max=true FROM back WHERE back.id=o.chat_id;
-SET CONSTRAINTS chat.chats_room_changed DEFERRED;
 ALTER TABLE chat.chats ENABLE TRIGGER chats_resource_origin;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_room_changed;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_room_changed_noted;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_meta_broadcast_trg;
+ALTER TABLE chat.chats ENABLE TRIGGER chats_publish_account_revision;
 DROP TABLE chat_private.released_member_limits;
 UPDATE chat_private.group_origins o SET account_id=chat_private.group_payer(c.creator_user_id)
   FROM chat.chats c, gugu_install.releases r
