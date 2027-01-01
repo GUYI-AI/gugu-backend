@@ -185,7 +185,7 @@ const functionsEnvironment = {
   GUGU_PUBLIC_SUPABASE_URL: '${SUPABASE_PUBLIC_URL}',
   // What server-info tells a client that has only the address: this installation's website and relay, when the operator set them.
   GUGU_SITE_ORIGIN: '${GUGU_SITE_ORIGIN:-}',
-  GUGU_RELAY_URL: '${GUGU_RELAY_URL:-}',
+  GUGU_PUBLIC_RELAY_URL: '${GUGU_PUBLIC_RELAY_URL:-}',
   GUGU_SERVER_DOWNLOAD_BASE: '${GUGU_SERVER_DOWNLOAD_BASE:-}',
   // The proxies that append to X-Forwarded-For before a function runs: the gateway, plus the HTTPS proxy of a public address.
   GUGU_EDGE_PROXY_HOPS: `\${GUGU_EDGE_PROXY_HOPS:-${settings.SUPABASE_PUBLIC_URL?.startsWith('https:') ? 2 : 1}}`,
