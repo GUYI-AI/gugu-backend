@@ -64,6 +64,35 @@ RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
   END
 $$;
 
+CREATE OR REPLACE FUNCTION chat_private.track_group_capacity() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE a text; p jsonb; cap integer; custom boolean;
+BEGIN
+  IF NEW.kind<>'group' OR (TG_OP='UPDATE' AND NEW.status='archived') THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' THEN
+    SELECT coalesce(u.owner_user_id,u.id) INTO a FROM identity.users u WHERE u.id=NEW.creator_user_id;
+    custom:=NEW.max_members<>2147483647;
+    INSERT INTO chat_private.group_origins VALUES (NEW.id,a,custom);
+  ELSE
+    SELECT account_id,custom_max INTO a,custom FROM chat_private.group_origins WHERE chat_id=NEW.id;
+    IF NEW.max_members IS DISTINCT FROM OLD.max_members THEN
+      custom:=true;
+      UPDATE chat_private.group_origins SET custom_max=true WHERE chat_id=NEW.id;
+    END IF;
+  END IF;
+  IF coalesce(a,NEW.creator_user_id) IS NULL THEN RETURN NEW; END IF;
+  p:=chat_private.resources(coalesce(a,NEW.creator_user_id));
+  IF a IS NOT NULL AND NEW.status<>'archived' AND (TG_OP='INSERT' OR OLD.status='archived')
+     AND p->'limits'->>'groups_per_user' IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('resource:groups:'||a,0));
+    PERFORM chat_private.check_resource(p,'groups_per_user',chat_private.account_count('groups_per_user',a,p)-1);
+  END IF;
+  cap:=(p->'limits'->>'group_members')::integer;
+  IF custom AND NEW.max_members>cap AND (TG_OP='INSERT' OR NEW.max_members IS DISTINCT FROM OLD.max_members) THEN
+    RAISE EXCEPTION '群人数设置为 %，上限 %。请调低人数。',NEW.max_members,cap USING HINT='resource_limit';
+  END IF;
+  RETURN NEW;
+END $$;
 CREATE OR REPLACE FUNCTION chat_private.group_policy(g chat.chats) RETURNS jsonb
 LANGUAGE plpgsql STABLE SET search_path='' AS $$
 DECLARE origin chat_private.group_origins; p jsonb; cap integer;
@@ -245,6 +274,7 @@ UPDATE chat_private.group_origins o SET custom_max=true FROM back WHERE back.id=
 SET CONSTRAINTS chat.chats_room_changed DEFERRED;
 ALTER TABLE chat.chats ENABLE TRIGGER chats_resource_origin;
 DROP TABLE chat_private.released_member_limits;
+DROP FUNCTION chat_private.group_payer(text,text);
 
 DELETE FROM gugu_install.releases WHERE version = '20270101001102_group_member_limit_only';
 NOTIFY pgrst,'reload schema';

@@ -56,6 +56,46 @@ RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
   END
 $$;
 
+-- Whose plan a group is measured by: the account recorded when it was made. A group older than the limits has none;
+-- its creator answers for it, and a digital employee's groups are its owner's, as for a group made since. Recorded
+-- accounts are also what groups_per_user counts, so older groups are not given one.
+CREATE FUNCTION chat_private.group_payer(p_room text,p_creator text) RETURNS text
+LANGUAGE sql STABLE SET search_path='' AS $$
+  SELECT coalesce((SELECT o.account_id FROM chat_private.group_origins o WHERE o.chat_id=p_room),
+    (SELECT coalesce(u.owner_user_id,u.id) FROM identity.users u WHERE u.id=p_creator),p_creator)
+$$;
+REVOKE ALL ON FUNCTION chat_private.group_payer(text,text) FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE OR REPLACE FUNCTION chat_private.track_group_capacity() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE a text; payer text; p jsonb; cap integer; custom boolean;
+BEGIN
+  IF NEW.kind<>'group' OR (TG_OP='UPDATE' AND NEW.status='archived') THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' THEN
+    a:=chat_private.group_payer(NEW.id,NEW.creator_user_id);
+    custom:=NEW.max_members<>2147483647;
+    INSERT INTO chat_private.group_origins VALUES (NEW.id,a,custom);
+  ELSE
+    SELECT account_id,custom_max INTO a,custom FROM chat_private.group_origins WHERE chat_id=NEW.id;
+    IF NEW.max_members IS DISTINCT FROM OLD.max_members THEN
+      custom:=true;
+      UPDATE chat_private.group_origins SET custom_max=true WHERE chat_id=NEW.id;
+    END IF;
+  END IF;
+  payer:=chat_private.group_payer(NEW.id,NEW.creator_user_id);
+  IF payer IS NULL THEN RETURN NEW; END IF;
+  p:=chat_private.resources(payer);
+  IF a IS NOT NULL AND NEW.status<>'archived' AND (TG_OP='INSERT' OR OLD.status='archived')
+     AND p->'limits'->>'groups_per_user' IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('resource:groups:'||a,0));
+    PERFORM chat_private.check_resource(p,'groups_per_user',chat_private.account_count('groups_per_user',a,p)-1);
+  END IF;
+  cap:=(p->'limits'->>'group_members')::integer;
+  IF custom AND NEW.max_members>cap AND (TG_OP='INSERT' OR NEW.max_members IS DISTINCT FROM OLD.max_members) THEN
+    RAISE EXCEPTION '群人数设置为 %，上限 %。请调低人数。',NEW.max_members,cap USING HINT='resource_limit';
+  END IF;
+  RETURN NEW;
+END $$;
 CREATE OR REPLACE FUNCTION chat_private.group_policy(g chat.chats) RETURNS jsonb
 LANGUAGE plpgsql STABLE SET search_path='' AS $$
 DECLARE origin chat_private.group_origins; p jsonb; cap integer; payer text;
@@ -64,10 +104,7 @@ BEGIN
     SELECT c.* INTO g FROM chat.chats c WHERE c.id=g.source_chat_id;
   END IF;
   SELECT * INTO origin FROM chat_private.group_origins WHERE chat_id=g.id;
-  -- A room older than the limits has no recorded account. Its creator answers for it, and a digital employee's rooms are
-  -- its owner's, as for a room made since.
-  payer:=coalesce(origin.account_id,
-    (SELECT coalesce(u.owner_user_id,u.id) FROM identity.users u WHERE u.id=g.creator_user_id),g.creator_user_id);
+  payer:=chat_private.group_payer(g.id,g.creator_user_id);
   IF payer IS NULL THEN
     RETURN jsonb_build_object('limits',jsonb_build_object('group_members',g.max_members));
   END IF;

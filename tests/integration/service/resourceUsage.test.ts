@@ -197,6 +197,7 @@ it('asks the owner’s plan for an older room that a digital employee made', asy
       CASE WHEN p_account='${a}' THEN '{}'::jsonb ELSE '{"group_members":1}'::jsonb END)$$`)
   await sql(seat,[older,b])
   await sql(seat,[older,c])
+  await sql('UPDATE chat.chats SET max_members=500 WHERE id=$1',[older])
 })
 it('deduplicates physical machines across accounts and discloses no other member endpoints', async () => {
   await policy({devices:2,tunnels:1},{accounts:[a,b],pool:room,shared:true})
