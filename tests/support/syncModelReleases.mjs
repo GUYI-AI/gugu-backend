@@ -95,6 +95,7 @@ later.push(
   '20261231160000_managed_runtime', '20261231160100_managed_work',
   '20261231160400_managed_groups', '20261231160500_managed_group_files',
   '20270101001100_drop_channel_connections',
+  '20270101001101_friend_limit_other_side',
 )
 
 export function rollbackFile(name) {
