@@ -23,16 +23,25 @@ afterAll(async () => { await db?.end() })
 beforeEach(async () => { await db.query('BEGIN') })
 afterEach(async () => { await db.query('ROLLBACK') })
 
+// The entries a signed-in client calls: redefining a function loses that grant unless it is given back.
+const CALLED = ['chat.add_group_agent_v2(text,text,text,text,boolean,text,boolean)', 'chat.create_gugu_group(text,text,text,jsonb,text,text)',
+  'chat.decide_group_join(text,boolean,text)', 'chat.request_group_invitation_as_v2(text,text,text,text,boolean)']
+const closed = async () => (await db.query(
+  "SELECT f FROM unnest($1::text[]) AS t(f) WHERE NOT has_function_privilege('authenticated',f::regprocedure,'execute')", [CALLED])).rows
+
 const definitions = async () => (await db.query(
   'SELECT pg_get_functiondef(f::regprocedure) AS def FROM unnest($1::text[]) WITH ORDINALITY AS t(f,n) ORDER BY n', [FUNCTIONS]))
   .rows.map(row => row.def as string)
 
 it('takes every code back, and the migration applies again on what it leaves', async () => {
+  expect(await closed()).toEqual([])
   const coded = await definitions()
   await rewindLaterReleases(db, { through: 'rollback-limit-refusal-codes.sql' })
   const before = await definitions()
   expect(before.join('\n')).not.toMatch(/limit_(?:peer_friends|group_)|'limit_'/)
+  expect(await closed()).toEqual([])
   expect((await db.query("SELECT to_regprocedure('chat_private.refuse_group_add(text,text,text,text)') AS f")).rows).toEqual([{ f: null }])
   await db.query(readFileSync(new URL('../../../supabase/migrations/20270101003700_limit_refusal_codes.sql', import.meta.url), 'utf8'))
   expect(await definitions()).toEqual(coded)
+  expect(await closed()).toEqual([])
 })

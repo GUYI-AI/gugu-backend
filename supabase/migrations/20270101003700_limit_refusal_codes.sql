@@ -9,9 +9,14 @@ SET LOCAL lock_timeout='5s';
 
 CREATE OR REPLACE FUNCTION pg_temp.limit_patch(f regprocedure,old text,new text) RETURNS void LANGUAGE plpgsql AS $patch$
 DECLARE def text := pg_get_functiondef(f);
+  granted boolean := has_function_privilege('authenticated',f,'execute');
 BEGIN
   IF (length(def)-length(replace(def,old,'')))/length(old)<>1 THEN RAISE EXCEPTION 'Unexpected % definition',f; END IF;
   EXECUTE replace(def,old,new);
+  -- The installation revokes authenticated EXECUTE on every CREATE OR REPLACE.
+  IF granted AND NOT has_function_privilege('authenticated',f,'execute') THEN
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated',f);
+  END IF;
 END $patch$;
 
 SELECT pg_temp.limit_patch('chat_private.check_resource(jsonb,text,bigint,bigint)',
