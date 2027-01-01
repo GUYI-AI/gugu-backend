@@ -31,6 +31,7 @@ import { handleDocumentImport, WORKSPACE_TEXT_MAX_BYTES, workspaceTextKind } fro
 import { documentTextResponse, workerDocumentLeaseKey, readDocumentLease } from '../_shared/legacy-document-lease.ts'
 import { documentNowVia, documentsAsInstalled as documentsOf, filesServiceUrl, legacyDocumentLinkVia } from '../_shared/document-service.ts'
 import { publishableKey, secretKey } from '../_shared/project-keys.ts'
+import { serve } from '../_shared/serve.ts'
 
 const env = (key: string): string => Deno.env.get(key)?.trim() ?? ''
 
@@ -304,7 +305,7 @@ async function handleRequest(request: Request, route: string, timing: RequestTim
   }
 }
 
-Deno.serve(async (request) => {
+serve('default', async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: CORS })
   // The handler clock starts after Edge worker initialization and import loading.
   const startedAt = performance.now()

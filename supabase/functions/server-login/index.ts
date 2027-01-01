@@ -42,6 +42,7 @@ import {
   type MachineInfo,
   type MachineLimitRefusal,
 } from './page.ts'
+import { serve } from '../_shared/serve.ts'
 
 const POLL_INTERVAL_SECONDS = 5
 const USER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // 去掉 0/O/1/I,念得出、抄得对
@@ -471,7 +472,7 @@ async function handlePage(req: Request, copy: PageCopy): Promise<Response> {
 const loginActions = { start: handleStart, poll: handlePoll, grant: handleGrant, view: handleAppView, decide: handleAppDecide }
 const loginRoutes = Object.keys(loginActions) as Array<keyof typeof loginActions>
 
-Deno.serve(async (req) => {
+serve('default', async (req) => {
   const path = new URL(req.url).pathname.replace(/\/+$/, '')
   const appRoute = path.endsWith('/server-login/view') || path.endsWith('/server-login/decide')
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
