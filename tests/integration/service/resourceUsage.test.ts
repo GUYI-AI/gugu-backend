@@ -52,17 +52,34 @@ it('counts additional pool storage only in shared storage and checks the same va
   await sql("SELECT chat_private.check_file_growth($1,'upload',2)",[a])
 })
 
-it('keeps authorship through transfer and does not charge group joins', async () => {
+it('counts a group for whoever owns it now, and a transfer over the limit goes through', async () => {
   await policy({ groups_per_user: 1, group_members: 4 })
+  await sql(createRoom,[randomUUID(),b])
   await sql(seat,[room,b])
   await sql('SELECT chat.transfer_group_owner_as($1,$2,$3)',[room,b,a])
-  expect(await meter('groups_per_user')).toMatchObject({ used: 1, limit: 1 })
-  await denied(createRoom,[randomUUID(),a],/自己建的群已到上限（1\/1）/)
   await as(b)
-  expect(await meter('groups_per_user')).toMatchObject({ used: 0 })
-  await sql(createRoom,[randomUUID(),b])
+  expect(await meter('groups_per_user')).toMatchObject({ used: 2, limit: 1 })
+  await denied(createRoom,[randomUUID(),b],/我是群主的群/)
   await as(c)
   await denied('SELECT chat.resource_usage($1)',[room],/无法查看/)
+  // Over the limit, the groups already there go on working.
+  await sql(seat,[room,c])
+  await as(a)
+  expect(await meter('groups_per_user')).toMatchObject({ used: 0 })
+  await sql(createRoom,[randomUUID(),a])
+  // A restored group is checked against whoever owns it then.
+  await sql("UPDATE chat.chats SET status='archived' WHERE id=$1",[room])
+  await denied("UPDATE chat.chats SET status='active' WHERE id=$1",[room],/我是群主的群已到上限（1\/1）/)
+})
+it('counts a digital employee’s groups as its owner’s and records no maker', async () => {
+  await policy({ groups_per_user: 2 })
+  const agent=randomUUID(), made=randomUUID()
+  await sql(createAgent,[agent,a])
+  await sql(createRoom,[made,agent])
+  expect(await meter('groups_per_user')).toMatchObject({ used: 2, limit: 2 })
+  await denied(createRoom,[randomUUID(),a],/我是群主的群已到上限（2\/2）/)
+  expect((await sql('SELECT DISTINCT account_id FROM chat_private.group_origins WHERE chat_id=ANY($1)',[[room,made]])).rows)
+    .toEqual([{ account_id: null }])
 })
 it('counts only active agents across a pool, rechecks restoration and de-duplicates warnings across members', async () => {
   const agent = randomUUID(), other = randomUUID()
@@ -158,15 +175,17 @@ it('distinguishes the effective local cap from the plan and explains who can rai
   expect(await read()).toMatchObject({ can_manage: false, upgrade: null,
     items: [{ message: '群已满（2/2）。请联系群管理员。' }] })
 })
-it('uses one room for the parent and agent bounds and admits an equal human replacement above a reduced cap', async () => {
+it('counts people and agents against one room cap and admits an equal human replacement above a reduced cap', async () => {
   const agent=randomUUID(), other=randomUUID()
-  await policy({group_members:4,group_agents:1})
+  // The retired per-room agent cap is ignored where a policy still names it.
+  await policy({group_members:2,group_agents:1}, { actions: { group_members: '更高版本不限。' } })
   await sql(createAgent,[agent,a]); await sql(createAgent,[other,a])
   await sql(seat,[room,agent])
-  await denied(seat,[room,other],/群内数字员工已到上限（1\/1）/)
+  await denied(seat,[room,other],/^群已满（2\/2）。移除成员后再添加。更高版本不限。$/)
   await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
   await sql(seat,[room,other])
-  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群内数字员工已到上限/)
+  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群已满（2\/2）/)
+  await policy({group_members:4,group_agents:1})
   await sql(seat,[room,b])
   await denied('UPDATE chat.chats SET max_members=6 WHERE id=$1',[room],/上限 4/)
   await policy({group_members:2})
@@ -175,6 +194,39 @@ it('uses one room for the parent and agent bounds and admits an equal human repl
   await sql('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2',[room,b])
   await sql(seat,[room,c])
   expect(await meter('group_members',room)).toMatchObject({used:3,limit:2})
+})
+it('keeps a room’s own cap under a plan with none, and still gives a retained member its seat back', async () => {
+  const agent=randomUUID()
+  await sql('UPDATE chat.chats SET max_members=2 WHERE id=$1',[room])
+  await sql(createAgent,[agent,a])
+  await sql(seat,[room,agent])
+  await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
+  await sql(seat,[room,b])
+  await denied(seat,[room,c],/群已满（2\/2）/)
+  await sql('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent])
+})
+it('asks the owner’s plan for a room that a digital employee made', async () => {
+  const agent=randomUUID(), older=randomUUID()
+  await sql(createAgent,[agent,a])
+  await sql(createRoom,[older,agent])
+  await sql(`CREATE OR REPLACE FUNCTION hooks.resource_policy(p_account text) RETURNS jsonb LANGUAGE sql STABLE SET search_path=''
+    AS $$SELECT jsonb_build_object('deployment','test','limits',
+      CASE WHEN p_account='${a}' THEN '{}'::jsonb ELSE '{"group_members":1}'::jsonb END)$$`)
+  await sql(seat,[older,b])
+  await sql(seat,[older,c])
+  await sql('UPDATE chat.chats SET max_members=500 WHERE id=$1',[older])
+})
+it('measures a handed-over group by the plan of its owner now', async () => {
+  await sql(`CREATE OR REPLACE FUNCTION hooks.resource_policy(p_account text) RETURNS jsonb LANGUAGE sql STABLE SET search_path=''
+    AS $$SELECT jsonb_build_object('deployment','test','limits',
+      CASE WHEN p_account='${a}' THEN '{"group_members":2}' ELSE '{}' END::jsonb)$$`)
+  await sql(seat,[room,b])
+  await denied(seat,[room,c],/群已满（2\/2）/)
+  await sql('SELECT chat.transfer_group_owner_as($1,$2,$3)',[room,b,a])
+  await sql(seat,[room,c])
+  await as(b)
+  await sql('SELECT chat.transfer_group_owner_as($1,$2,$3)',[room,a,b])
+  await denied('UPDATE chat.chats SET max_members=4 WHERE id=$1',[room],/上限 2/)
 })
 it('deduplicates physical machines across accounts and discloses no other member endpoints', async () => {
   await policy({devices:2,tunnels:1},{accounts:[a,b],pool:room,shared:true})
