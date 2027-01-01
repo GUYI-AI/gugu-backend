@@ -15,7 +15,7 @@ export const extension = {
     volumes: () => ['gugu-sample-shared:/shared'], environment: {} }],
   secrets: ['GUGU_SAMPLE_KEY'],
   environment: () => ({ SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
-  authEnvironment: () => ({ GOTRUE_SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
+  authEnvironment: () => ({ GOTRUE_SAMPLE_GREETING: '${SAMPLE_GREETING}', GOTRUE_RATE_LIMIT_EMAIL_SENT: '321' }),
   check({ settings }) {
     if (!settings.SAMPLE_GREETING) throw Error('Set SAMPLE_GREETING in the stack .env')
   },
