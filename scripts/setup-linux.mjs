@@ -260,7 +260,10 @@ ${files.service}
       # Not a schema, on purpose. The list is in the database (exposeSchemas in scripts/setup-common.mjs), and whatever
       # cannot read it there finds no such schema, answers 503 and tries again. Do not put the list here.
       PGRST_DB_SCHEMAS: ${schemaPlaceholder}
-  realtime:
+${studio ? `      # The connection pool's numbers, for the other services of this stack. It listens on the container's own name, so the
+      # image's readiness check still finds it; nothing publishes the port.
+      PGRST_ADMIN_SERVER_HOST: rest
+` : ''}  realtime:
     container_name: !reset null
     healthcheck: *patient
     # One open file per connected client.
