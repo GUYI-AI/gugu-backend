@@ -18,7 +18,8 @@ beforeEach(async () => { await db.query('BEGIN') })
 afterEach(async () => { await db.query('ROLLBACK') })
 
 const state = async () => (await db.query(`SELECT
-  md5(pg_get_functiondef('chat_private.bot_api_get_updates(text,text,jsonb)'::regprocedure)) AS body,
+  (SELECT md5(pg_get_functiondef(oid)) FROM pg_proc
+    WHERE proname='bot_api_get_updates' AND pronamespace='chat_private'::regnamespace) AS body,
   (SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('message_agent_wakes_signal_bot','bot_tokens_signal_bot')) AS triggers,
   (SELECT count(*)::int FROM pg_proc WHERE proname IN ('bot_api_signal','signal_bot_wake','signal_bot_token')) AS functions,
   (SELECT array_agg(attname::text ORDER BY attnum) FROM pg_attribute WHERE attrelid='chat.bot_polls'::regclass AND attnum>0 AND NOT attisdropped) AS columns,

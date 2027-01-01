@@ -209,6 +209,8 @@ The proxy must add the visitor's address to `X-Forwarded-For`, as the line above
 
 In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Some providers want an authorization code or app password in `SMTP_PASS` instead of the mailbox password. Setup allows 200 sign-in mails an hour. To follow your provider's limit, set `GOTRUE_RATE_LIMIT_EMAIL_SENT` in `.env` and rerun setup.
 
+If this server has its own website or remote-tunnel relay, set `GUGU_SITE_ORIGIN` (an https origin), `GUGU_PUBLIC_RELAY_URL` and `GUGU_SERVER_DOWNLOAD_BASE` (where server packages built for this backend are published) in the same `.env` and rerun setup. A client connected by address then gets them from `server-info`; unset, it has neither. **Setting `GUGU_PUBLIC_RELAY_URL` makes the value public:** `server-info` needs no sign-in, so anyone who can reach the server reads it, including the relay token in the URL. The `GUGU_RELAY_URL` used to build clients is never sent.
+
 The sign-in mail is in English and Chinese. To change its subject, set `GOTRUE_MAILER_SUBJECTS_CONFIRMATION` (a new address) and `GOTRUE_MAILER_SUBJECTS_MAGIC_LINK` (a returning one) in `.env` and rerun setup. To change its body, edit `volumes/gugu-mail/otp.html` and keep the six-digit code `{{ .Token }}`.
 
 Rerun the installation command and rebuild the client with the updated public configuration. Only the public URL and public anonymous key are needed for API access. Keep server credentials on the host. The website, relay and server package site are separate optional client settings.
@@ -312,6 +314,8 @@ Do not set up a new, empty server at an address that clients have already used: 
 
 With an extension, setup stops the API, the functions and the document service while it installs, and on a server that has accounts it first asks for a backup made in the last 24 hours. If the installation fails, the server stays down and setup says so. Correct the error and run the same command again.
 
+An extension may run programs of its own beside the services, each reachable from this machine only. Setup starts them, replaces their files on an upgrade, and generates the keys they need once, in the stack `.env`.
+
 An extension may start a server with sign-up closed. Setup writes `DISABLE_SIGNUP=true` in the stack `.env` only when it first installs the extension. Later runs, upgrades included, keep that line: if you changed it to `false` by hand, sign-up stays open, where earlier versions of setup closed it again. To close it, set `DISABLE_SIGNUP=true` and run the setup command again.
 
 [`scripts/setup-extension.mjs`](../scripts/setup-extension.mjs) describes what an extension provides.
@@ -371,6 +375,25 @@ Add `--extension ../extension` to each setup command if the server has one. The 
 ## Upgrade and verify
 
 A shorter walk-through: [backup and upgrade](https://gugu.nextmind.space/help/en/developers/deploy-upgrade/).
+
+### Upgrading from a version before 2027-01-01
+
+Read this before you upgrade.
+
+**Two tables are dropped with their rows:** `chat.channel_connections` (the built-in WeChat connections, including their sealed tokens) and `chat.catch_up_summaries`. The backup below holds them. To keep the rows in a separate file as well, export them while the old version is running, and store the file privately outside the stack. Run this in the stack directory:
+
+```sh
+(umask 077; docker compose exec -T db pg_dump -U supabase_admin --data-only -t chat.channel_connections -t chat.catch_up_summaries postgres > ../gugu-dropped-tables.sql)
+```
+
+**Behind more than one proxy, set `GUGU_EDGE_PROXY_HOPS`.** The sign-in page for `gugu-server login` now limits requests by the visitor's address. Setup counts one proxy in front of the gateway when the public URL is HTTPS. With more, for example a CDN or load balancer in front of that proxy, set `GUGU_EDGE_PROXY_HOPS` in `.env` to the number of addresses added on the way, the gateway's included, before you rerun setup.
+
+**Two things behave differently afterwards:**
+
+- A group created before group limits existed that still has a limit of 100 members no longer has a limit of its own. This includes a group whose owner chose 100. The owner can set it again.
+- A group with its invite link switched off becomes invite-only. The same people can get in as before, and members are not notified.
+
+### Steps
 
 Schedule downtime and take a [backup](#back-up) first. Then update the source in the backend checkout, run `pnpm install --frozen-lockfile` and repeat the same installation command against the original stack directory. The command first compares the migration ledger with the source. If the source cannot upgrade this server, it says why and ends, and the server keeps running: use a version made for this server or a newer one. Otherwise it applies missing releases and refreshes the deployed Edge Functions. Setup manages the Gugu function directories and `_shared`, plus the Compose override. Keep local configuration in `.env`. The OTP template is created under `volumes/gugu-mail/otp.html` if absent. Preserve the six-digit code when editing it.
 

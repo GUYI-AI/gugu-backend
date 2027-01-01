@@ -9,8 +9,13 @@ export const extension = {
   schemas: ['sample_api'],
   functions: { directory: here('functions'), names: ['sample-extension'] },
   pages: { directory: here('pages'), routes: { '/sample/page': 'page.html' } },
+  services: [{ name: 'gugu-sample', directory: here('service'), entry: 'server.mjs', port: 8798, portSetting: 'GUGU_SAMPLE_PORT',
+    environment: { SAMPLE_KEY: '${GUGU_SAMPLE_KEY}', SAMPLE_SERVICE_BREAK: '${SAMPLE_SERVICE_BREAK:-}' } },
+  { name: 'gugu-web', directory: here('web'), port: 8797, publish: () => ['127.0.0.1:8797:8797'],
+    volumes: () => ['gugu-sample-shared:/shared'], environment: {} }],
+  secrets: ['GUGU_SAMPLE_KEY'],
   environment: () => ({ SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
-  authEnvironment: () => ({ GOTRUE_SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
+  authEnvironment: () => ({ GOTRUE_SAMPLE_GREETING: '${SAMPLE_GREETING}', GOTRUE_RATE_LIMIT_EMAIL_SENT: '321' }),
   check({ settings }) {
     if (!settings.SAMPLE_GREETING) throw Error('Set SAMPLE_GREETING in the stack .env')
   },
@@ -33,6 +38,7 @@ export const extension = {
         GRANT USAGE ON SCHEMA sample_api TO anon; GRANT SELECT ON sample_api.runs TO anon`)
     }
     if (settings.SAMPLE_BREAK) throw Error('The sample extension was told to fail')
-    await db.query('INSERT INTO sample_api.runs SELECT count(*) + 1 FROM sample_api.runs')
+    // A run counts once its services came up too.
+    if (!settings.SAMPLE_SERVICE_BREAK) await db.query('INSERT INTO sample_api.runs SELECT count(*) + 1 FROM sample_api.runs')
   },
 }

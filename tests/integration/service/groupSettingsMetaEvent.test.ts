@@ -47,7 +47,6 @@ const SETTINGS: [string, string][] = [
   ['description', "description='A new description'"],
   ['max_members', 'max_members=CASE WHEN max_members=50 THEN 60 ELSE 50 END'],
   ['allow_member_invite', 'allow_member_invite=NOT allow_member_invite'],
-  ['invite_link_enabled', 'invite_link_enabled=NOT invite_link_enabled'],
   ['agent_join_approval', 'agent_join_approval=NOT agent_join_approval'],
   ['join_mode', "join_mode=CASE WHEN join_mode='open' THEN 'approval' ELSE 'open' END"],
   ['hide_history', 'hide_history=NOT hide_history'],

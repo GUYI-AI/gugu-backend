@@ -76,6 +76,7 @@ END;
 $$;
 REVOKE ALL ON FUNCTION identity.agent_expert_skills_as(text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION identity.agent_expert_skills_as(text) TO authenticated;
+SELECT identity.rate_limit('identity.agent_expert_skills_as', 'default');
 
 DROP FUNCTION identity.expert_skills_as(text,text);
 CREATE FUNCTION identity.expert_skills_as(p_as_user_id text, p_expert_id text) RETURNS TABLE(name text, description text, body text, source jsonb)
@@ -88,6 +89,7 @@ CREATE FUNCTION identity.expert_skills_as(p_as_user_id text, p_expert_id text) R
 $$;
 REVOKE ALL ON FUNCTION identity.expert_skills_as(text,text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION identity.expert_skills_as(text,text) TO authenticated;
+SELECT identity.rate_limit('identity.expert_skills_as', 'default');
 
 CREATE OR REPLACE FUNCTION identity.install_market_expert(p_market_id text, p_version text, p_expert jsonb) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER

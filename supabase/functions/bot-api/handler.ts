@@ -6,6 +6,8 @@
 //                                            sendDocument also a multipart/form-data body with the file
 //   GET      …/bot-api/file/bot<token>/<file_path>   a file's bytes, file_path as getFile gave it (each segment
 //            percent-encoded, as a URL path carries it; decoded here)
+//   GET      …/bot-api/bot/hasPending?id=<bot id>   whether updates wait for that bot, true or false, with no token: for a
+//            watcher that must hold no secret (an agent platform's hook). Nothing is read or confirmed.
 //
 // The envelope, method names and parameters are Telegram's (https://core.telegram.org/bots/api#making-requests):
 // {"ok":true,"result":…} or {"ok":false,"error_code":n,"description":"…"[,"parameters":{"retry_after":s}]}, with the
@@ -748,8 +750,11 @@ async function downloadFile(rest: string[], token: string, call: Call, files: Bo
   return answer instanceof Response ? answer : reply(answer)
 }
 
+/** Whether updates wait for the bot with this public id (chat.bot_api_pending). */
+export type Pending = (botId: string) => Promise<boolean>
+
 export async function handleBotApiRequest(request: Request, call: Call, files: BotFiles, log: Log = () => {},
-  upload?: Upload, waits?: Waits): Promise<Response> {
+  upload?: Upload, waits?: Waits, pending?: Pending): Promise<Response> {
   const url = new URL(request.url)
   const parts = url.pathname.split('/').filter((part) => part !== '')
   const at = parts.lastIndexOf('bot-api')
@@ -758,6 +763,12 @@ export async function handleBotApiRequest(request: Request, call: Call, files: B
   if (fileToken) {
     if (request.method !== 'GET') return refuse(405, 'Method Not Allowed')
     return await downloadFile(rest, fileToken, call, files, log)
+  }
+  // The one method with no token, on the bare `bot` segment, which the host's nginx passes on as it is.
+  if (rest.length === 2 && rest[0] === 'bot' && rest[1].toLowerCase() === 'haspending' && !request.headers.get(TOKEN_HEADER) && pending) {
+    if (request.method !== 'GET') return refuse(405, 'Method Not Allowed')
+    const id = url.searchParams.get('id') ?? ''
+    return reply({ ok: true, result: /^[0-9]{1,15}$/.test(id) && await pending(id) })
   }
   // Method names are letters only: the internal ones ('_bot', '_file_call', '_upload', '_address', '_check', '_release')
   // are not reachable as methods.

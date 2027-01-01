@@ -235,12 +235,19 @@ async function withExtension() {
     check(answer.ok, 'Storage ' + route + ' failed: HTTP ' + answer.status)
     return answer
   }
+  let serviceKey
   const present = async runs => {
     await ready(origin + '/auth/v1/health')
     assert.equal((await typed('object/sample/kept')).headers.get('content-type'), 'image/png')
     assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "sample_extension", "collab_files"]')
     assert.deepEqual(await (await fetch(origin + '/functions/v1/sample-extension', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json(), { greeting: 'hello $5' })
     assert.match(await (await fetch(origin + '/sample/page?t=1')).text(), /Sample extension page/)
+    assert.equal(await (await fetch('http://127.0.0.1:8798/')).text(), 'Sample extension service')
+    assert.equal(await (await fetch('http://127.0.0.1:8797/')).text(), 'Sample extension container')
+    // Generated once: a repeat, an upgrade and a restore keep it.
+    const generated = parseEnv(readFileSync(envFile(), 'utf8')).GUGU_SAMPLE_KEY
+    assert.equal(generated.length, 64)
+    assert.equal(generated, serviceKey ??= generated)
     const api = createClient(origin, config().VITE_SUPABASE_ANON_KEY, { auth: { persistSession: false } })
     assert.equal((await result(api.schema('sample_api').from('runs').select('n'), 'extension schema')).length, runs)
     assert.match(sql("SELECT array_to_string(setconfig, ';') FROM pg_db_role_setting WHERE setrole='authenticator'::regrole AND setdatabase=0"), /pgrst\.db_schemas=[^;]*sample_api/)
@@ -289,12 +296,16 @@ async function withExtension() {
   appendFileSync(envFile(), 'SAMPLE_BREAK=1\n')
   refused(setup(), /THE SERVER IS DOWN[\s\S]*run the same command again[\s\S]*told to fail/)
   assert.ok(!running().includes('api-gw'), 'No client reaches a half-installed server')
-  writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', ''))
+  writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_BREAK=1\n', 'SAMPLE_SERVICE_BREAK=1\n'))
+  refused(setup(), /THE SERVER IS DOWN[\s\S]*Starting gugu-sample/)
+  assert.deepEqual(running().filter(name => ['api-gw', 'rest', 'functions'].includes(name)), [], 'No client reaches a server whose extension service is down')
+  writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_SERVICE_BREAK=1\n', ''))
   done(setup())
   await present(1)
   const authContainer = () => run('docker', ['compose', 'ps', '-q', 'auth'], stack)
-  assert.ok(JSON.parse(run('docker', ['inspect', '--format', '{{json .Config.Env}}', authContainer()])).includes('GOTRUE_SAMPLE_GREETING=hello $5'),
-    'The sign-in service has the extension’s settings')
+  const signInEnvironment = JSON.parse(run('docker', ['inspect', '--format', '{{json .Config.Env}}', authContainer()]))
+  assert.ok(signInEnvironment.includes('GOTRUE_SAMPLE_GREETING=hello $5'), 'The sign-in service has the extension’s settings')
+  assert.ok(signInEnvironment.includes('GOTRUE_RATE_LIMIT_EMAIL_SENT=321'), 'A setting of the extension replaces the installer’s own')
   // Once installed, a repeat leaves sign-up as the operator set it.
   const signUp = value => writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace(/^DISABLE_SIGNUP=.*$/m, 'DISABLE_SIGNUP=' + value))
   signUp('false')
@@ -456,6 +467,10 @@ try {
     assert.equal((await groupUsage()).warning, false)
     assert.deepEqual([await search(null), await search(['relevance'])], found)
     assert.equal(searchPartitions(), partitions, 'An installed server keeps its search partitions')
+    // What the running processes have, which an upgrade of an older installation has to change too.
+    assert.equal(sql('SHOW max_files_per_process'), '700')
+    assert.match(run('docker', ['compose', 'exec', '-T', 'realtime', 'sh', '-c',
+      'for p in /proc/[0-9]*; do [ "$(cat $p/comm)" = beam.smp ] && grep "open files" $p/limits; done; true'], stack), /^Max open files\s+65536\s/)
     await verifyDocuments(accounts[1])
     // This stack has both key pairs. Its functions read the older one (_shared/project-keys.ts).
     assert.ok(parseEnv(readFileSync(envFile, 'utf8')).SUPABASE_PUBLISHABLE_KEY, 'The stack should have a publishable key too')

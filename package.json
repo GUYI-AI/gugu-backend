@@ -11,6 +11,7 @@
   "scripts": {
     "test": "vitest run --project unit",
     "test:integration": "node scripts/test-integration.mjs",
+    "test:rates": "node scripts/test-request-rates.mjs",
     "check:functions": "deno check supabase/functions/server-info/index.ts supabase/functions/server-login/index.ts supabase/functions/attachments/index.ts supabase/functions/group-webhook/index.ts supabase/functions/face/index.ts supabase/functions/account-deletion/index.ts supabase/functions/bot-api/index.ts",
     "setup": "node scripts/setup.mjs",
     "setup:linux": "node scripts/setup-linux.mjs",

@@ -4,7 +4,9 @@ This repository owns identity, messaging, sync, device RPC, permissions and basi
 
 Use Node 24 and the pinned pnpm version. Tests that write data require a disposable loopback database. Preserve old deployment schemas and migration ledgers. Never apply the new foundation to an existing deployment or reset a database to make a test pass.
 
-Functions start closed to API roles; each migration must grant only intended access. Preserve RLS, device ownership, message scope and file authorization. Do not turn denied or unavailable services into successful empty responses.
+Functions start closed to API roles; each migration must grant only intended access.
+
+Every function in a schema the Data API exposes declares its rate tier in the migration that creates it (`SELECT identity.rate_limit('schema.name', 'default');`), and every edge function serves through `_shared/serve.ts` with one. Change a limit by changing the numbers in `identity.rate_tiers`, never by adding a bypass or changing the check. Run the check with `pnpm test:rates` (needs Docker). See docs/request-rates.md. Preserve RLS, device ownership, message scope and file authorization. Do not turn denied or unavailable services into successful empty responses.
 
 No credentials, tokens, user data or private deployment configuration in source, issues or logs.
 

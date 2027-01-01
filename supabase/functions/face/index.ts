@@ -3,6 +3,7 @@ import { logDbCode } from '../_shared/log-db-code.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.110.9'
 import { handleFace } from '../_shared/agent-face-core.ts'
 import { secretKey } from '../_shared/project-keys.ts'
+import { serve } from '../_shared/serve.ts'
 
 const identityLogFields = Symbol('identityLogFields')
 
@@ -17,7 +18,7 @@ const identity = createClient(env('SUPABASE_URL'), secretKey((name) => Deno.env.
   db: { schema: 'identity' },
 })
 
-Deno.serve(async (request) => {
+serve('default', async (request) => {
   try {
     return await handleFace(request, {
       async readIdentity(id) {

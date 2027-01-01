@@ -336,13 +336,13 @@ async function issueUpload(deps: AttachmentsDeps, userId: string, body: Record<s
     if (error instanceof ObjectStorageError&&error.status===503) throw storageUnavailable(error)
     throw error
   }
-  if (!Number.isSafeInteger(bounds.maxBytes)||bounds.maxBytes<declared||bounds.maxBytes>Number(prepared.max_bytes)
-      ||bounds.expiresSeconds!==Number(prepared.permit_seconds)) {
+  if (!Number.isSafeInteger(bounds.maxBytes)||bounds.maxBytes<declared||bounds.expiresSeconds!==Number(prepared.permit_seconds)) {
     throw new Refusal(503,'not_configured','The upload provider size ceiling and lifetime must match deployment policy')
   }
   if (sha) return await issueDirect(deps,store,userId,body,{p_id:id,p_chat:chat,p_as:actor,p_bytes:declared,p_content_type:contentType,p_sha256:sha})
   const permit=await call(deps.userRpc,'file_managed_upload_as',{
-    p_id:id,p_chat:chat,p_as:actor,p_bytes:bounds.maxBytes,p_content_type:contentType,
+    // A store that cannot bind a size per object is reserved up to its own ceiling, never past the caller's limit.
+    p_id:id,p_chat:chat,p_as:actor,p_bytes:Math.min(bounds.maxBytes,Number(prepared.max_bytes)),p_content_type:contentType,
   }) as { staging_key:string; signed_at:string; expires_at:string; max_bytes:number }
   // A client that sends parts gets a multipart upload when the store signs parts and the file is more than one part:
   // a single part interrupted is sent again whole, so splitting it would change nothing.

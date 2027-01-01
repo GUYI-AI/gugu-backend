@@ -1,12 +1,12 @@
--- Rollback of 20270101001200_expert_skill_sources.sql: skills keep their text and lose their source.
+-- Rollback of 20270101004100_expert_skill_sources.sql: skills keep their text and lose their source.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20270101001200_expert_skill_sources')
-       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20270101001200_expert_skill_sources') THEN
-        RAISE EXCEPTION '20270101001200_expert_skill_sources rollback requires its release and no later release';
+    IF NOT EXISTS (SELECT 1 FROM gugu_install.releases WHERE version = '20270101004100_expert_skill_sources')
+       OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20270101004100_expert_skill_sources') THEN
+        RAISE EXCEPTION '20270101004100_expert_skill_sources rollback requires its release and no later release';
     END IF;
 END $order$;
 
@@ -111,6 +111,6 @@ GRANT EXECUTE ON FUNCTION identity.install_market_expert(text,text,jsonb) TO aut
 
 ALTER TABLE identity.expert_skills DROP CONSTRAINT expert_skills_source_check;
 ALTER TABLE identity.expert_skills DROP COLUMN source;
-DELETE FROM gugu_install.releases WHERE version = '20270101001200_expert_skill_sources';
+DELETE FROM gugu_install.releases WHERE version = '20270101004100_expert_skill_sources';
 NOTIFY pgrst, 'reload schema';
 COMMIT;
