@@ -98,6 +98,7 @@ later.push(
   '20270101001101_friend_limit_other_side',
   '20270101001102_group_member_limit_only',
   '20270101002200_remove_invite_link_switch',
+  '20270101002400_request_rates',
   '20270101002800_bot_pending_check',
 )
 

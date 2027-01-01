@@ -95,6 +95,9 @@ function publishSettings(original, compose, staged, envFile, backup) {
 /** Receives the sign-in mail of every server until its operator sets a mail server. */
 export const inboxImage = 'ghcr.io/axllent/mailpit:v1.22.3'
 
+/** Runs the services of an extension. The same Node release as the document service is built on. */
+export const serviceImage = 'node:24.24.0-bookworm-slim'
+
 export function checkPort(port, option) {
   return new Promise((resolve, reject) => {
     const server = createServer()
@@ -105,11 +108,11 @@ export function checkPort(port, option) {
 
 // Never pass through user-defined service names, image names, container logs or Docker errors.
 const services = new Set(['db', 'auth', 'realtime', 'storage', 'imgproxy', 'gugu-templates', 'gugu-inbox', 'gugu-files', 'gugu-pages', 'rest', 'functions', 'api-gw'])
-export function serviceStatus(output) {
+export function serviceStatus(output, extensionServices = []) {
   const statuses = []
   for (const line of output.split('\n')) {
     const [service, state, health, code] = line.split('|')
-    if (!services.has(service) || !/^(created|exited|dead|restarting|running|paused|removing)$/.test(state)) continue
+    if (!services.has(service) && !extensionServices.includes(service) || !/^(created|exited|dead|restarting|running|paused|removing)$/.test(state)) continue
     if (state === 'running' && health !== 'unhealthy' && health !== 'starting') continue
     const status = state === 'running' ? health : state
     statuses.push(service + ' ' + status + (/^\d{1,3}$/.test(code) && code !== '0' ? ' (exit ' + code + ')' : ''))
@@ -125,9 +128,10 @@ const pullFailures = [
 ]
 
 // Compose reports pulls by service or image. Only print our known service names.
-export function imageProgress(config, log = console.log) {
+export function imageProgress(config, log = console.log, extensionServices = []) {
+  const known = new Set([...services, ...extensionServices])
   const byImage = new Map()
-  for (const name of services) {
+  for (const name of known) {
     const image = config[name]?.image
     if (image) byImage.set(image, name)
   }
@@ -142,7 +146,7 @@ export function imageProgress(config, log = console.log) {
       const match = /^(Image )?(\S+) (Pulling|Pulled)$/.exec(line.trim())
       if (!match) return
       const name = match[1] ? byImage.get(match[2]) : match[2]
-      if (!services.has(name) || done.has(name)) return
+      if (!known.has(name) || done.has(name)) return
       if (match[3] === 'Pulling') {
         if (pending.has(name)) return
         pending.add(name)

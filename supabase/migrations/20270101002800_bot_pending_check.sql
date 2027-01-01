@@ -54,5 +54,6 @@ END;
 $$;
 REVOKE ALL ON FUNCTION chat.bot_api_pending(bigint) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION chat.bot_api_pending(bigint) TO service_role;
+SELECT identity.rate_limit('chat.bot_api_pending', 'default');
 
 NOTIFY pgrst, 'reload schema';

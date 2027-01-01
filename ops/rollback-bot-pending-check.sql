@@ -13,6 +13,7 @@ BEGIN
 END $order$;
 
 DROP FUNCTION chat.bot_api_pending(bigint);
+DELETE FROM identity.rate_functions WHERE function = 'chat.bot_api_pending';
 ALTER TABLE identity.bot_tokens DROP COLUMN pending, DROP COLUMN pending_checked_at;
 DELETE FROM gugu_install.releases WHERE version = '20270101002800_bot_pending_check';
 NOTIFY pgrst, 'reload schema';
