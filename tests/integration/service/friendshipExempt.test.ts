@@ -178,7 +178,7 @@ it('seats an exempt person while others join through the link and post, without 
       const room = await seed()
       made.push(room)
       const { rows: [link] } = await database.query<{ public_id: number; join_token: string }>(
-        "UPDATE chat.chats SET join_token=$2, invite_link_enabled=true, join_mode='open' WHERE id=$1 RETURNING public_id, join_token",
+        "UPDATE chat.chats SET join_token=$2, join_mode='open' WHERE id=$1 RETURNING public_id, join_token",
         [room.group, randomUUID()])
       const results = await Promise.allSettled([
         as(adder, room.ann, `SELECT ${INVITE}`, [room.group, room.ben, room.ann]),

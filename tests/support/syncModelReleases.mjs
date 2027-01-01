@@ -97,6 +97,7 @@ later.push(
   '20270101001100_drop_channel_connections',
   '20270101001101_friend_limit_other_side',
   '20270101001102_group_member_limit_only',
+  '20270101002200_remove_invite_link_switch',
 )
 
 export function rollbackFile(name) {

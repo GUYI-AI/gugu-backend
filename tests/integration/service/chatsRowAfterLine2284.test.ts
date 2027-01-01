@@ -115,7 +115,7 @@ describe('#2284 the line before the chats row', () => {
       const joiner = users[2]!
       await admin.query('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [group, joiner])
       const { rows: [link] } = await admin.query<{ public_id: number; join_token: string }>(
-        "UPDATE chat.chats SET join_token=$2, invite_link_enabled=true, join_mode='open' WHERE id=$1 RETURNING public_id, join_token", [group, randomUUID()])
+        "UPDATE chat.chats SET join_token=$2, join_mode='open' WHERE id=$1 RETURNING public_id, join_token", [group, randomUUID()])
       return (client) => asUser(client, joiner).then(() => client.query('SELECT * FROM chat.join_public_group($1,$2)', [link!.public_id, link!.join_token]))
     }],
     ['a deleted message\'s last-message recompute (recompute_chat_last_message)', async (group) => (client) =>

@@ -80,7 +80,7 @@ describe('a join and a settings change in one group', () => {
   // waits on that line follows the settings committed by the time it has the line, not the ones it read before.
   it.each([
     ['approval', "join_mode = 'approval'", 'pending'],
-    ['a closed link', 'invite_link_enabled = false', 'refused'],
+    ['invite only', "join_mode = 'invite_only'", 'refused'],
   ])('a change to %s committed while the join waits is the one it follows', async (_what, change, outcome) => {
     const [admin, joining] = [new pg.Client({ connectionString: url() }), new pg.Client({ connectionString: url() })]
     await admin.connect(); await joining.connect()
@@ -99,7 +99,7 @@ describe('a join and a settings change in one group', () => {
       await admin.query('COMMIT')
       const answer = await join
       await joining.query(answer.startsWith('refused') ? 'ROLLBACK' : 'COMMIT')
-      if (outcome === 'refused') expect(answer).toBe('refused: 邀请链接已关闭')
+      if (outcome === 'refused') expect(answer).toBe('refused: 该群仅限邀请加入')
       else expect(answer).toBe(outcome)
       expect((await db.query('SELECT 1 FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [f.g, f.joiner])).rows).toEqual([])
       expect((await db.query("SELECT status FROM chat.group_join_requests WHERE chat_id=$1 AND requester_user_id=$2", [f.g, f.joiner])).rows)
