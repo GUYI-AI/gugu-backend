@@ -303,8 +303,9 @@ async function withExtension() {
   done(setup())
   await present(1)
   const authContainer = () => run('docker', ['compose', 'ps', '-q', 'auth'], stack)
-  assert.ok(JSON.parse(run('docker', ['inspect', '--format', '{{json .Config.Env}}', authContainer()])).includes('GOTRUE_SAMPLE_GREETING=hello $5'),
-    'The sign-in service has the extension’s settings')
+  const signInEnvironment = JSON.parse(run('docker', ['inspect', '--format', '{{json .Config.Env}}', authContainer()]))
+  assert.ok(signInEnvironment.includes('GOTRUE_SAMPLE_GREETING=hello $5'), 'The sign-in service has the extension’s settings')
+  assert.ok(signInEnvironment.includes('GOTRUE_RATE_LIMIT_EMAIL_SENT=321'), 'A setting of the extension replaces the installer’s own')
   // Once installed, a repeat leaves sign-up as the operator set it.
   const signUp = value => writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace(/^DISABLE_SIGNUP=.*$/m, 'DISABLE_SIGNUP=' + value))
   signUp('false')
@@ -466,6 +467,10 @@ try {
     assert.equal((await groupUsage()).warning, false)
     assert.deepEqual([await search(null), await search(['relevance'])], found)
     assert.equal(searchPartitions(), partitions, 'An installed server keeps its search partitions')
+    // What the running processes have, which an upgrade of an older installation has to change too.
+    assert.equal(sql('SHOW max_files_per_process'), '700')
+    assert.match(run('docker', ['compose', 'exec', '-T', 'realtime', 'sh', '-c',
+      'for p in /proc/[0-9]*; do [ "$(cat $p/comm)" = beam.smp ] && grep "open files" $p/limits; done; true'], stack), /^Max open files\s+65536\s/)
     await verifyDocuments(accounts[1])
     // This stack has both key pairs. Its functions read the older one (_shared/project-keys.ts).
     assert.ok(parseEnv(readFileSync(envFile, 'utf8')).SUPABASE_PUBLISHABLE_KEY, 'The stack should have a publishable key too')

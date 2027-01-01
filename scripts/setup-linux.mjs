@@ -199,6 +199,11 @@ const environmentLines = values => Object.entries(values).map(([name, value]) =>
 const files = documents ? prepareFiles(stack, source, { pages: extension?.pages.routes, inspect: oss }) : null
 // On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
 // As long as Compose waits; a container that exits still ends the wait at once.
+// Replacing a command replaces all of it, so the template's is read first. `config` already writes a literal $ as $$.
+const template = JSON.parse(run('docker', ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', 'config', '--format', 'json']))
+const databaseCommand = [...template.services.db.command, '-c', 'max_files_per_process=700']
+// Sign-in mails an hour. Auth's own 30 is used up by one team signing in on its first day. An extension may say otherwise.
+const signInEnvironment = { GOTRUE_RATE_LIMIT_EMAIL_SENT: '${GOTRUE_RATE_LIMIT_EMAIL_SENT:-200}', ...extension?.authEnvironment?.(settings) }
 const overrides = `x-patient: &patient
   start_period: 240s
 services:
@@ -212,6 +217,9 @@ services:
     container_name: !reset null
     healthcheck: *patient
     ports: !override ["127.0.0.1::5432"]
+    # A container may get 1024 open files, and a process that keeps 1000 tables and indexes open leaves the search
+    # extension none: saving a message then fails with "Too many open files".
+    command: ${JSON.stringify(databaseCommand)}
   api-gw:
     container_name: !reset null
     healthcheck: *patient
@@ -234,9 +242,7 @@ ${files.service}
       GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://gugu-templates/otp.html
       GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: "\${GOTRUE_MAILER_SUBJECTS_MAGIC_LINK:-${signInSubject}}"
       GOTRUE_MAILER_SUBJECTS_CONFIRMATION: "\${GOTRUE_MAILER_SUBJECTS_CONFIRMATION:-${signInSubject}}"
-      # Sign-in mails an hour. Auth's own 30 is used up by one team signing in on its first day.
-      GOTRUE_RATE_LIMIT_EMAIL_SENT: "\${GOTRUE_RATE_LIMIT_EMAIL_SENT:-200}"
-` + environmentLines(extension?.authEnvironment?.(settings) ?? {}) + `  gugu-templates:
+` + environmentLines(signInEnvironment) + `  gugu-templates:
     image: nginx:1.29-alpine
     restart: unless-stopped
     volumes: ["./volumes/gugu-mail:/usr/share/nginx/html:ro"]
@@ -250,6 +256,11 @@ ${files.service}
   realtime:
     container_name: !reset null
     healthcheck: *patient
+    # One open file per connected client.
+    ulimits:
+      nofile: { soft: 65536, hard: 524288 }
+    environment:
+      RLIMIT_NOFILE: "65536"
   storage:
     container_name: !reset null
     healthcheck: *patient
