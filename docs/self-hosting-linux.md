@@ -57,7 +57,7 @@ pnpm run setup:linux --stack-dir ../gugu-stack
 pnpm run setup:linux --stack-dir ../gugu-stack --client-dir ../gugu
 ```
 
-The defaults are `127.0.0.1:8000` for the API and `127.0.0.1:8025` for the test inbox. To choose different free ports, append `--api-port 18000 --inbox-port 18025` on the first run. Later runs read the stack’s `.env`. The database gets a Docker-assigned loopback port. Studio, Meta and the connection pooler are disabled by default.
+The defaults are `127.0.0.1:8000` for the API and `127.0.0.1:8025` for the test inbox. To choose different free ports, append `--api-port 18000 --inbox-port 18025` on the first run. Later runs read the stack’s `.env`. The database gets a Docker-assigned loopback port. Studio, Meta and the connection pooler are disabled by default. An extension can turn Studio and the log services on behind a login of its own; the API address then no longer leads to Studio or the database admin API, and log entries are kept 7 days for the gateway and 30 for the other services, except sign-in logs, which are never deleted unless you set `KEEP_SOURCES`. Every service’s container log is limited to three files of 20 MB.
 
 Setup generates private settings, runs the application migrations as `postgres` and checks the API. Only the separate [Auth audit index preparation](auth-audit-retention.md) uses the platform owner's script. To back it up, see [Back up](#back-up).
 
