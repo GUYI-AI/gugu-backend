@@ -1,12 +1,15 @@
 -- A group is no longer capped on agents apart from its members; a policy that still names that cap is ignored. The
 -- sentence for a full group can now carry the policy's own next step (actions.group_members), except where the group's
 -- lower setting is what binds. Groups still at the old default of 100 members follow their plan.
+-- A group is its owner's, whoever made it: how many groups an account may have and how large each may be are counted and
+-- measured by the owner now. group_origins.account_id, the maker, is no longer read or written; the column goes in a later
+-- release, once every extension that read it is installed. Outside a shared pool an agent is called 智能体.
 -- Rollback: ops/rollback-group-member-limit-only.sql.
 SET LOCAL lock_timeout='5s';
 
 CREATE OR REPLACE FUNCTION chat_private.resource_label(k text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path='' AS $$
-  SELECT CASE k WHEN 'agent_total' THEN '数字员工' WHEN 'groups_per_user' THEN '自己建的群'
+  SELECT CASE k WHEN 'agent_total' THEN '智能体' WHEN 'groups_per_user' THEN '我是群主的群'
     WHEN 'friends' THEN '好友' WHEN 'group_members' THEN '群成员'
     WHEN 'group_bots' THEN '群机器人' WHEN 'devices' THEN '接入设备' WHEN 'tunnels' THEN '远程隧道接入'
     WHEN 'storage_bytes' THEN '文件存储' WHEN 'download_bytes' THEN '本月下载' WHEN 'file_bytes' THEN '单个文件' END
@@ -35,8 +38,9 @@ RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
     WHEN k='storage_bytes' AND used>=cap AND p->>'shared' IS DISTINCT FROM 'true' THEN
       '你的文件存储已满（'||chat_private.resource_amount(used,k)||'/'||chat_private.resource_amount(cap,k)
         ||'），暂时传不了新文件。请清理不用的文件再上传。'
-    ELSE CASE WHEN p->>'shared'='true' AND k IN ('agent_total','storage_bytes','download_bytes','devices','tunnels')
-         THEN '团队' ELSE '' END || chat_private.resource_label(k)
+    ELSE CASE WHEN p->>'shared'='true' AND k='agent_total' THEN '团队数字员工'
+         WHEN p->>'shared'='true' AND k IN ('storage_bytes','download_bytes','devices','tunnels')
+         THEN '团队'||chat_private.resource_label(k) ELSE chat_private.resource_label(k) END
     || CASE
       WHEN k='agent_total' AND used>cap THEN ' '||used||' 个，上限 '||cap||' 个。已有的照常用，暂时不能新建。'
       WHEN used<=cap AND (used=cap OR warning) THEN
@@ -56,36 +60,49 @@ RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
   END
 $$;
 
--- Whose plan a group is measured by: the account recorded when it was made. A group older than the limits has none;
--- its creator answers for it, and a digital employee's groups are its owner's, as for a group made since. Recorded
--- accounts are also what groups_per_user counts, so older groups are not given one.
-CREATE FUNCTION chat_private.group_payer(p_room text,p_creator text) RETURNS text
+-- The account a group counts against and whose plan measures it: its owner now, since a transfer moves creator_user_id
+-- with the seat. A digital employee's groups are its owner's.
+CREATE FUNCTION chat_private.group_payer(p_creator text) RETURNS text
 LANGUAGE sql STABLE SET search_path='' AS $$
-  SELECT coalesce((SELECT o.account_id FROM chat_private.group_origins o WHERE o.chat_id=p_room),
-    (SELECT coalesce(u.owner_user_id,u.id) FROM identity.users u WHERE u.id=p_creator),p_creator)
+  SELECT coalesce((SELECT coalesce(u.owner_user_id,u.id) FROM identity.users u WHERE u.id=p_creator),p_creator)
 $$;
-REVOKE ALL ON FUNCTION chat_private.group_payer(text,text) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION chat_private.group_payer(text) FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE INDEX idx_chats_group_owner ON chat.chats (creator_user_id) WHERE kind='group';
+
+CREATE OR REPLACE FUNCTION chat_private.account_count(k text,a text,p jsonb) RETURNS bigint
+LANGUAGE sql STABLE SET search_path='' AS $$
+  SELECT CASE k
+    WHEN 'agent_total' THEN (SELECT count(*) FROM identity.users u
+      WHERE u.type='agent' AND u.removed_at IS NULL AND u.session_archived_at IS NULL
+        AND u.owner_user_id IN (SELECT jsonb_array_elements_text(p->'accounts')))
+    WHEN 'groups_per_user' THEN (SELECT count(*) FROM chat.chats c
+      WHERE c.kind='group' AND c.status<>'archived'
+        AND c.creator_user_id=ANY(ARRAY(SELECT a UNION ALL SELECT u.id FROM identity.users u WHERE u.owner_user_id=a)))
+    WHEN 'friends' THEN (SELECT count(*) FROM identity.active_friendships f
+       JOIN identity.users x ON x.id=f.user_a_id JOIN identity.users y ON y.id=f.user_b_id
+       WHERE a IN (f.user_a_id,f.user_b_id) AND x.type='human' AND y.type='human') END
+$$;
 
 CREATE OR REPLACE FUNCTION chat_private.track_group_capacity() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
-DECLARE a text; payer text; p jsonb; cap integer; custom boolean;
+DECLARE a text; p jsonb; cap integer; custom boolean;
 BEGIN
   IF NEW.kind<>'group' OR (TG_OP='UPDATE' AND NEW.status='archived') THEN RETURN NEW; END IF;
   IF TG_OP='INSERT' THEN
-    a:=chat_private.group_payer(NEW.id,NEW.creator_user_id);
     custom:=NEW.max_members<>2147483647;
-    INSERT INTO chat_private.group_origins VALUES (NEW.id,a,custom);
+    INSERT INTO chat_private.group_origins(chat_id,custom_max) VALUES (NEW.id,custom);
   ELSE
-    SELECT account_id,custom_max INTO a,custom FROM chat_private.group_origins WHERE chat_id=NEW.id;
+    SELECT custom_max INTO custom FROM chat_private.group_origins WHERE chat_id=NEW.id;
     IF NEW.max_members IS DISTINCT FROM OLD.max_members THEN
       custom:=true;
       UPDATE chat_private.group_origins SET custom_max=true WHERE chat_id=NEW.id;
     END IF;
   END IF;
-  payer:=chat_private.group_payer(NEW.id,NEW.creator_user_id);
-  IF payer IS NULL THEN RETURN NEW; END IF;
-  p:=chat_private.resources(payer);
-  IF a IS NOT NULL AND NEW.status<>'archived' AND (TG_OP='INSERT' OR OLD.status='archived')
+  a:=chat_private.group_payer(NEW.creator_user_id);
+  IF a IS NULL THEN RETURN NEW; END IF;
+  p:=chat_private.resources(a);
+  IF NEW.status<>'archived' AND (TG_OP='INSERT' OR OLD.status='archived')
      AND p->'limits'->>'groups_per_user' IS NOT NULL THEN
     PERFORM pg_advisory_xact_lock(hashtextextended('resource:groups:'||a,0));
     PERFORM chat_private.check_resource(p,'groups_per_user',chat_private.account_count('groups_per_user',a,p)-1);
@@ -104,7 +121,7 @@ BEGIN
     SELECT c.* INTO g FROM chat.chats c WHERE c.id=g.source_chat_id;
   END IF;
   SELECT * INTO origin FROM chat_private.group_origins WHERE chat_id=g.id;
-  payer:=chat_private.group_payer(g.id,g.creator_user_id);
+  payer:=chat_private.group_payer(g.creator_user_id);
   IF payer IS NULL THEN
     RETURN jsonb_build_object('limits',jsonb_build_object('group_members',g.max_members));
   END IF;

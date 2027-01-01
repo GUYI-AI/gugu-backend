@@ -49,3 +49,18 @@ it('releases only groups still at the old default, and gives it back only to tho
   expect(await state(chosen)).toEqual({ max_members: 50, custom_max: true })
   expect((await db.query("SELECT to_regclass('chat_private.released_member_limits') AS t")).rows[0].t).toBeNull()
 })
+
+it('records no maker for a group made since, and the rollback gives it to its owner', async () => {
+  await rewindLaterReleases(db, rollback)
+  await install()
+  const [owner, room] = [randomUUID(), randomUUID()]
+  await db.query(`INSERT INTO auth.users(id,aud,role,email,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+    VALUES ($1,'authenticated','authenticated',$2,'{"provider":"email"}','{}',now(),now())`, [owner, owner + '@resource.invalid'])
+  await db.query("INSERT INTO chat.chats(id,kind,name,creator_user_id) VALUES ($1,'group','Room',$2)", [room, owner])
+  const maker = async () => (await db.query('SELECT account_id FROM chat_private.group_origins WHERE chat_id=$1', [room])).rows[0].account_id
+  expect(await maker()).toBeNull()
+
+  await rewindLaterReleases(db, rollback)
+  expect(await maker()).toBe(owner)
+  expect((await db.query("SELECT to_regclass('chat.idx_chats_group_owner') AS i")).rows[0].i).toBeNull()
+})

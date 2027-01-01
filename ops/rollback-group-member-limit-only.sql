@@ -1,5 +1,7 @@
 -- Takes 20270101001102_group_member_limit_only back: agents inside a group have their own cap again, a full group's sentence no longer
--- carries the policy's next step, and released groups nobody has changed since are capped at 100 again.
+-- carries the policy's next step, and released groups nobody has changed since are capped at 100 again. Groups count
+-- against the account that made them again; a group made since the release is given to whoever owns it now.
+-- An extension that no longer reads group_origins.account_id is rolled back before this.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL search_path = pg_catalog;
@@ -62,6 +64,19 @@ RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
       WHEN 'download_bytes' THEN CASE WHEN warning THEN '请留意剩余下载量。'
         ELSE '下次重置时间为 '||to_char(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month','YYYY-MM-DD"T"HH24:MI:SS"Z"')||'。' END END) END
   END
+$$;
+
+CREATE OR REPLACE FUNCTION chat_private.account_count(k text,a text,p jsonb) RETURNS bigint
+LANGUAGE sql STABLE SET search_path='' AS $$
+  SELECT CASE k
+    WHEN 'agent_total' THEN (SELECT count(*) FROM identity.users u
+      WHERE u.type='agent' AND u.removed_at IS NULL AND u.session_archived_at IS NULL
+        AND u.owner_user_id IN (SELECT jsonb_array_elements_text(p->'accounts')))
+    WHEN 'groups_per_user' THEN (SELECT count(*) FROM chat_private.group_origins g JOIN chat.chats c ON c.id=g.chat_id
+      WHERE g.account_id=a AND c.status<>'archived')
+    WHEN 'friends' THEN (SELECT count(*) FROM identity.active_friendships f
+       JOIN identity.users x ON x.id=f.user_a_id JOIN identity.users y ON y.id=f.user_b_id
+       WHERE a IN (f.user_a_id,f.user_b_id) AND x.type='human' AND y.type='human') END
 $$;
 
 CREATE OR REPLACE FUNCTION chat_private.track_group_capacity() RETURNS trigger
@@ -274,7 +289,12 @@ UPDATE chat_private.group_origins o SET custom_max=true FROM back WHERE back.id=
 SET CONSTRAINTS chat.chats_room_changed DEFERRED;
 ALTER TABLE chat.chats ENABLE TRIGGER chats_resource_origin;
 DROP TABLE chat_private.released_member_limits;
-DROP FUNCTION chat_private.group_payer(text,text);
+UPDATE chat_private.group_origins o SET account_id=chat_private.group_payer(c.creator_user_id)
+  FROM chat.chats c, gugu_install.releases r
+ WHERE c.id=o.chat_id AND o.account_id IS NULL AND r.version='20270101001102_group_member_limit_only'
+   AND c.created_at>=r.installed_at;
+DROP INDEX chat.idx_chats_group_owner;
+DROP FUNCTION chat_private.group_payer(text);
 
 DELETE FROM gugu_install.releases WHERE version = '20270101001102_group_member_limit_only';
 NOTIFY pgrst,'reload schema';
