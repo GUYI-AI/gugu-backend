@@ -6,10 +6,11 @@
 --   Read:    getUpdates, getMe, deleteWebhook and hasPending cover every chat the bot sits in.
 --   Create:  identity.create_bot makes one with no group; create_group_bot(_v2) is that and an add, as before.
 --   Manage:  identity.my_bots_v2 lists a creator's bots with the groups each is in. identity.my_bots keeps its shape
---            for released clients, which read home_chat_id as a chat they can open: the group the bot was created in,
---            else its first, and a bot in none is left out (their parser refuses a row without one).
---            chat.group_bots lists the bots seated or waiting in the group, and those created there (a released client
---            reaches a removed bot's settings only through that group).
+--            for released clients, which read home_chat_id as a chat they can open: a group the creator is in (where
+--            the bot was created, else its first); a bot with none is left out (their parser refuses a row without one).
+--            chat.group_bots lists the bots seated or waiting in the group; its creator alone also sees one removed from
+--            the group it was created in (a released client adds it back from there).
+--   Limits:  create_bot makes an agent, so the account's agent_total cap (users_resource_growth) counts it.
 -- identity.bot_tokens.chat_id stays as the group a bot was created in, NULL for one created on its own; it grants
 -- nothing, and deleting that group no longer takes the bot with it.
 -- Rollback: ops/rollback-account-bots.sql.
@@ -252,15 +253,21 @@ CREATE OR REPLACE FUNCTION chat.group_bots(p_chat_id text)
 BEGIN
     PERFORM chat_private.require_readable(p_chat_id, (SELECT auth.uid()::text));
     RETURN QUERY
+    -- Found from the group's own side (seats, queue, created here), never by reading every bot.
+    WITH listed(id) AS (
+        SELECT m.user_id FROM chat.active_members m WHERE m.chat_id = p_chat_id
+        UNION SELECT r.requester_user_id FROM chat.group_join_requests r WHERE r.chat_id = p_chat_id AND r.status = 'pending'
+        -- One removed from the group it was created in: its creator's to see, to add it back or manage it from there.
+        UNION SELECT t.agent_user_id FROM identity.bot_tokens t JOIN identity.users o ON o.id = t.agent_user_id
+         WHERE t.chat_id = p_chat_id AND o.owner_user_id = (SELECT auth.uid()::text))
     SELECT u.id, u.display_name, u.avatar, u.bio, u.gugu_number, u.owner_user_id, m.user_id IS NOT NULL, m.listen_mode, p.polled_at,
-           t.origin, t.disabled_at IS NOT NULL, w.waiting
-      FROM identity.bot_tokens t
+           t.origin, t.disabled_at IS NOT NULL, EXISTS (SELECT 1 FROM chat.group_join_requests r
+               WHERE r.chat_id = p_chat_id AND r.requester_user_id = u.id AND r.status = 'pending')
+      FROM listed l
+      JOIN identity.bot_tokens t ON t.agent_user_id = l.id
       JOIN identity.users u ON u.id = t.agent_user_id AND u.removed_at IS NULL
       LEFT JOIN chat.active_members m ON m.chat_id = p_chat_id AND m.user_id = u.id
       LEFT JOIN chat.bot_polls p ON p.agent_user_id = u.id
-     CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM chat.group_join_requests r
-                    WHERE r.chat_id = p_chat_id AND r.requester_user_id = u.id AND r.status = 'pending') AS waiting) w
-     WHERE t.chat_id = p_chat_id OR m.user_id IS NOT NULL OR w.waiting
      ORDER BY u.created_at, u.id;
 END;
 $$;
@@ -298,8 +305,12 @@ CREATE OR REPLACE FUNCTION identity.my_bots()
     FROM identity.my_bots_v2() WITH ORDINALITY b(agent_user_id, display_name, avatar, bio, gugu_number, last_polled_at,
                                                   origin, disabled, groups, ord)
     JOIN identity.bot_tokens t ON t.agent_user_id = b.agent_user_id
-   CROSS JOIN LATERAL (SELECT COALESCE(t.chat_id, b.groups->0->>'chat_id') AS chat_id) h
-   WHERE h.chat_id IS NOT NULL
+   -- A group its creator is still in: where it was created, else the first it is in or waits for.
+   CROSS JOIN LATERAL (
+       SELECT c.chat_id FROM (SELECT t.chat_id, 0::bigint AS n
+                              UNION ALL SELECT g.value->>'chat_id', g.n FROM jsonb_array_elements(b.groups) WITH ORDINALITY g(value, n)) c
+        WHERE chat.is_chat_member(c.chat_id, (SELECT auth.uid()::text))
+        ORDER BY c.n LIMIT 1) h
    ORDER BY b.ord
 $$;
 REVOKE ALL ON FUNCTION identity.my_bots() FROM PUBLIC, anon, authenticated, service_role;

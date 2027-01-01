@@ -296,13 +296,35 @@ describe('creating a bot: seated as any agent', () => {
     await as(owner)
     await db.query('SELECT chat.remove_group_member_as($1,$2,$3)', [group, bot.agent_user_id, owner])
     await admin()
-    // The group it was created in still lists it, unseated: a released client manages it from there.
+    // The group it was created in lists it to its creator alone, unseated: a released client adds it back from there.
     expect((await groupBots(owner))[0]).toMatchObject({ seated: false, pending: false })
+    expect(await groupBots(member)).toEqual([])
+    // The creator is in that group, so released clients are still sent there.
+    await as(owner)
+    expect((await db.query('SELECT home_chat_id, seated FROM identity.my_bots()')).rows).toEqual([{ home_chat_id: group, seated: false }])
+    await admin()
     await say(member, '@Helper gone', [bot.agent_user_id])
     await say(owner, '@Helper still', [bot.agent_user_id], other)
     await rewindPoll(bot.agent_user_id)
     const next = await api(bot.token, 'getUpdates', { offset: String(Number(page.result[1].update_id) + 1) })
     expect(contents(next)).toEqual(['@Helper still'])
+  })
+
+  it('released clients are sent only to a group its creator is still in', async () => {
+    // A bot the member created in the group, added to no other.
+    const bot = await createBot('Helper', group, member)
+    // Removing the creator takes their bot out with them.
+    await as(owner)
+    await db.query('SELECT chat.remove_group_member_as($1,$2,$3)', [group, member, owner])
+    await as(member)
+    expect((await db.query('SELECT * FROM identity.my_bots()')).rows).toEqual([])
+    await admin()
+  })
+
+  it('identity.create_bot counts against the account’s agent cap', async () => {
+    await db.query(`CREATE OR REPLACE FUNCTION hooks.resource_policy(p_account text) RETURNS jsonb
+      LANGUAGE sql STABLE SET search_path='' AS $$ SELECT '{"limits":{"agent_total":0}}'::jsonb $$`)
+    expect(await refusedAs(owner, "SELECT * FROM identity.create_bot('One more')", [])).toMatchObject({ message: expect.stringContaining('智能体已到上限') })
   })
 
   it('deleting the group it was created in does not take the bot with it', async () => {

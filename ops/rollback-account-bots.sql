@@ -2,6 +2,8 @@
 -- and the ones it added dropped. The old rule is one group per bot, so it refuses to run while a bot has no group or
 -- holds a seat outside the group it was created in: delete or remove those first, by their owner's choice. Roll released
 -- clients' account pages back first: they call identity.create_bot and identity.my_bots_v2.
+-- Deleting a bot keeps its row: a deleted bot that was in no group loses its token row here, and a bot's waiting request
+-- to enter a group other than its own is rejected.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('gugu:foundation-install:v1', 0));
@@ -11,13 +13,22 @@ BEGIN
        OR EXISTS (SELECT 1 FROM gugu_install.releases WHERE version <> 'foundation-v1' AND version > '20270101003100_account_bots') THEN
         RAISE EXCEPTION '20270101003100_account_bots rollback requires its release and no later release';
     END IF;
-    IF EXISTS (SELECT 1 FROM identity.bot_tokens t WHERE t.chat_id IS NULL) OR EXISTS (
-        SELECT 1 FROM identity.bot_tokens t JOIN chat.chat_members m ON m.user_id = t.agent_user_id
+    IF EXISTS (SELECT 1 FROM identity.bot_tokens t JOIN identity.users u ON u.id = t.agent_user_id AND u.removed_at IS NULL
+                WHERE t.chat_id IS NULL) OR EXISTS (
+        SELECT 1 FROM identity.bot_tokens t
+          JOIN identity.users u ON u.id = t.agent_user_id AND u.removed_at IS NULL
+          JOIN chat.active_members m ON m.user_id = t.agent_user_id
           JOIN chat.chats c ON c.id = m.chat_id
          WHERE COALESCE(c.source_chat_id, c.id) <> t.chat_id) THEN
         RAISE EXCEPTION 'A bot has no group or sits outside its group';
     END IF;
 END $order$;
+
+DELETE FROM identity.bot_tokens WHERE chat_id IS NULL;
+UPDATE chat.group_join_requests r SET status = 'rejected', updated_at = now()
+  FROM identity.bot_tokens t
+ WHERE r.requester_user_id = t.agent_user_id AND r.status = 'pending' AND r.chat_id <> t.chat_id;
+SET CONSTRAINTS ALL IMMEDIATE;
 
 DROP FUNCTION identity.create_bot(text, text);
 ALTER TABLE identity.bot_tokens ALTER COLUMN chat_id SET NOT NULL;
