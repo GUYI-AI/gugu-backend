@@ -6,6 +6,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.110.9'
 import { secretKey } from '../_shared/project-keys.ts'
 import { handleWebhookRequest, rpcPost } from './handler.ts'
+import { serve } from '../_shared/serve.ts'
 
 function env(name: string): string {
   const value = Deno.env.get(name)
@@ -23,7 +24,7 @@ const post = rpcPost((fn, args) => client().rpc(fn, args))
 
 const log = (event: Record<string, string | number>) => console.log(JSON.stringify(event))
 
-Deno.serve(async (request) => {
+serve('default', async (request) => {
   try {
     return await handleWebhookRequest(request, post, log)
   } catch (error) {

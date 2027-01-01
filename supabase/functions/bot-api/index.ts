@@ -16,6 +16,7 @@ import { botFiles } from './download.ts'
 import { handleBotApiRequest, RpcError, rpcCall } from './handler.ts'
 import { botWaits } from './updates.ts'
 import { botUpload } from './upload.ts'
+import { serve } from '../_shared/serve.ts'
 
 function env(name: string): string {
   const value = Deno.env.get(name)
@@ -52,7 +53,7 @@ const waits = botWaits(client)
 
 const log = (event: Record<string, string | number>) => console.log(JSON.stringify(event))
 
-Deno.serve(async (request) => {
+serve('default', async (request) => {
   try {
     return await handleBotApiRequest(request, call, files, log, upload, waits)
   } catch (error) {
