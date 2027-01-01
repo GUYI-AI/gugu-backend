@@ -169,6 +169,23 @@ describe('Managed group admission and messages', () => {
     expect(await members(topic)).toEqual({ [colleague]: 'member' })
   })
 
+  it('records the host account for a seat a signed-in manager adds, so that manager does not accompany it', async () => {
+    await policy()
+    await db.query(`UPDATE chat.chat_members SET role='admin' WHERE chat_id=$1 AND user_id=$2`, [room, colleague])
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: colleague })])
+    await manage(colleague)
+    expect((await db.query('SELECT admitted_by FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [room, agent])).rows)
+      .toEqual([{ admitted_by: account }])
+    const topic = randomUUID(), anchor = randomUUID()
+    await db.query(`INSERT INTO chat.messages(id,chat_id,sender_user_id,content) VALUES($1,$2,$3,'Open topic')`, [anchor, room, owner])
+    await db.query(`INSERT INTO chat.chats(id,kind,name,creator_user_id,source_chat_id,source_message_id)
+      VALUES($1,'topic','Topic',$2,$3,$4)`, [topic, owner, room, anchor])
+    await send(owner, topic)
+    expect(await members(topic)).toEqual({ [owner]: 'member', [agent]: 'member' })
+    await db.query('DELETE FROM chat.chat_members WHERE chat_id=$1 AND user_id=$2', [room, colleague])
+    expect(await members()).toEqual({ [owner]: 'owner', [agent]: 'member' })
+  })
+
   it('filters external callers even after an external admission, and keeps a whisper private', async () => {
     await policy()
     await manage()

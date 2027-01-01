@@ -101,6 +101,7 @@ later.push(
   '20270101002400_request_rates',
   '20270101002800_bot_pending_check',
   '20270101003100_account_bots',
+  '20270101003900_agent_companion',
 )
 
 export function rollbackFile(name) {
