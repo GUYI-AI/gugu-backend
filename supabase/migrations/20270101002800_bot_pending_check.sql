@@ -26,7 +26,7 @@ BEGIN
     SELECT t.agent_user_id, t.chat_id INTO v_bot, v_home
       FROM identity.users u
       JOIN identity.bot_tokens t ON t.agent_user_id = u.id AND t.disabled_at IS NULL
-     WHERE u.gugu_number = p_bot_number AND u.removed_at IS NULL;
+     WHERE u.mycel_id = p_bot_number AND u.removed_at IS NULL;
     IF v_bot IS NULL THEN RETURN false; END IF;
 
     -- One caller claims the next computation; another at the same moment waits on the row and then reads the answer.
