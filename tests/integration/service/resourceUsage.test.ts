@@ -178,14 +178,15 @@ it('counts people and agents against one room cap and admits an equal human repl
   await sql(seat,[room,c])
   expect(await meter('group_members',room)).toMatchObject({used:3,limit:2})
 })
-it('keeps a room’s own cap under a plan with none, on restoration too', async () => {
+it('keeps a room’s own cap under a plan with none, and still gives a retained member its seat back', async () => {
   const agent=randomUUID()
   await sql('UPDATE chat.chats SET max_members=2 WHERE id=$1',[room])
   await sql(createAgent,[agent,a])
   await sql(seat,[room,agent])
   await sql('UPDATE identity.users SET session_archived_at=now() WHERE id=$1',[agent])
   await sql(seat,[room,b])
-  await denied('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent],/群已满（2\/2）/)
+  await denied(seat,[room,c],/群已满（2\/2）/)
+  await sql('UPDATE identity.users SET session_archived_at=NULL WHERE id=$1',[agent])
 })
 it('asks the owner’s plan for an older room that a digital employee made', async () => {
   const agent=randomUUID(), older=randomUUID()

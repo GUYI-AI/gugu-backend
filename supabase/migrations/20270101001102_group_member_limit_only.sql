@@ -155,9 +155,10 @@ BEGIN
   IF NOT EXISTS(SELECT FROM chat.chats WHERE id=room AND kind='group') THEN RETURN; END IF;
   PERFORM chat.lock_lines(ARRAY[room]);
   PERFORM 1 FROM chat.chats WHERE id=room FOR NO KEY UPDATE;
+  -- As before: a retained member takes its seat back unless the plan itself caps this group.
   IF restoring AND NOT EXISTS (
-    SELECT FROM chat.chats c WHERE c.id=$1
-      AND jsonb_strip_nulls(chat_private.group_policy(c)->'limits') ?| ARRAY['group_members','group_bots']
+    SELECT FROM chat.chats c, chat_private.group_policy(c) AS p WHERE c.id=$1
+      AND coalesce(p->>'plan_group_members',p->'limits'->>'group_bots') IS NOT NULL
   ) THEN RETURN; END IF;
   IF NOT restoring THEN
     DELETE FROM chat_private.replacement_seats r WHERE r.tx=pg_current_xact_id_if_assigned()
@@ -171,8 +172,8 @@ END $$;
 CREATE OR REPLACE FUNCTION chat_private.invitation_capacity() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
-  IF EXISTS (SELECT FROM chat.chats c WHERE c.id=NEW.chat_id
-    AND jsonb_strip_nulls(chat_private.group_policy(c)->'limits') ?| ARRAY['group_members','group_bots']) THEN
+  IF EXISTS (SELECT FROM chat.chats c, chat_private.group_policy(c) AS p WHERE c.id=NEW.chat_id
+    AND coalesce(p->>'plan_group_members',p->'limits'->>'group_bots') IS NOT NULL) THEN
     PERFORM chat_private.check_group_growth(NEW.chat_id,NEW.invitee_user_id);
   END IF;
   RETURN NEW;
