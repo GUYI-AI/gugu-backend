@@ -804,3 +804,26 @@ describe('sendDocument', () => {
   })
 })
 
+
+describe('bot-api hasPending', () => {
+  const noCall = async () => { throw new Error('no token method') }
+  const noFiles = async () => { throw new Error('no file read') }
+  const ask = async (query: string, init?: RequestInit) => {
+    const asked: string[] = []
+    const response = await handleBotApiRequest(new Request(`https://project.example/functions/v1/bot-api/bot/hasPending${query}`, init),
+      noCall, noFiles, undefined, undefined, undefined, async (id) => { asked.push(id); return id === '7' })
+    return { status: response.status, body: await response.json(), asked }
+  }
+
+  it('answers true or false for a public id, with no token', async () => {
+    expect(await ask('?id=7')).toEqual({ status: 200, body: { ok: true, result: true }, asked: ['7'] })
+    expect(await ask('?id=8')).toEqual({ status: 200, body: { ok: true, result: false }, asked: ['8'] })
+  })
+
+  it('answers false without asking for anything that is not an id, and reads nothing on another method', async () => {
+    for (const query of ['', '?id=', '?id=abc', '?id=7:secret', `?id=${'1'.repeat(16)}`]) {
+      expect(await ask(query)).toEqual({ status: 200, body: { ok: true, result: false }, asked: [] })
+    }
+    expect(await ask('?id=7', { method: 'POST' })).toMatchObject({ status: 405, asked: [] })
+  })
+})
