@@ -2,13 +2,13 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
 import pg from 'pg'
-import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceStatus } from './setup-linux-stack.mjs'
+import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceImage, serviceStatus } from './setup-linux-stack.mjs'
 import { prepareFiles, configureFiles, declareCapabilities, declareClientVersion, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension } from './setup-extension.mjs'
 import { offlinePackage, sourceCommit } from './offline-package.mjs'
@@ -28,6 +28,8 @@ const source = path.resolve(values['source-dir'] || root)
 const community = await import(pathToFileURL(path.join(source, 'scripts/foundation.mjs')))
 const { installFoundation, installReleases } = community
 const extension = await loadExtension(values.extension, source)
+const added = extension?.services ?? []
+const addedNames = added.map(service => service.name)
 // Deploy the functions the installed source declares: an older source has none added since. A declared one
 // without its folder fails the copy below.
 const edgeFunctions = [...readFileSync(path.join(source, 'supabase/config.toml'), 'utf8').matchAll(/^\[functions\.([\w-]+)\]/gm)].map(match => match[1])
@@ -146,7 +148,7 @@ let watched = false
 function pause() {
   const states = new Map(compose('ps', '--all', '--format', '{{.Service}}|{{.State}}').split('\n').map(line => line.split('|')))
   // Also one that is restarting: it would come back and take requests.
-  const present = ['api-gw', 'functions', 'rest', 'gugu-files'].filter(name => states.has(name))
+  const present = ['api-gw', 'functions', 'rest', 'gugu-files', ...addedNames].filter(name => states.has(name))
   paused = true
   if (!watched) {
     watched = true
@@ -261,7 +263,20 @@ ${files.service}
     image: nginx:1.29-alpine
     restart: unless-stopped
     volumes: ["./volumes/gugu-pages:/usr/share/nginx/html:ro"]
-` : '')
+` : '') + added.map(({ name, entry, port: own, portSetting, environment }) => `  ${name}:
+    image: ${serviceImage}
+    restart: unless-stopped
+    user: node
+    working_dir: /app
+    command: ${JSON.stringify(['node', entry])}
+    volumes: ["./volumes/${name}:/app:ro"]
+    ports: ["127.0.0.1:\${${portSetting}:-${own}}:${own}"]
+    healthcheck:
+      <<: *patient
+      interval: 5s
+      test: ${JSON.stringify(['CMD', 'node', '-e', `fetch('http://127.0.0.1:${own}/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))`])}
+    environment:
+` + environmentLines(environment)).join('')
 // The configuration as it would be, read before anything is written or stopped: every refusal that depends on it comes now.
 const configured = (file, input) => JSON.parse(run('docker', ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', file, 'config', '--format', 'json'], input))
 const planned = configured('-', overrides)
@@ -373,6 +388,11 @@ if (oss && !settings.GUGU_FILES_INSPECT_SECRET) {
   settings.GUGU_FILES_INSPECT_SECRET = randomBytes(32).toString('hex')
   appendFileSync(envFile, '\nGUGU_FILES_INSPECT_SECRET=' + settings.GUGU_FILES_INSPECT_SECRET + '\n')
 }
+for (const name of extension?.secrets ?? []) {
+  if (settings[name]) continue
+  settings[name] = randomBytes(32).toString('hex')
+  appendFileSync(envFile, `\n${name}=${settings[name]}\n`)
+}
 // Sign-up closed by the extension is set where an operator looks for it, and nowhere else.
 if (extension?.closedSignUp && !extended && settings.DISABLE_SIGNUP !== 'true') {
   settings.DISABLE_SIGNUP = 'true'
@@ -389,7 +409,7 @@ if (packaged) {
 console.log('Starting the Supabase services on loopback.')
 // PostgREST cannot build its schema cache until the application schemas exist.
 async function up(...names) {
-  const progress = imageProgress(services)
+  const progress = imageProgress(services, console.log, addedNames)
   const phase = names.filter(name => !name.startsWith('-')).join(', ')
   const start = performance.now()
   let failure
@@ -409,7 +429,7 @@ async function up(...names) {
   }
   let status
   try {
-    status = serviceStatus(compose('ps', '--all', '--format', '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}'))
+    status = serviceStatus(compose('ps', '--all', '--format', '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}'), addedNames)
   } catch {
     status = 'Service status unavailable'
   }
@@ -474,6 +494,14 @@ try {
   }
   await up('--no-deps', '--force-recreate', 'rest', 'functions')
   await up('--no-deps', '--force-recreate', 'api-gw')
+  for (const { name, directory } of added) {
+    const to = path.join(stack, 'volumes', name)
+    // Only what this version has: an upgrade leaves no file of the last one behind.
+    rmSync(to, { recursive: true, force: true })
+    cpSync(directory, to, { recursive: true })
+    run('chmod', ['-R', 'a+rX', to])
+  }
+  if (added.length) await up('--no-deps', '--force-recreate', ...addedNames)
   paused = false
   if (documents) {
     const probe = await fetch('http://127.0.0.1:' + apiPort + '/files/00000000-0000-4000-8000-000000000000', {

@@ -9,6 +9,9 @@ export const extension = {
   schemas: ['sample_api'],
   functions: { directory: here('functions'), names: ['sample-extension'] },
   pages: { directory: here('pages'), routes: { '/sample/page': 'page.html' } },
+  services: [{ name: 'gugu-sample', directory: here('service'), entry: 'server.mjs', port: 8798, portSetting: 'GUGU_SAMPLE_PORT',
+    environment: { SAMPLE_KEY: '${GUGU_SAMPLE_KEY}' } }],
+  secrets: ['GUGU_SAMPLE_KEY'],
   environment: () => ({ SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
   authEnvironment: () => ({ GOTRUE_SAMPLE_GREETING: '${SAMPLE_GREETING}' }),
   check({ settings }) {

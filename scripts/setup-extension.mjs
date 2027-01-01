@@ -15,6 +15,12 @@ import { pathToFileURL } from 'node:url'
  *   schemas                  added to what the Data API exposes. None if its own releases keep the list in the database
  *   functions                { directory, names }: Edge Functions, with the `_shared` folder beside them
  *   pages                    { directory, routes }: URL path on the API origin -> file; each is served as it is
+ *   services                 optional. Node programs run beside the other services, each { name, directory, entry, port,
+ *                            portSetting, environment }. `name` starts with "gugu-". `directory` is copied to the stack and
+ *                            mounted read-only; `node <entry>` runs in it. The program listens on `port` on all addresses of
+ *                            its container and answers GET / with 200. Only this machine reaches it: 127.0.0.1:<port>, or
+ *                            the port the stack .env gives under `portSetting`. `environment` is as below
+ *   secrets                  optional. Names in the stack .env (GUGU_…) that setup fills with random values once
  *   environment(settings)    for the functions. Name a secret as "${NAME}" of the stack's .env, never its value:
  *                            the result is written to a Compose file
  *   authEnvironment(settings)  optional. The same, for the sign-in service: hooks and other GOTRUE_ settings of its own
@@ -48,6 +54,12 @@ export async function loadExtension(directory, source) {
     if (!/^(\/[a-z0-9._-]+)+$/.test(url) || /^\/(auth|rest|realtime|storage|functions|graphql|files|pg|mcp|sso|\.well-known)(\/|$)/.test(url)) throw Error('The extension cannot serve ' + url)
     if (!lstatSync(path.join(extension.pages.directory, page)).isFile()) throw Error('The extension has no page ' + page)
   }
+  for (const { name, directory, entry } of extension.services ?? []) {
+    // The service's files are copied over volumes/<name> in the stack.
+    if (!/^gugu-[a-z]+$/.test(name) || ['gugu-files', 'gugu-pages', 'gugu-inbox', 'gugu-templates', 'gugu-mail'].includes(name)) throw Error('The extension cannot add a service ' + name)
+    if (!lstatSync(path.join(directory, entry), { throwIfNoEntry: false })?.isFile()) throw Error('The extension has no service ' + name)
+  }
+  for (const name of extension.secrets ?? []) if (!/^GUGU_[A-Z_]+$/.test(name)) throw Error('The extension cannot generate ' + name)
   return extension
 }
 

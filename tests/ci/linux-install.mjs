@@ -235,12 +235,18 @@ async function withExtension() {
     check(answer.ok, 'Storage ' + route + ' failed: HTTP ' + answer.status)
     return answer
   }
+  let serviceKey
   const present = async runs => {
     await ready(origin + '/auth/v1/health')
     assert.equal((await typed('object/sample/kept')).headers.get('content-type'), 'image/png')
     assert.equal(sql("SELECT public.capabilities()->>'capabilities'"), '["custom_extension", "sample_extension", "collab_files"]')
     assert.deepEqual(await (await fetch(origin + '/functions/v1/sample-extension', { headers: { apikey: config().VITE_SUPABASE_ANON_KEY } })).json(), { greeting: 'hello $5' })
     assert.match(await (await fetch(origin + '/sample/page?t=1')).text(), /Sample extension page/)
+    assert.equal(await (await fetch('http://127.0.0.1:8798/')).text(), 'Sample extension service')
+    // Generated once: a repeat, an upgrade and a restore keep it.
+    const generated = parseEnv(readFileSync(envFile(), 'utf8')).GUGU_SAMPLE_KEY
+    assert.equal(generated.length, 64)
+    assert.equal(generated, serviceKey ??= generated)
     const api = createClient(origin, config().VITE_SUPABASE_ANON_KEY, { auth: { persistSession: false } })
     assert.equal((await result(api.schema('sample_api').from('runs').select('n'), 'extension schema')).length, runs)
     assert.match(sql("SELECT array_to_string(setconfig, ';') FROM pg_db_role_setting WHERE setrole='authenticator'::regrole AND setdatabase=0"), /pgrst\.db_schemas=[^;]*sample_api/)
