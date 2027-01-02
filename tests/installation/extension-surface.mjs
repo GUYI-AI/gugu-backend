@@ -28,10 +28,11 @@ export async function checkExtensionSurface(query, releases) {
         FROM hooks.file_session(NULL, 'not-a-uuid')`),
       [{ live: true, valid: true, eligible: true, allowed: true, session_required: false }])
     await query("SELECT hooks.agent_born('not-an-agent', 'not-a-chat')")
+    await query("SELECT hooks.file_saved('one', '{}')")
     assert.deepEqual(await query("SELECT hooks.accounts_by_email('who@example.invalid') AS id"), [])
     assert.deepEqual(await query("SELECT hooks.friendship_exempt('one', 'another') AS exempt"), [{ exempt: false }])
     assert.deepEqual(await query("SELECT hooks.sandbox_rule_required('one') AS required"), [{ required: false }])
-    assert.deepEqual(await query("SELECT * FROM hooks.agent_access('nobody', NULL)"), [])
+    assert.deepEqual(await query("SELECT hooks.agent_access('one', 'another') AS access"), [{ access: false }])
     // A malformed extension answer is an installation error, never an ordinary file denial.
     await query('SAVEPOINT contract')
     await query(`CREATE OR REPLACE FUNCTION hooks.file_session(p_actor uuid, p_session text)

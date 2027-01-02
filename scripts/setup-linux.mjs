@@ -11,6 +11,7 @@ import pg from 'pg'
 import { checkPort, imageProgress, inboxImage, initializeStack, prepareStack, serviceImage, serviceStatus } from './setup-linux-stack.mjs'
 import { prepareFiles, configureFiles, declareCapabilities, declareClientVersion, offerFiles } from './setup-files.mjs'
 import { backupMissing, loadExtension, serviceImageName } from './setup-extension.mjs'
+import { prepareStudio, studioNames } from './setup-studio.mjs'
 import { offlinePackage, sourceCommit } from './offline-package.mjs'
 import { outliveTerminal } from './setup-session.mjs'
 import { authAuditIndexPresent } from './foundation.mjs'
@@ -183,6 +184,10 @@ async function connect(options) {
 }
 const functionsEnvironment = {
   GUGU_PUBLIC_SUPABASE_URL: '${SUPABASE_PUBLIC_URL}',
+  // What server-info tells a client that has only the address: this installation's website and relay, when the operator set them.
+  GUGU_SITE_ORIGIN: '${GUGU_SITE_ORIGIN:-}',
+  GUGU_PUBLIC_RELAY_URL: '${GUGU_PUBLIC_RELAY_URL:-}',
+  GUGU_SERVER_DOWNLOAD_BASE: '${GUGU_SERVER_DOWNLOAD_BASE:-}',
   // The proxies that append to X-Forwarded-For before a function runs: the gateway, plus the HTTPS proxy of a public address.
   GUGU_EDGE_PROXY_HOPS: `\${GUGU_EDGE_PROXY_HOPS:-${settings.SUPABASE_PUBLIC_URL?.startsWith('https:') ? 2 : 1}}`,
   ...oss && Object.fromEntries([...OSS_ENV, 'ATTACHMENTS_OBJECT_PREFIX'].map(name => [name, `\${${name}:-}`])),
@@ -192,26 +197,32 @@ const functionsEnvironment = {
 }
 // The top-level declaration of the volumes the extension's services name.
 function sharedVolumes() {
-  const names = new Set(added.flatMap(service => service.volumes?.(settings) ?? []).map(entry => entry.split(':')[0]).filter(source => /^[a-z][a-z0-9-]*$/.test(source)))
+  const names = new Set([...studio?.volumes ?? [], ...added.flatMap(service => service.volumes?.(settings) ?? []).map(entry => entry.split(':')[0]).filter(source => /^[a-z][a-z0-9-]*$/.test(source))])
   return names.size ? 'volumes:\n' + [...names].map(name => `  ${name}:\n`).join('') : ''
 }
 const environmentLines = values => Object.entries(values).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('')
-const files = documents ? prepareFiles(stack, source, { pages: extension?.pages.routes, inspect: oss }) : null
+const files = documents ? prepareFiles(stack, source, { pages: extension?.pages.routes, inspect: oss, studio: extension?.studio }) : null
 // On a cold machine a service can need longer than the template's checks allow, and Compose gives up on an unhealthy one.
 // As long as Compose waits; a container that exits still ends the wait at once.
 // Replacing a command replaces all of it, so the template's is read first. `config` already writes a literal $ as $$.
 const template = JSON.parse(run('docker', ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', 'config', '--format', 'json']))
+const studio = extension?.studio ? prepareStudio(stack, settings, template.services.db.image) : null
+const studioServices = studio ? studioNames : []
 const databaseCommand = [...template.services.db.command, '-c', 'max_files_per_process=700']
 // Sign-in mails an hour. Auth's own 30 is used up by one team signing in on its first day. An extension may say otherwise.
 const signInEnvironment = { GOTRUE_RATE_LIMIT_EMAIL_SENT: '${GOTRUE_RATE_LIMIT_EMAIL_SENT:-200}', ...extension?.authEnvironment?.(settings) }
-const overrides = `x-patient: &patient
+const composed = `x-patient: &patient
   start_period: 240s
+# Without a limit a container's log grows until the disk is full.
+x-rotated: &rotated
+  driver: json-file
+  options: { max-size: "20m", max-file: "3" }
 services:
-  studio:
+${studio ? studio.services : `  studio:
     profiles: [dashboard]
   meta:
     profiles: [dashboard]
-  supavisor:
+`}  supavisor:
     profiles: [pooler]
   db:
     container_name: !reset null
@@ -253,7 +264,10 @@ ${files.service}
       # Not a schema, on purpose. The list is in the database (exposeSchemas in scripts/setup-common.mjs), and whatever
       # cannot read it there finds no such schema, answers 503 and tries again. Do not put the list here.
       PGRST_DB_SCHEMAS: ${schemaPlaceholder}
-  realtime:
+${studio ? `      # The connection pool's numbers, for the other services of this stack. It listens on the container's own name, so the
+      # image's readiness check still finds it; nothing publishes the port.
+      PGRST_ADMIN_SERVER_HOST: rest
+` : ''}  realtime:
     container_name: !reset null
     healthcheck: *patient
     # One open file per connected client.
@@ -304,7 +318,9 @@ ${entry ? `    image: ${serviceImage}
       interval: 5s
       test: ${JSON.stringify(test)}
 ` + (Object.keys(environment).length ? '    environment:\n' + environmentLines(environment) : '')
-}).join('') + sharedVolumes()
+}).join('')
+// Every service, each at the top of its entry: the services are the only lines indented by two that end in a colon.
+const overrides = composed.replace(/^(  [a-z][a-z0-9-]*:)\n/gm, '$1\n    logging: *rotated\n') + sharedVolumes()
 // The configuration as it would be, read before anything is written or stopped: every refusal that depends on it comes now.
 const configured = (file, input) => JSON.parse(run('docker', ['compose', '--env-file', '.env', '-f', 'docker-compose.yml', '-f', file, 'config', '--format', 'json'], input))
 const planned = configured('-', overrides)
@@ -332,6 +348,13 @@ if (planned.services.db.environment.POSTGRES_DB !== 'postgres' || planned.servic
 const containers = added.filter(service => !service.entry)
 if (Object.entries(planned.services).some(([name, s]) => !containers.some(c => c.name === name) && s.ports?.some(p => p.host_ip !== '127.0.0.1'))) {
   throw new Error('All published ports must bind to loopback')
+}
+// A first download of these would otherwise happen while the server is down, or fail there.
+for (const image of studio ? [...studio.images, template.services.studio?.image, template.services.meta?.image] : []) {
+  if (image && !run('docker', ['image', 'ls', '-q', image]).trim()) {
+    console.log(`Downloading ${image}.`)
+    run('docker', ['pull', '-q', image])
+  }
 }
 // Their images and ports, before anything stops: a build that fails or a port something else holds leaves the server running.
 for (const service of containers) {
@@ -453,6 +476,7 @@ if (extension?.closedSignUp && !extended && settings.DISABLE_SIGNUP !== 'true') 
   console.log('Sign-up is closed on this server: DISABLE_SIGNUP=true is now set in the stack .env.')
 }
 files?.publish()
+studio?.publish(planned.name)
 writeFileSync(composeFile, overrides)
 const { name: project, services, volumes } = configured('docker-compose.gugu.yml')
 if (packaged) {
@@ -461,7 +485,7 @@ if (packaged) {
 console.log('Starting the Supabase services on loopback.')
 // PostgREST cannot build its schema cache until the application schemas exist.
 async function up(...names) {
-  const progress = imageProgress(services, console.log, addedNames)
+  const progress = imageProgress(services, console.log, [...addedNames, ...studioServices])
   const phase = names.filter(name => !name.startsWith('-')).join(', ')
   const start = performance.now()
   let failure
@@ -481,7 +505,7 @@ async function up(...names) {
   }
   let status
   try {
-    status = serviceStatus(compose('ps', '--all', '--format', '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}'), addedNames)
+    status = serviceStatus(compose('ps', '--all', '--format', '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}'), [...addedNames, ...studioServices])
   } catch {
     status = 'Service status unavailable'
   }
@@ -543,6 +567,11 @@ try {
     }
     run('chmod', ['-R', 'a+rX', pages])
     await up('--no-deps', 'gugu-pages')
+  }
+  // Before the extension's services, which lead to them.
+  if (studio) {
+    await up('--no-deps', '--force-recreate', 'analytics')
+    await up('--no-deps', '--force-recreate', ...studioServices.filter(name => name !== 'analytics'))
   }
   // Before the API opens again: a service that does not come up leaves the server closed, as any other half-way stop does.
   for (const { name, directory } of added) {

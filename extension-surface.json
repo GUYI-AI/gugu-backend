@@ -1,9 +1,10 @@
 [
   { "signature": "hooks.accounts_by_email(text)", "returns": "SETOF text" },
   { "signature": "hooks.additional_storage(text)", "returns": "bigint" },
-  { "signature": "hooks.agent_access(text, text)", "returns": "TABLE(agent_id text, access text)" },
+  { "signature": "hooks.agent_access(text, text)", "returns": "boolean" },
   { "signature": "hooks.agent_born(text, text)", "returns": "void" },
   { "signature": "hooks.capabilities()", "returns": "text[]" },
+  { "signature": "hooks.file_saved(text, jsonb)", "returns": "void" },
   { "signature": "hooks.file_session(uuid, text)", "returns": "TABLE(allowed boolean, session_required boolean)" },
   { "signature": "hooks.friendship_exempt(text, text)", "returns": "boolean" },
   { "signature": "hooks.invite_policy(text, text, text[])", "returns": "text" },

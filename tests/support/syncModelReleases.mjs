@@ -101,7 +101,10 @@ later.push(
   '20270101002400_request_rates',
   '20270101002800_bot_pending_check',
   '20270101003100_account_bots',
-  '20270101003500_agent_access',
+  '20270101004200_bot_wake_hooks',
+  '20270101005000_limit_refusal_codes',
+  '20270101005300_file_saved_hook',
+  '20270101010400_agent_access',
 )
 
 export function rollbackFile(name) {

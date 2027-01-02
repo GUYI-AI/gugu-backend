@@ -19,6 +19,18 @@ function listener(routes: unknown[]) {
 }
 
 describe('Linux setup document service', () => {
+  it('no longer leads to Studio or the database admin API when an extension serves Studio itself', () => {
+    const behind = (prefix: string, cluster: string) => ({ match: { prefix }, route: { cluster } })
+    const routes = [existing, behind('/pg/', 'meta'), behind('/mcp', 'studio'), behind('/rest/v1/', 'rest'), behind('/', 'studio')]
+    const clustersOf = (options?: { studio: boolean }) => {
+      const [lds] = filesGateway(listener(routes), stringify(clusters), {}, options).map((text: string) => parse(text))
+      return lds.resources[0].filter_chains[0].filters[0].typed_config.route_config.virtual_hosts[0].routes
+        .map((r: { route: { cluster: string } }) => r.route.cluster)
+    }
+    expect(clustersOf({ studio: true })).toEqual(['gugu-files', 'gugu-files', 'functions', 'rest'])
+    expect(clustersOf()).toEqual(['gugu-files', 'gugu-files', 'functions', 'meta', 'studio', 'rest', 'studio'])
+  })
+
   it('strips both file prefixes and leaves unrelated routes and clusters intact', () => {
     const others = [existing, { match: { prefix: '/' }, route: { cluster: 'dashboard' } }]
     const [lds, cds] = filesGateway(listener(others), stringify(clusters)).map((text: string) => parse(text))

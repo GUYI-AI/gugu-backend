@@ -57,7 +57,7 @@ pnpm run setup:linux --stack-dir ../gugu-stack
 pnpm run setup:linux --stack-dir ../gugu-stack --client-dir ../gugu
 ```
 
-The defaults are `127.0.0.1:8000` for the API and `127.0.0.1:8025` for the test inbox. To choose different free ports, append `--api-port 18000 --inbox-port 18025` on the first run. Later runs read the stack’s `.env`. The database gets a Docker-assigned loopback port. Studio, Meta and the connection pooler are disabled by default.
+The defaults are `127.0.0.1:8000` for the API and `127.0.0.1:8025` for the test inbox. To choose different free ports, append `--api-port 18000 --inbox-port 18025` on the first run. Later runs read the stack’s `.env`. The database gets a Docker-assigned loopback port. Studio, Meta and the connection pooler are disabled by default. An extension can turn Studio and the log services on behind a login of its own; the API address then no longer leads to Studio or the database admin API, and log entries are kept 7 days for the gateway and 30 for the other services, except sign-in logs, which are never deleted unless you set `KEEP_SOURCES`. Every service’s container log is limited to three files of 20 MB.
 
 Setup generates private settings, runs the application migrations as `postgres` and checks the API. Only the separate [Auth audit index preparation](auth-audit-retention.md) uses the platform owner's script. To back it up, see [Back up](#back-up).
 
@@ -208,6 +208,8 @@ Check and load it with `nginx -t && nginx -s reload`. Any other proxy works if i
 The proxy must add the visitor's address to `X-Forwarded-For`, as the line above does. The sign-in page for `gugu-server login` shows that address and limits requests by it. Setup counts one proxy in front of the gateway when the public URL is HTTPS. With more, set `GUGU_EDGE_PROXY_HOPS` in `.env` to the number of addresses added on the way, the gateway's included, and rerun setup.
 
 In the stack's `.env`, set `SUPABASE_PUBLIC_URL` to your HTTPS origin without a trailing slash, `API_EXTERNAL_URL` to that origin plus `/auth/v1`, and `SITE_URL` to the appropriate return site. Replace the local test inbox with your SMTP provider's `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_ADMIN_EMAIL` and `SMTP_SENDER_NAME`. Some providers want an authorization code or app password in `SMTP_PASS` instead of the mailbox password. Setup allows 200 sign-in mails an hour. To follow your provider's limit, set `GOTRUE_RATE_LIMIT_EMAIL_SENT` in `.env` and rerun setup.
+
+If this server has its own website or remote-tunnel relay, set `GUGU_SITE_ORIGIN` (an https origin), `GUGU_PUBLIC_RELAY_URL` and `GUGU_SERVER_DOWNLOAD_BASE` (where server packages built for this backend are published) in the same `.env` and rerun setup. A client connected by address then gets them from `server-info`; unset, it has neither. **Setting `GUGU_PUBLIC_RELAY_URL` makes the value public:** `server-info` needs no sign-in, so anyone who can reach the server reads it, including the relay token in the URL. The `GUGU_RELAY_URL` used to build clients is never sent.
 
 The sign-in mail is in English and Chinese. To change its subject, set `GOTRUE_MAILER_SUBJECTS_CONFIRMATION` (a new address) and `GOTRUE_MAILER_SUBJECTS_MAGIC_LINK` (a returning one) in `.env` and rerun setup. To change its body, edit `volumes/gugu-mail/otp.html` and keep the six-digit code `{{ .Token }}`.
 
