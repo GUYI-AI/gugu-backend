@@ -11,7 +11,7 @@ const read = file => readFileSync(file, 'utf8')
 // Keep the upstream templates untouched so rerunning setup after an upstream upgrade uses the new routes.
 // pages: exact URL paths an extension serves from the API origin, each to one file of the gugu-pages service.
 // A path whose file is its own index.html is also served with a trailing slash, as web servers do for a directory.
-export function filesGateway(lds, cds, pages = {}) {
+export function filesGateway(lds, cds, pages = {}, { studio = false } = {}) {
   const listeners = parse(lds)
   const clusters = parse(cds)
   const manager = listeners.resources.find(l => l.name === 'supabase')?.filter_chains[0].filters
@@ -50,6 +50,11 @@ export function filesGateway(lds, cds, pages = {}) {
     upstream.name = upstream.load_assignment.cluster_name = 'gugu-pages'
     upstream.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address.socket_address = { address: 'gugu-pages', port_value: 80 }
     clusters.resources.push(upstream)
+  }
+  // An extension that serves Studio itself: the API origin, which every client reaches, no longer leads to it.
+  if (studio) {
+    const host = manager.route_config.virtual_hosts.find(h => h.name === 'supabase_host')
+    host.routes = host.routes.filter(r => !['studio', 'meta'].includes(r.route?.cluster))
   }
   return [listeners, clusters].map(config => stringify(config, { lineWidth: 0 }))
 }
@@ -92,12 +97,12 @@ export function filesImage(source) {
 }
 
 /** The service for the Compose file, and publish(), which writes its gateway configuration. Nothing is written before that. */
-export function prepareFiles(stack, source, { pages, inspect } = {}) {
+export function prepareFiles(stack, source, { pages, inspect, studio } = {}) {
   const envoy = path.join(stack, 'volumes/api/envoy')
   const config = path.join(stack, directory)
   if (existsSync(config) && !lstatSync(config).isDirectory()) throw Error('Expected a document service configuration directory')
   const files = ['lds.template.yaml', 'cds.yaml']
-  const generated = filesGateway(...files.map(name => read(path.join(envoy, name))), pages)
+  const generated = filesGateway(...files.map(name => read(path.join(envoy, name))), pages, { studio })
   const targets = files.map(name => path.join(config, name))
   if (targets.some(file => existsSync(file) && !lstatSync(file).isFile())) throw Error('Expected an ordinary generated Envoy file')
   const publish = () => {
