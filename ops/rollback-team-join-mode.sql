@@ -1,4 +1,4 @@
--- Takes 20270101009000_team_join_mode back. A group set to 'team' becomes approval: that admits nobody who was not
+-- Takes 20270101004700_team_join_mode back. A group set to 'team' becomes approval: that admits nobody who was not
 -- admitted before, and its organization's people ask like everyone else. An extension that replaced
 -- hooks.group_teammate has to be rolled back first.
 BEGIN;
@@ -8,8 +8,8 @@ SELECT pg_advisory_xact_lock(hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
     IF (SELECT max(version) FROM gugu_install.releases WHERE version <> 'foundation-v1')
-        IS DISTINCT FROM '20270101009000_team_join_mode' THEN
-        RAISE EXCEPTION 'Rollback requires 20270101009000_team_join_mode as the latest release';
+        IS DISTINCT FROM '20270101004700_team_join_mode' THEN
+        RAISE EXCEPTION 'Rollback requires 20270101004700_team_join_mode as the latest release';
     END IF;
 END $order$;
 
@@ -60,6 +60,6 @@ DELETE FROM identity.rate_functions WHERE function IN ('chat.join_mode_for', 'ch
 DROP FUNCTION chat.is_team_group(text);
 DROP FUNCTION chat.join_mode_for(text, text, text);
 DROP FUNCTION hooks.group_teammate(text, text);
-DELETE FROM gugu_install.releases WHERE version = '20270101009000_team_join_mode';
+DELETE FROM gugu_install.releases WHERE version = '20270101004700_team_join_mode';
 NOTIFY pgrst, 'reload schema';
 COMMIT;

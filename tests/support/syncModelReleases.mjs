@@ -101,7 +101,8 @@ later.push(
   '20270101002400_request_rates',
   '20270101002800_bot_pending_check',
   '20270101003100_account_bots',
-  '20270101009000_team_join_mode',
+  '20270101004200_bot_wake_hooks',
+  '20270101004700_team_join_mode',
 )
 
 export function rollbackFile(name) {

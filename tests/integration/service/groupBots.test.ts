@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { Client } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { FileReadDeps, Rpc } from '../../../supabase/functions/_shared/attachments-core'
@@ -1103,5 +1103,94 @@ describe('what the shared-deployment run found', () => {
     await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES($1,$2,'member')", [group, agent])
     expect(await refusedAs(member, set, [group, agent, 'active', member]))
       .toMatchObject({ code: '42501', message: 'agent_owner_or_group_manager_required' })
+  })
+})
+
+// 20270101004200_bot_wake_hooks and the MCP connector (bot-api/mcp.ts) over this database. One transaction, so now()
+// does not move: the pace cases age pushed_at instead.
+describe('the MCP connector and the Grok Bot wake hook', () => {
+  const ROUTINE = 'https://api2.cursor.sh/automations/webhook/abc-123_x'
+  const hook = async (user: string, url?: string) => {
+    await db.query('SET LOCAL ROLE service_role')
+    const { rows } = await db.query('SELECT chat.bot_api_wake_hook($1,$2) AS r', [user, url ?? null])
+    await admin()
+    return rows[0].r as Envelope
+  }
+  const queued = async () => (await db.query(
+    "SELECT url, headers, convert_from(body,'UTF8') AS body FROM net.http_request_queue WHERE url=$1 ORDER BY id", [ROUTINE])).rows
+  const age = (bot: string, interval: string) =>
+    db.query(`UPDATE chat.bot_wake_hooks SET pushed_at = now() - interval '${interval}' WHERE agent_user_id=$1`, [bot])
+  const tool = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    const request = new Request(`https://project.example/functions/v1/bot-api/bot${token}/mcp`,
+      { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })
+    const response = await handleBotApiRequest(request, (t, m, a) => api(t, m, a), botFiles(), () => {}, undefined,
+      async () => ({ next: async () => false, close: () => {} }),
+      async (id) => (await db.query('SELECT chat.bot_api_pending($1) AS r', [id])).rows[0].r, hook)
+    const { result } = await response.json() as any
+    expect(result.isError, result.content[0].text).toBeUndefined()
+    return JSON.parse(result.content[0].text)
+  }
+
+  it('reads a message, answers it as the bot, and confirms it', async () => {
+    const bot = await createBot()
+    await say(owner, 'hi @Helper', [bot.agent_user_id])
+    const { event } = await tool(bot.token, 'next_event')
+    expect(event.text).toBe('hi @Helper')
+    await tool(bot.token, 'reply', { update_id: event.update_id, chat_id: event.chat_id, message_id: event.message_id, text: 'here' })
+    expect((await tool(bot.token, 'next_event')).event).toBeNull()
+    expect((await db.query('SELECT content FROM chat.messages WHERE sender_user_id=$1', [bot.agent_user_id])).rows)
+      .toEqual([{ content: 'here' }])
+  })
+
+  it('posts a signed wake that says nothing of the message, once until the bot reads or five minutes pass', async () => {
+    const bot = await createBot()
+    await say(owner, 'before any hook', [bot.agent_user_id])
+    const { key } = await tool(bot.token, 'webhook_key')
+    await say(owner, 'no address yet', [bot.agent_user_id])
+    expect(await queued()).toEqual([])
+    await tool(bot.token, 'set_webhook', { url: ROUTINE })
+
+    await say(owner, 'a secret', [bot.agent_user_id])
+    const [sent] = await queued()
+    expect(sent.body).not.toContain('secret')
+    const [, time, signature] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(sent.headers.Authorization)!
+    expect(signature).toBe(createHmac('sha256', key).update(`${time}.${sent.body}`).digest('hex'))
+
+    await say(owner, 'again', [bot.agent_user_id])
+    expect(await queued()).toHaveLength(1)
+    await age(bot.agent_user_id, '1 second')
+    await tool(bot.token, 'next_event')
+    await say(owner, 'after a read', [bot.agent_user_id])
+    expect(await queued()).toHaveLength(2)
+    await db.query('DELETE FROM chat.bot_polls WHERE agent_user_id=$1', [bot.agent_user_id])
+    await age(bot.agent_user_id, '6 minutes')
+    await say(owner, 'after five minutes', [bot.agent_user_id])
+    expect(await queued()).toHaveLength(3)
+  })
+
+  it('takes no address but a Grok Bot routine, and none before a key', async () => {
+    const bot = await createBot()
+    expect(await hook(bot.agent_user_id, ROUTINE)).toMatchObject({ ok: false, error_code: 400 })
+    await hook(bot.agent_user_id)
+    for (const url of ['http://api2.cursor.sh/automations/webhook/a', 'https://api2.cursor.sh.evil.test/automations/webhook/a',
+      'https://api2.cursor.sh@evil.test/automations/webhook/a', 'https://api2.cursor.sh:444/automations/webhook/a',
+      'https://api2.cursor.sh/automations/webhook/a?next=b', 'https://127.0.0.1/automations/webhook/a',
+      `${ROUTINE}\nhttps://evil.test`]) {
+      expect(await hook(bot.agent_user_id, url), url).toMatchObject({ ok: false, error_code: 400 })
+    }
+    expect(await hook(owner)).toMatchObject({ ok: false, error_code: 404 })
+  })
+
+  it('stops with a replaced token or a disabled bot, and no API role reaches it', async () => {
+    const bot = await createBot()
+    await hook(bot.agent_user_id); await hook(bot.agent_user_id, ROUTINE)
+    await as(owner); await db.query('SELECT identity.set_bot_disabled($1,true)', [bot.agent_user_id]); await admin()
+    await say(owner, 'while off', [bot.agent_user_id])
+    expect(await queued()).toEqual([])
+    await as(owner); await db.query('SELECT identity.rotate_bot_token($1)', [bot.agent_user_id]); await admin()
+    expect((await db.query('SELECT 1 FROM chat.bot_wake_hooks WHERE agent_user_id=$1', [bot.agent_user_id])).rowCount).toBe(0)
+    for (const sql of ['SELECT chat.bot_api_wake_hook($1)', 'SELECT * FROM chat.bot_wake_hooks WHERE agent_user_id=$1']) {
+      expect(await refusedAs(owner, sql, [bot.agent_user_id])).toMatchObject({ code: '42501' })
+    }
   })
 })
