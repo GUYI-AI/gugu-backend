@@ -144,6 +144,22 @@ describe('one actor authority for people and Agents', () => {
     expect(await rejected(() => rpc('set_group_member_role_as', { p_chat_id: room, p_member_user_id: owner, p_role: 'member' }, owner)))
       .toContain('group_owner_role_protected')
   })
+  it('an ordinary Agent changes the picture of a group its owner manages, and nothing else', async () => {
+    const avatar = { avatar_url: 'https://files.invalid/face.svg', avatar_storage_bucket_id: 'chat-media', avatar_storage_object_name: `${room}/group-avatar/face.svg` }
+    const update = (changes: Record<string, unknown>, account: string, actor: string) =>
+      rpc('update_group_as', { p_chat_id: room, p_changes: changes }, account, actor)
+    // A picture is named only once its stored object exists.
+    await db.query("INSERT INTO storage.objects(bucket_id,name) VALUES ('chat-media',$1)", [avatar.avatar_storage_object_name])
+    expect((await update(avatar, owner, memberAgent)).avatar_url).toBe(avatar.avatar_url)
+    expect(await rejected(() => update({ name: 'Renamed' }, owner, memberAgent))).toContain('group_manager_required')
+    expect(await rejected(() => update({ ...avatar, name: 'Renamed' }, owner, memberAgent))).toContain('group_manager_required')
+    // Not seated in the group, though its owner manages it.
+    expect(await rejected(() => update(avatar, owner, freshAgent))).toContain('group_manager_required')
+    // Seated, but its owner does not manage the group.
+    await service()
+    await db.query("INSERT INTO chat.chat_members(chat_id,user_id,role) VALUES ($1,$2,'member')", [room, externalAgent])
+    expect(await rejected(() => update(avatar, outsider, externalAgent))).toContain('group_manager_required')
+  })
   it('allows the human owner and actual group manager to choose an Agent listen mode', async () => {
     expect((await rpc('set_agent_listen_mode_as', { p_chat_id: room, p_agent_user_id: memberAgent, p_mode: 'passive' }, owner)).listen_mode).toBe('passive')
     expect((await rpc('set_agent_listen_mode_as', { p_chat_id: room, p_agent_user_id: memberAgent, p_mode: 'active' }, agentOwner, adminAgent)).listen_mode).toBe('active')
