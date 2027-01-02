@@ -3,6 +3,7 @@
   { "signature": "hooks.additional_storage(text)", "returns": "bigint" },
   { "signature": "hooks.agent_born(text, text)", "returns": "void" },
   { "signature": "hooks.capabilities()", "returns": "text[]" },
+  { "signature": "hooks.file_saved(text, jsonb)", "returns": "void" },
   { "signature": "hooks.file_session(uuid, text)", "returns": "TABLE(allowed boolean, session_required boolean)" },
   { "signature": "hooks.friendship_exempt(text, text)", "returns": "boolean" },
   { "signature": "hooks.group_teammate(text, text)", "returns": "boolean" },
