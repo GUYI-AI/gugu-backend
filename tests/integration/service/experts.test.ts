@@ -290,6 +290,26 @@ describe('experts', () => {
     expect(await readable(f.stranger, id)).toBe(false)
   }))
 
+  it('a skill keeps where its other files are; only a pinned folder of a repository can be named', async () => fixture(async (f) => {
+    const SAVE9 = 'SELECT identity.save_expert($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) AS id'
+    const source = { repo: 'owner/decks', commit: 'b'.repeat(40), path: 'skills/deck-check', sha256: 'a'.repeat(64) }
+    const skill = (extra: object) => [{ name: 'deck-check', description: 'Check a deck', body: '# deck-check', ...extra }]
+    const [{ id }] = await as<{ id: string }>(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert('Slides', skill({ source }))])
+    await as(f.agent, 'SELECT identity.use_expert($1,$2)', [f.agent, id])
+    expect(await as(f.agent, 'SELECT name, source FROM identity.agent_expert_skills_as($1)', [f.agent])).toEqual([{ name: 'deck-check', source }])
+    expect(await as(f.agent, 'SELECT source FROM identity.expert_skills_as($1,$2)', [f.agent, id])).toEqual([{ source }])
+    // Rewriting the skill's text keeps its files; the market's next version says where the files are.
+    const [{ id: copy }] = await as<{ id: string }>(f.stranger, INSTALL, ['ppt', '1.0.0', marketExpert('Slides', skill({ source }))])
+    await as(f.stranger, SAVE9, [...saveArgs(copy), JSON.stringify(skill({ body: '# mine' }))])
+    expect(await as(f.stranger, 'SELECT source FROM identity.expert_skills WHERE expert_id = $1', [copy])).toEqual([{ source }])
+    // An update whose skill is one file again drops the source, sent as null or not at all.
+    await as(f.owner, INSTALL, ['ppt', '1.1.0', marketExpert('Slides', skill({}))])
+    expect(await as(f.agent, 'SELECT source FROM identity.agent_expert_skills_as($1)', [f.agent])).toEqual([{ source: null }])
+    for (const bad of [{ ...source, repo: 'https://example.test/x' }, { ...source, path: 'skills/../..' }, { ...source, path: '/etc' }, { ...source, commit: 'main' }, { path: source.path }, 'x']) {
+      expect(await refused(f.owner, INSTALL, ['ppt', '1.2.0', marketExpert('Slides', skill({ source: bad }))])).toBe('23514')
+    }
+  }))
+
   it('a removed market expert comes back as the same expert; one the account rewrites is its own and the market\'s is installed beside it', async () => fixture(async (f) => {
     const [{ id }] = await as<{ id: string }>(f.owner, INSTALL, ['ppt', '1.0.0', marketExpert()])
     await as(f.owner, 'SELECT identity.remove_expert($1)', [id])
