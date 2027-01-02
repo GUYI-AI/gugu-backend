@@ -1,4 +1,4 @@
--- Takes 20270101010400_agent_access back: chat.get_or_create_dm compares the agent's owner itself again, and the hook and
+-- Takes 20270101005940_agent_access back: chat.get_or_create_dm compares the agent's owner itself again, and the hook and
 -- identity.directory are gone (a client that reads people from that view can no longer read them).
 -- An extension that replaced hooks.agent_access must be rolled back first; what it allowed is refused afterwards.
 BEGIN;
@@ -8,8 +8,8 @@ SELECT pg_advisory_xact_lock(hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
     IF (SELECT max(version) FROM gugu_install.releases WHERE version <> 'foundation-v1')
-        IS DISTINCT FROM '20270101010400_agent_access' THEN
-        RAISE EXCEPTION 'Rollback requires 20270101010400_agent_access as the latest release';
+        IS DISTINCT FROM '20270101005940_agent_access' THEN
+        RAISE EXCEPTION 'Rollback requires 20270101005940_agent_access as the latest release';
     END IF;
 END $order$;
 
@@ -46,5 +46,5 @@ DROP VIEW identity.directory;
 DROP FUNCTION identity.openable(text);
 DELETE FROM identity.rate_functions WHERE function = 'identity.openable';
 DROP FUNCTION hooks.agent_access(text, text);
-DELETE FROM gugu_install.releases WHERE version = '20270101010400_agent_access';
+DELETE FROM gugu_install.releases WHERE version = '20270101005940_agent_access';
 COMMIT;
