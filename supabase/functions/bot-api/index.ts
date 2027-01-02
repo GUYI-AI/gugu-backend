@@ -13,7 +13,7 @@ import { Refusal as MemberRefusal } from '../_shared/attachments-core.ts'
 import { WORKSPACE_TEXT_MAX_BYTES, workspaceTextKind } from '../_shared/document-import-core.ts'
 import { publishableKey, secretKey } from '../_shared/project-keys.ts'
 import { botFiles } from './download.ts'
-import { handleBotApiRequest, RpcError, rpcCall } from './handler.ts'
+import { type Envelope, handleBotApiRequest, RpcError, rpcCall } from './handler.ts'
 import { botWaits } from './updates.ts'
 import { botUpload } from './upload.ts'
 import { serve } from '../_shared/serve.ts'
@@ -57,11 +57,17 @@ const pending = async (botId: string) => {
   return data === true
 }
 
+const hooks = async (userId: string, url?: string) => {
+  const { data, error } = await client().rpc('bot_api_wake_hook', { p_bot: userId, p_url: url ?? null })
+  if (error) throw new RpcError(error.code, error.hint)
+  return data as Envelope
+}
+
 const log = (event: Record<string, string | number>) => console.log(JSON.stringify(event))
 
 serve('default', async (request) => {
   try {
-    return await handleBotApiRequest(request, call, files, log, upload, waits, pending)
+    return await handleBotApiRequest(request, call, files, log, upload, waits, pending, hooks)
   } catch (error) {
     // A database failure names its code (in the error's name) and HINT, never its message.
     log({ fn: 'bot-api', outcome: 'error', reason: error instanceof Error ? error.name : 'unknown',

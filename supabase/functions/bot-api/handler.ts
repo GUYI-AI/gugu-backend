@@ -4,6 +4,7 @@
 //
 //   GET|POST …/bot-api/bot<token>/<method>   parameters in the query string, a urlencoded form or a JSON body;
 //                                            sendDocument also a multipart/form-data body with the file
+//   POST     …/bot-api/bot<token>/mcp        the same bot as a remote MCP connector (mcp.ts)
 //   GET      …/bot-api/file/bot<token>/<file_path>   a file's bytes, file_path as getFile gave it (each segment
 //            percent-encoded, as a URL path carries it; decoded here)
 //   GET      …/bot-api/bot/hasPending?id=<bot id>   whether updates wait for that bot, true or false, with no token: for a
@@ -27,6 +28,7 @@
 
 import { type DbError, Refusal as MemberRefusal, refusalFromDb, tooLarge } from '../_shared/attachments-core.ts'
 import { BotAnswer, type BotFiles, downloadFile as fileBytes, getFile as fileOf } from './files.ts'
+import { handleMcp, type McpBot, ToolError } from './mcp.ts'
 import { boundaryOf, MultipartError, readForm } from './multipart.ts'
 import type { Waits } from './updates.ts'
 
@@ -732,6 +734,44 @@ async function asBot(call: Call, files: BotFiles, token: string, read: (deps: Aw
   }
 }
 
+/** The connector's bot (mcp.ts): each of its reads and writes is a Bot API call of this token's. */
+function mcpBot(call: Call, token: string, userId: string, waits: Waits, pending: Pending, hooks: Hooks, gone: AbortSignal): McpBot {
+  const answered = <T>(answer: Envelope): T => {
+    if (!answer.ok) throw new ToolError(answer.description)
+    return answer.result as T
+  }
+  return {
+    // A waiting read of one second: a short one is refused within 30 seconds of the last.
+    next: async () => answered<{ update_id: number; message: Record<string, unknown> }[]>(
+      await getUpdates(call, token, { timeout: '1', limit: '1' }, waits, gone))[0] ?? null,
+    confirm: async (updateId) => {
+      const answer = await call(token, 'getUpdates', { offset: String(updateId + 1), limit: '1' })
+      // The offset is taken before the short-poll limit refuses the read that would follow it.
+      if (!answer.ok && answer.error_code !== 429) throw new ToolError(answer.description)
+    },
+    send: async (chatId, messageId, threadId, text) => answered(await sendMessage(call, token,
+      { chat_id: chatId, message_thread_id: threadId, reply_to_message_id: messageId, text })),
+    pending: () => pending(token.slice(0, token.indexOf(':'))),
+    listen: () => waits(userId, gone),
+    hook: async (url) => answered(await hooks(userId, url)),
+  }
+}
+
+/** One POST of the connector. A token the database refuses is refused before anything is read as MCP. */
+async function connector(request: Request, call: Call, token: string, waits: Waits, pending: Pending, hooks: Hooks): Promise<Response> {
+  if (request.method !== 'POST') return refuse(405, 'Method Not Allowed')
+  const me = await call(token, '_bot', {})
+  if (!me.ok) return reply(me)
+  const text = await readBody(request)
+  if (text === null) return refuse(413, 'Request Entity Too Large')
+  let message: unknown
+  try { message = JSON.parse(text) } catch { return refuse(400, 'Bad Request: invalid JSON') }
+  const bot = mcpBot(call, token, (me.result as { user_id: string }).user_id, waits, pending, hooks, request.signal)
+  const answer = await handleMcp(message, bot, request.signal)
+  if (!answer) return new Response(null, { status: 202 })
+  return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+}
+
 export const TOKEN_HEADER = 'x-gugu-bot-token'
 /** The token of a `bot<token>` path segment, or of the header when the host's nginx took it out of the segment. */
 function tokenOf(part: string | undefined, request: Request): string | null {
@@ -752,9 +792,12 @@ async function downloadFile(rest: string[], token: string, call: Call, files: Bo
 
 /** Whether updates wait for the bot with this public id (chat.bot_api_pending). */
 export type Pending = (botId: string) => Promise<boolean>
+/** The webhook routine of a bot whose token was checked (chat.bot_api_wake_hook): a new key, or its address. */
+export type Hooks = (userId: string, url?: string) => Promise<Envelope>
 
 export async function handleBotApiRequest(request: Request, call: Call, files: BotFiles, log: Log = () => {},
-  upload?: Upload, waits?: Waits, pending?: Pending): Promise<Response> {
+  upload?: Upload, waits?: Waits, pending?: Pending,
+  hooks?: Hooks): Promise<Response> {
   const url = new URL(request.url)
   const parts = url.pathname.split('/').filter((part) => part !== '')
   const at = parts.lastIndexOf('bot-api')
@@ -777,6 +820,11 @@ export async function handleBotApiRequest(request: Request, call: Call, files: B
   if (request.method !== 'GET' && request.method !== 'POST') return refuse(405, 'Method Not Allowed')
   const method = rest[1].toLowerCase()
   try {
+    if (method === 'mcp' && waits && pending && hooks) {
+      const response = await connector(request, call, token, waits, pending, hooks)
+      log({ fn: 'bot-api', method, outcome: response.ok ? 'ok' : String(response.status) })
+      return response
+    }
     const form = method === 'senddocument' && request.method === 'POST' && /^multipart\/form-data/i.test(request.headers.get('content-type') ?? '')
     const params = form ? {} : await parameters(request, url)
     const answer = form ? await sendDocumentForm(request, url, call, token, upload, log)
