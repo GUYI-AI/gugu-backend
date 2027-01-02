@@ -236,6 +236,21 @@ describe('one download contract with optional provider throttling',()=>{
       expect(f.storageSignedUrl).not.toHaveBeenCalled()
     }
   })
+  it('tells the database a person is saving the file only when the request says so', async () => {
+    const saved=async(extra:Record<string,unknown>,settle?:(f:ReturnType<typeof fixture>)=>void)=>{
+      const f=fixture()
+      settle?.(f)
+      const answer=await handleFileDownload(f.deps,'reader',{ref:{message_id:'m'},request_id:request,...extra})
+      return {answer,calls:vi.mocked(f.deps.serviceRpc).mock.calls.filter(([fn])=>fn==='file_saved')}
+    }
+    const marked=await saved({save:true})
+    expect(marked.calls).toEqual([['file_saved',{p_user_id:'reader',p_ref:{message_id:'m'}}]])
+    expect(marked.answer).toEqual((await saved({})).answer)
+    for(const extra of [{},{save:false},{save:true,preview:true},{save:true,as:'agent'}]) expect((await saved(extra)).calls).toEqual([])
+    const refused=await saved({save:true},f=>f.userRpc.mockResolvedValue({data:{status:'gone'},error:null}))
+    expect(refused.calls).toEqual([])
+    await expect(saved({save:'yes'})).rejects.toMatchObject({status:400,code:'invalid'})
+  })
   it('passes an optional valid rate through the same signer and rejects invalid declarations before provider signing',async()=>{
     const f=fixture('oss',{download_link_bits_per_second:819200})
     await handleFileDownload(f.deps,'reader',{ref:{message_id:'m'},request_id:request})

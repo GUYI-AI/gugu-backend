@@ -82,6 +82,16 @@ export async function handleFileResolve(deps:FileReadDeps,user:string,body:Recor
 }
 
 export async function handleFileDownload(deps:FileReadDeps,user:string,body:Record<string,unknown>) {
+  if (body.save!==undefined&&typeof body.save!=='boolean') throw new Refusal(400,'invalid','save must be a boolean')
+  const answer=await fileDownload(deps,user,body)
+  // `save`: the person is keeping the file, not looking at it. A preview and an agent's download (`as`) are not that.
+  if (body.save===true&&body.preview!==true&&(body.as===undefined||body.as===user)&&(answer as {status?:unknown}).status==='ready') {
+    await call(deps.serviceRpc,'file_saved',{p_user_id:user,p_ref:fileRef(body.ref)})
+  }
+  return answer
+}
+
+async function fileDownload(deps:FileReadDeps,user:string,body:Record<string,unknown>) {
   if (typeof body.request_id!=='string'||!UUID.test(body.request_id)) throw new Refusal(400,'invalid','request_id must be a uuid')
   if (body.origin!==undefined&&typeof body.origin!=='boolean') throw new Refusal(400,'invalid','origin must be a boolean')
   // A document's current text comes in the answer itself (at most the 1 MiB of a live text file): no object, no link.
