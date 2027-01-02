@@ -1,4 +1,4 @@
--- Takes 20270101003700_limit_refusal_codes back: limit refusals other than file transfers say 'resource_limit' again,
+-- Takes 20270101005000_limit_refusal_codes back: limit refusals other than file transfers say 'resource_limit' again,
 -- and entries into a full group raise the sentence with no code.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -7,8 +7,8 @@ SELECT pg_advisory_xact_lock(hashtextextended('gugu:foundation-install:v1', 0));
 DO $order$
 BEGIN
     IF (SELECT max(version) FROM gugu_install.releases WHERE version <> 'foundation-v1')
-        IS DISTINCT FROM '20270101003700_limit_refusal_codes' THEN
-        RAISE EXCEPTION 'Rollback requires 20270101003700_limit_refusal_codes as the latest release';
+        IS DISTINCT FROM '20270101005000_limit_refusal_codes' THEN
+        RAISE EXCEPTION 'Rollback requires 20270101005000_limit_refusal_codes as the latest release';
     END IF;
 END $order$;
 
@@ -81,5 +81,5 @@ SELECT pg_temp.limit_patch('chat_private.check_friend_growth()',
 SELECT pg_temp.limit_patch('chat_private.check_resource(jsonb,text,bigint,bigint)',
   $$ELSE 'limit_'||k END$$, $$ELSE 'resource_limit' END$$);
 
-DELETE FROM gugu_install.releases WHERE version = '20270101003700_limit_refusal_codes';
+DELETE FROM gugu_install.releases WHERE version = '20270101005000_limit_refusal_codes';
 COMMIT;

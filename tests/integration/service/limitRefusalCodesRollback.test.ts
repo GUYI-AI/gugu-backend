@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
 import { rewindLaterReleases } from '../../support/opsRollback'
 
 /**
- * 20270101003700_limit_refusal_codes: the codes are asserted where each limit is tested. Here only its rollback,
+ * 20270101005000_limit_refusal_codes: the codes are asserted where each limit is tested. Here only its rollback,
  * which rewinds releases and so runs alone.
  */
 const FUNCTIONS = ['chat_private.check_resource(jsonb,text,bigint,bigint)', 'chat_private.check_friend_growth()',
@@ -41,7 +41,7 @@ it('takes every code back, and the migration applies again on what it leaves', a
   expect(before.join('\n')).not.toMatch(/limit_(?:peer_friends|group_)|'limit_'/)
   expect(await closed()).toEqual([])
   expect((await db.query("SELECT to_regprocedure('chat_private.refuse_group_add(text,text,text,text)') AS f")).rows).toEqual([{ f: null }])
-  await db.query(readFileSync(new URL('../../../supabase/migrations/20270101003700_limit_refusal_codes.sql', import.meta.url), 'utf8'))
+  await db.query(readFileSync(new URL('../../../supabase/migrations/20270101005000_limit_refusal_codes.sql', import.meta.url), 'utf8'))
   expect(await definitions()).toEqual(coded)
   expect(await closed()).toEqual([])
 })

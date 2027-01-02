@@ -15,3 +15,12 @@ describe('server-info', () => {
     expect(serverInfo(new Request(URL_), undefined).status).toBe(500)
   })
 })
+
+describe('what an installation declares about itself', () => {
+  it('sends the website and relay the operator set, and neither when unset', async () => {
+    const info = (declared: { site?: string; relay?: string }) => serverInfo(new Request(URL_), 'k', declared).json()
+    expect(await info({ site: 'https://site.example', relay: 'frp+wss://t@relay.example' }))
+      .toEqual({ service: 'gugu', anonKey: 'k', site: 'https://site.example', relay: 'frp+wss://t@relay.example' })
+    expect(await info({ site: '', relay: undefined, serverDownload: '' })).toStrictEqual({ service: 'gugu', anonKey: 'k' })
+  })
+})
