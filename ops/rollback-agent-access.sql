@@ -1,4 +1,5 @@
--- Takes 20270101010400_agent_access back: chat.get_or_create_dm compares the agent's owner itself again and the hook is gone.
+-- Takes 20270101010400_agent_access back: chat.get_or_create_dm compares the agent's owner itself again, and the hook and
+-- identity.directory are gone (a client that reads people from that view can no longer read them).
 -- An extension that replaced hooks.agent_access must be rolled back first; what it allowed is refused afterwards.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -41,6 +42,9 @@ BEGIN
     END LOOP;
 END $patch$;
 
+DROP VIEW identity.directory;
+DROP FUNCTION identity.openable(text);
+DELETE FROM identity.rate_functions WHERE function = 'identity.openable';
 DROP FUNCTION hooks.agent_access(text, text);
 DELETE FROM gugu_install.releases WHERE version = '20270101010400_agent_access';
 COMMIT;

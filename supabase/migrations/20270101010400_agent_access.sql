@@ -1,6 +1,7 @@
 -- One question, asked of the hook: may this person open this agent's private conversation? The default answers yes for
 -- the agent's owner and no for everyone else, which is what chat.get_or_create_dm compared for itself before. An
--- extension may replace the hook.
+-- extension may replace the hook. A client reads the same answer as `openable` in identity.directory, so it compares
+-- no owner itself.
 -- Rollback: ops/rollback-agent-access.sql
 SET LOCAL lock_timeout = '5s';
 
@@ -12,6 +13,25 @@ BEGIN
       WHERE u.id = p_agent AND u.type = 'agent' AND u.owner_user_id = p_person);
 END $$;
 REVOKE ALL ON FUNCTION hooks.agent_access(text, text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- hooks.agent_access for the signed-in account itself.
+CREATE FUNCTION identity.openable(p_agent text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog
+AS $$ SELECT hooks.agent_access(auth.uid()::text, p_agent) IS TRUE $$;
+REVOKE ALL ON FUNCTION identity.openable(text) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION identity.openable(text) TO authenticated;
+SELECT identity.rate_limit('identity.openable', 'default');
+
+-- What a client reads people from: identity.users as the signed-in account may read it (the view runs with the
+-- reader's own column privileges and row rules), and `openable`. A computed column of the table itself would need the
+-- privilege on every column, which nobody has.
+CREATE VIEW identity.directory WITH (security_invoker = true) AS
+ SELECT u.id, u.gugu_number, u.display_name, u.avatar, u.bio, u.type, u.owner_user_id, u.desired_status, u.removed_at,
+    u.session_archived_at, u.session_lifecycle_revision, u.device_id, u.category, u.is_official, u.created_at,
+    u.updated_at, u.onboarded_at, identity.openable(u.id) AS openable
+   FROM identity.users u;
+REVOKE ALL ON identity.directory FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON identity.directory TO authenticated;
 
 -- Only the comparison and the refusal's hint change, in the installed definition, so what other releases put into the
 -- function stays. Replacing it revokes its client grants (gg_revoke_public_execute_on_functions), so they are put back.

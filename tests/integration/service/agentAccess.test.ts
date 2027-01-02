@@ -64,10 +64,32 @@ const refused = {
 const answer = (sql: string) => db.query(`CREATE OR REPLACE FUNCTION hooks.agent_access(p_person text, p_agent text)
   RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog AS $$ SELECT ${sql} $$`)
 
+/** What one signed-in person reads of the agent in identity.directory. */
+async function read(uid: string): Promise<unknown> {
+  await db.query('SET LOCAL ROLE authenticated')
+  await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: uid, role: 'authenticated' })])
+  const { rows } = await db.query('SELECT display_name, openable FROM identity.directory WHERE id = $1', [agent])
+  await db.query('RESET ROLE')
+  return rows[0]
+}
+
 describe('the same outcomes as before', () => {
   it('opens for the owner and refuses everyone else', async () => {
     expect(await open(owner)).toEqual({ opened: true })
     expect(await open(other)).toEqual(refused)
+  })
+})
+
+describe('the identity a client reads says whether it may open it', () => {
+  it('is the hook\'s answer for the reader, under the table\'s own row rules', async () => {
+    // An agent's row reaches only people it has to do with: the view keeps that.
+    expect(await read(other)).toBeUndefined()
+    await db.query("INSERT INTO identity.friend_requests(sender_id,receiver_id,status) VALUES ($1,$2,'pending')", [other, agent])
+    expect(await read(other)).toEqual({ display_name: 'access', openable: false })
+    expect(await read(owner)).toEqual({ display_name: 'access', openable: true })
+    await answer(`p_person = '${other}'`)
+    expect(await read(other)).toEqual({ display_name: 'access', openable: true })
+    expect(await read(owner)).toEqual({ display_name: 'access', openable: false })
   })
 })
 
