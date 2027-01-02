@@ -1,6 +1,7 @@
 [
   { "signature": "hooks.accounts_by_email(text)", "returns": "SETOF text" },
   { "signature": "hooks.additional_storage(text)", "returns": "bigint" },
+  { "signature": "hooks.agent_access(text, text)", "returns": "boolean" },
   { "signature": "hooks.agent_born(text, text)", "returns": "void" },
   { "signature": "hooks.capabilities()", "returns": "text[]" },
   { "signature": "hooks.file_saved(text, jsonb)", "returns": "void" },

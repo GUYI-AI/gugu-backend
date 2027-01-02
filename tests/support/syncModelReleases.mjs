@@ -107,6 +107,7 @@ later.push(
   '20270101005700_capabilities_for_service_role',
   '20270101005800_team_join_mode',
   '20270101005930_agent_sets_managed_group_avatar',
+  '20270101005940_agent_access',
 )
 
 export function rollbackFile(name) {
