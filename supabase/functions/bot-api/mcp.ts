@@ -29,6 +29,8 @@ export class ToolError extends Error {}
 const WAKE_WAIT_MS = 50_000
 const REWAKE_MS = 5 * 60_000
 const LOOK_MS = 3_000
+// pending() is a stored answer for up to five seconds (chat.bot_api_pending): "nothing" may be older than the message.
+const STORED_MS = 5_500
 
 const READ = { readOnlyHint: true, openWorldHint: false }
 const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
@@ -78,13 +80,16 @@ async function wake(bot: McpBot, wokeAt: number | undefined, gone: AbortSignal):
   const wait = await bot.listen()
   try {
     let woke = wokeAt
+    // A message may be there that a stored answer does not show: before this call, or at a signal.
+    let signalled = true
     for (;;) {
       const waiting = await bot.pending()
       if (!waiting) woke = undefined
       else if (woke === undefined || Date.now() - woke * 1000 >= REWAKE_MS) return { wake: true, woke_at: Math.floor(Date.now() / 1000) }
       if (Date.now() >= until || gone.aborted) return woke === undefined ? { wake: false } : { wake: false, woke_at: woke }
       // Confirming signals nothing, so a woken agent's progress is looked for.
-      await wait.next(woke === undefined ? until : Math.min(until, Date.now() + LOOK_MS))
+      const again = woke !== undefined ? LOOK_MS : signalled ? STORED_MS : WAKE_WAIT_MS
+      signalled = await wait.next(Math.min(until, Date.now() + again))
     }
   } finally {
     wait.close()

@@ -11,7 +11,7 @@ const row: MessageRow = {
   from: { id: 108369, type: 'human', name: 'Ann', is_bot: false }, content: '@Helper hi', content_type: 'text',
 }
 
-function harness(options: { rows?: MessageRow[]; waiting?: () => boolean; refuse?: Record<string, Envelope> } = {}) {
+function harness(options: { rows?: MessageRow[]; waiting?: () => boolean; refuse?: Record<string, Envelope>; signal?: Promise<void> } = {}) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = []
   const call = async (_token: string, method: string, args: Record<string, unknown>): Promise<Envelope> => {
     calls.push({ method, args })
@@ -20,8 +20,13 @@ function harness(options: { rows?: MessageRow[]; waiting?: () => boolean; refuse
     if (method === 'getUpdates') return { ok: true, result: args.offset ? [] : options.rows ?? [] }
     return { ok: true, result: { ...row, message_id: 43, content: String(args.text) } }
   }
+  let signal = options.signal
   const waits: Waits = async () => ({
-    next: (until) => new Promise((resolve) => setTimeout(() => resolve(false), Math.max(0, until - Date.now()))),
+    next: (until) => new Promise((resolve) => {
+      setTimeout(() => resolve(false), Math.max(0, until - Date.now()))
+      // Delivered once, as a real wait hands a signal out.
+      void signal?.then(() => { signal = undefined; resolve(true) })
+    }),
     close: () => {},
   })
   const post = (body: unknown) => handleBotApiRequest(new Request(URL, { method: 'POST', body: JSON.stringify(body) }), call,
@@ -100,5 +105,36 @@ describe('bot-api mcp', () => {
     expect((await wake({ woke_at: Math.floor(Date.now() / 1000) - 301 })).wake).toBe(true)
     waiting = false
     expect(await wake({ woke_at: Math.floor(Date.now() / 1000) })).toEqual({ wake: false })
+  })
+
+  // chat.bot_api_pending computes at most once in five seconds a bot and answers with that in between.
+  const stored = (there: () => boolean) => {
+    let at = -Infinity, answer = false
+    return () => {
+      if (Date.now() - at >= 5_000) { at = Date.now(); answer = there() }
+      return answer
+    }
+  }
+
+  it('looks again when the stored pending answer is older than the message', async () => {
+    vi.useFakeTimers({ now: 1_000_000_000 })
+    // Signalled 7 s into the wait, 1.5 s after an answer of "nothing" was stored.
+    let there = false, signal!: () => void, answered: string | undefined
+    const { tool } = harness({ waiting: stored(() => there), signal: new Promise<void>((resolve) => { signal = resolve }) })
+    void tool('wake').then((answer) => { answered = answer.text })
+    await vi.advanceTimersByTimeAsync(7_000)
+    there = true
+    signal()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(JSON.parse(answered!).wake).toBe(true)
+
+    // Come before the call, so no signal will say so.
+    let early = false, second: string | undefined
+    const waiting = stored(() => early)
+    waiting()
+    early = true
+    void harness({ waiting }).tool('wake').then((answer) => { second = answer.text })
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(JSON.parse(second!).wake).toBe(true)
   })
 })

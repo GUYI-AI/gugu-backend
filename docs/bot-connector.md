@@ -48,6 +48,10 @@ Claude Code cloud session waits in its place and sends Duet one line.
 model turns, a day. They count against the owner's Claude usage limits, and once a limit is reached nothing wakes Duet
 until it resets. Raising the session's tool timeout does not help: the wait ends on the server.
 
+Each Duet watcher is almost always waiting, so it holds one of the places that
+[bots waiting for messages](bot-updates-waiting.md) puts at about 20, and the count query there does not see it (a
+watcher does not call `getUpdates`): count the watchers on top.
+
 **Tried with a real Claude Duet:** adding the connector, and answering a group message when told to (7 seconds from that
 line to the reply, no confirmation asked). **Not yet tried:** the watcher session waking Duet by itself.
 
