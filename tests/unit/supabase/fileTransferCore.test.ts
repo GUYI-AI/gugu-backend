@@ -244,12 +244,26 @@ describe('one download contract with optional provider throttling',()=>{
       return {answer,calls:vi.mocked(f.deps.serviceRpc).mock.calls.filter(([fn])=>fn==='file_saved')}
     }
     const marked=await saved({save:true})
-    expect(marked.calls).toEqual([['file_saved',{p_user_id:'reader',p_ref:{message_id:'m'}}]])
+    expect(marked.calls).toEqual([['file_saved',{p_user_id:'reader',p_ref:{message_id:'m'}},expect.any(AbortSignal)]])
     expect(marked.answer).toEqual((await saved({})).answer)
     for(const extra of [{},{save:false},{save:true,preview:true},{save:true,as:'agent'}]) expect((await saved(extra)).calls).toEqual([])
     const refused=await saved({save:true},f=>f.userRpc.mockResolvedValue({data:{status:'gone'},error:null}))
     expect(refused.calls).toEqual([])
     await expect(saved({save:'yes'})).rejects.toMatchObject({status:400,code:'invalid'})
+  })
+  it.each([
+    ['fails', async () => ({ data: null, error: { message: 'permission denied for account reader', code: '42501' } }), '42501'],
+    // As supabase-js 2.110.9 answers a call its signal aborted: an `error` with no code, not a throw.
+    ['hangs', (signal: AbortSignal) => new Promise(resolve => signal.addEventListener('abort',
+      () => resolve({ data: null, error: { message: 'TimeoutError: The operation was aborted due to timeout', code: '' } }))), undefined],
+  ] as const)('gives the link although the saved-file record %s, and logs no account', async (_, record, code) => {
+    const f=fixture(),warn=vi.spyOn(console,'warn').mockImplementation(()=>{})
+    f.deps.serviceRpc=vi.fn(async(fn:string,_args:unknown,signal?:AbortSignal)=>fn==='file_saved'?record(signal!):{data:{},error:null}) as never
+    const started=Date.now()
+    expect(await handleFileDownload(f.deps,'reader',{ref:{message_id:'m'},request_id:request,save:true})).toMatchObject({status:'ready',url:expect.any(String)})
+    expect(Date.now()-started).toBeLessThan(2000)
+    expect(warn.mock.calls).toEqual([[JSON.stringify({fn:'attachments',stage:'file_saved_failed',...(code?{db_code:code}:{})})]])
+    warn.mockRestore()
   })
   it('passes an optional valid rate through the same signer and rejects invalid declarations before provider signing',async()=>{
     const f=fixture('oss',{download_link_bits_per_second:819200})

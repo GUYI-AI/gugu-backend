@@ -1,5 +1,6 @@
 import { storageUnavailable, type AttachmentsDeps, type FileReadDeps, type Rpc, call, objectStorage, Refusal, SESSION_ATTACHMENTS_RETIRED } from './attachments-core.ts'
 import { type AttachmentObjectStorage, ObjectStorageError } from './object-storage.ts'
+import { logDbCode } from './log-db-code.ts'
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function fileRef(value:unknown):Record<string,unknown> {
@@ -86,7 +87,10 @@ export async function handleFileDownload(deps:FileReadDeps,user:string,body:Reco
   const answer=await fileDownload(deps,user,body)
   // `save`: the person is keeping the file, not looking at it. A preview and an agent's download (`as`) are not that.
   if (body.save===true&&body.preview!==true&&(body.as===undefined||body.as===user)&&(answer as {status?:unknown}).status==='ready') {
-    await call(deps.serviceRpc,'file_saved',{p_user_id:user,p_ref:fileRef(body.ref)})
+    // The link is ready: a record that fails or hangs costs at most this wait and never the download. supabase-js
+    // answers an aborted call with an `error`, it does not throw.
+    const {error}=await deps.serviceRpc('file_saved',{p_user_id:user,p_ref:fileRef(body.ref)},AbortSignal.timeout(800))
+    if (error) console.warn(JSON.stringify({fn:'attachments',stage:'file_saved_failed',...logDbCode(error)}))
   }
   return answer
 }
