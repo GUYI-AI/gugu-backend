@@ -104,6 +104,7 @@ later.push(
   '20270101004200_bot_wake_hooks',
   '20270101005000_limit_refusal_codes',
   '20270101005300_file_saved_hook',
+  '20270101005700_capabilities_for_service_role',
   '20270101010400_agent_access',
 )
 
