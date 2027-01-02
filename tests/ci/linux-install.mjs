@@ -379,6 +379,20 @@ async function withExtension() {
   done(setup())
   await present(5)
   console.log('Restored to a new directory with accounts, messages, files and documents.')
+
+  // A container of the extension takes the API port over, is recognised as its holder on a repeat, and gives it back.
+  const publishes = service => run('docker', ['compose', 'ps', '--format', '{{.Ports}}', service], stack).includes(new URL(origin).port + '->')
+  appendFileSync(envFile(), 'SAMPLE_TAKES_API_PORT=1\n')
+  for (const runs of [6, 7]) {
+    done(setup())
+    assert.deepEqual(['gugu-web', 'api-gw'].map(publishes), [true, false])
+    await present(runs)
+  }
+  writeFileSync(envFile(), readFileSync(envFile(), 'utf8').replace('SAMPLE_TAKES_API_PORT=1\n', ''))
+  done(setup())
+  assert.deepEqual(['gugu-web', 'api-gw'].map(publishes), [false, true])
+  await present(8)
+  console.log('The extension took the API port over and gave it back.')
 }
 
 // The old release takes its document service's base image from public.ecr.aws, whose anonymous quota runs out on shared

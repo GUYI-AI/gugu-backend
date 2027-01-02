@@ -25,7 +25,9 @@ import { pathToFileURL } from 'node:url'
  *                            A container of its own, { name, directory, port, publish, environment }: its image is built
  *                            from `directory`, which holds a Dockerfile, and is built or loaded before any service stops.
  *                            `publish(settings)` is its list of Compose ports, the only ones that may leave this machine.
- *                            `portInUse` is what to tell the operator when something else holds one of them
+ *                            `portInUse` is what to tell the operator when something else holds one of them.
+ *                            `takesApiPort(settings)`, optional: true when this container publishes 127.0.0.1 on the API's
+ *                            port (API_GW_HTTP_PORT) and the gateway publishes nothing
  *   studio                   optional. true: Supabase Studio and the log services run, and the API origin stops serving Studio
  *                            and the database admin API. Studio has no login of its own: a service of the extension serves it,
  *                            from studio:3000, behind one (DASHBOARD_USERNAME and DASHBOARD_PASSWORD of the stack .env)

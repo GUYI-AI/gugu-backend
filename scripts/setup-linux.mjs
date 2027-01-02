@@ -211,6 +211,9 @@ const studioServices = studio ? studioNames : []
 const databaseCommand = [...template.services.db.command, '-c', 'max_files_per_process=700']
 // Sign-in mails an hour. Auth's own 30 is used up by one team signing in on its first day. An extension may say otherwise.
 const signInEnvironment = { GOTRUE_RATE_LIMIT_EMAIL_SENT: '${GOTRUE_RATE_LIMIT_EMAIL_SENT:-200}', ...extension?.authEnvironment?.(settings) }
+// The extension's container that answers on the API's port in the gateway's place, so that a proxy already pointed at that
+// port reaches it unchanged. The gateway then publishes nothing.
+const front = added.find(service => !service.entry && service.takesApiPort?.(settings))
 const composed = `x-patient: &patient
   start_period: 240s
 # Without a limit a container's log grows until the disk is full.
@@ -234,7 +237,7 @@ ${studio ? studio.services : `  studio:
   api-gw:
     container_name: !reset null
     healthcheck: *patient
-    ports: !override ["127.0.0.1:\${API_GW_HTTP_PORT:-8000}:8000"]
+    ports: !override ${front ? '[]' : '["127.0.0.1:\${API_GW_HTTP_PORT:-8000}:8000"]'}
 ${documents ? `    volumes:
       - ./volumes/gugu-files/lds.template.yaml:/etc/envoy/lds.template.yaml:ro
       - ./volumes/gugu-files/cds.yaml:/etc/envoy/cds.yaml:ro
@@ -327,7 +330,10 @@ const planned = configured('-', overrides)
 const active = run('docker', ['ps','-a','--filter','label=com.docker.compose.project=' + planned.name,
   '--format','{{.Label "com.docker.compose.project.working_dir"}}']).split('\n').filter(Boolean)
 if (active.some(dir => dir !== stack)) throw new Error('The Compose project already belongs to another directory. Choose another project name.')
-const apiPort = planned.services['api-gw'].ports[0].published
+const apiPort = front ? settings.API_GW_HTTP_PORT || '8000' : planned.services['api-gw'].ports[0].published
+if (front && !planned.services[front.name].ports?.some(p => p.host_ip === '127.0.0.1' && String(p.published) === String(apiPort))) {
+  throw new Error(`The extension's ${front.name} takes the API port but does not publish 127.0.0.1:${apiPort}`)
+}
 const inboxPort = planned.services['gugu-inbox']?.ports[0]?.published
 if (values['api-port'] && port(values['api-port']) !== Number(apiPort)) {
   throw new Error('--api-port differs from API_GW_HTTP_PORT. Omit the flag to keep the configured port, or update the port and URLs in the stack .env.')
@@ -356,6 +362,12 @@ for (const image of studio ? [...studio.images, template.services.studio?.image,
     run('docker', ['pull', '-q', image])
   }
 }
+// Read from what each container was created with: Docker lists no port of one that keeps restarting, and it holds it still.
+function holds(service, published) {
+  const ids = run('docker', ['ps', '-q', '--filter', 'label=com.docker.compose.project=' + planned.name, '--filter', 'label=com.docker.compose.service=' + service]).split('\n').filter(Boolean)
+  return ids.some(id => Object.values(JSON.parse(run('docker', ['inspect', '--format', '{{json .HostConfig.PortBindings}}', id])) ?? {})
+    .some(bindings => bindings?.some(binding => binding.HostPort === String(published))))
+}
 // Their images and ports, before anything stops: a build that fails or a port something else holds leaves the server running.
 for (const service of containers) {
   const image = serviceImageName(service)
@@ -364,9 +376,9 @@ for (const service of containers) {
     run('docker', ['build', '-q', '-t', image, service.directory])
   }
   for (const published of planned.services[service.name].ports ?? []) {
-    const ours = run('docker', ['ps', '-q', '--filter', 'label=com.docker.compose.project=' + planned.name,
-      '--filter', 'label=com.docker.compose.service=' + service.name, '--filter', 'publish=' + published.published]).trim()
-    if (ours) continue
+    // The gateway hands the API port over: it is stopped before the entry starts.
+    const owners = [service.name, ...service === front && String(published.published) === String(apiPort) ? ['api-gw'] : []]
+    if (owners.some(name => holds(name, published.published))) continue
     const at = `${published.host_ip ?? '0.0.0.0'}:${published.published}`
     // Docker itself answers whether it can have the port; a setup without root cannot try one below 1024.
     try {
@@ -581,9 +593,12 @@ try {
     cpSync(directory, to, { recursive: true })
     run('chmod', ['-R', 'a+rX', to])
   }
-  if (added.length) await up('--no-deps', '--force-recreate', ...addedNames)
+  const behind = addedNames.filter(name => name !== front?.name)
+  if (behind.length) await up('--no-deps', '--force-recreate', ...behind)
   await up('--no-deps', '--force-recreate', 'rest', 'functions')
   await up('--no-deps', '--force-recreate', 'api-gw')
+  // After the gateway has let go of the port.
+  if (front) await up('--no-deps', '--force-recreate', front.name)
   paused = false
   if (documents) {
     const probe = await fetch('http://127.0.0.1:' + apiPort + '/files/00000000-0000-4000-8000-000000000000', {
