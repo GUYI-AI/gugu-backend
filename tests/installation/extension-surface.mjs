@@ -31,6 +31,7 @@ export async function checkExtensionSurface(query, releases) {
     await query("SELECT hooks.file_saved('one', '{}')")
     assert.deepEqual(await query("SELECT hooks.accounts_by_email('who@example.invalid') AS id"), [])
     assert.deepEqual(await query("SELECT hooks.friendship_exempt('one', 'another') AS exempt"), [{ exempt: false }])
+    assert.deepEqual(await query("SELECT hooks.group_teammate('no-chat', 'one') AS teammate"), [{ teammate: null }])
     assert.deepEqual(await query("SELECT hooks.sandbox_rule_required('one') AS required"), [{ required: false }])
     // A malformed extension answer is an installation error, never an ordinary file denial.
     await query('SAVEPOINT contract')
